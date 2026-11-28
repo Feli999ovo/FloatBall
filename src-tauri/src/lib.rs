@@ -70,6 +70,11 @@ macro_rules! floatball_commands {
             commands::window::hide_ball,
             commands::capture::js_log,
             commands::voice::transcribe,
+            commands::update::update_status,
+            commands::update::update_check,
+            commands::update::update_install,
+            commands::update::save_update_prefs,
+            commands::update::diag_export,
         ]
     };
 }
@@ -81,6 +86,7 @@ mod catalog;
 mod changes;
 mod commands;
 mod config;
+mod diag;
 mod error;
 mod handoff;
 mod llm;
@@ -88,6 +94,7 @@ mod routine;
 mod selection;
 mod store;
 mod stt;
+mod update;
 
 use catalog::Catalog;
 use commands::capture::*;
@@ -275,6 +282,8 @@ pub fn run() {
                 let _ = app.emit_to("main", "menu", "open".to_string());
             }
         }))
+        // 自动更新：只在设置「通用」页点了「立即更新」才下载安装（update.rs）
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
@@ -366,6 +375,10 @@ pub fn run() {
             refresh_catalog(&handle, false);
             selection::spawn(handle.clone());
             spawn_routines(handle.clone());
+            app.manage(update::Updates::default());
+            update::spawn(handle.clone(), |app| {
+                app.state::<AppState>().cfg.lock().unwrap().update_check
+            });
             match register_shortcuts(&handle, &app.state::<AppState>(), &cfg) {
                 Ok(None) => {}
                 Ok(Some(e)) | Err(e) => eprintln!("[快捷键] {e}"),

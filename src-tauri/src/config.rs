@@ -11,7 +11,7 @@ const KEYRING_SERVICE: &str = "com.floatball.desktop";
 /// 模型库最多放这么多个。Windows 卸载程序按编号逐个清 Key（src-tauri/windows/hooks.nsh），改这里要一起改。
 pub const MAX_MODELS: u32 = 32;
 /// Version written to config.json after the legacy configuration has been migrated.
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 
 /// 模型库里的一个模型（OpenAI 兼容接口）
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
@@ -281,6 +281,8 @@ pub struct Config {
     pub screen_slide: bool,
     /// 每天联网从 models.dev 更新模型资料。默认关：只用安装包自带的那份，不连别的服务器
     pub catalog_auto: bool,
+    /// 自动检查更新：启动 30 秒后一次，之后每 24 小时一次。只检查不下载，默认开（v2 加的）
+    pub update_check: bool,
 }
 
 /// 悬停快捷入口（原型的 hoverEntries）。order 里 show 的前 4 个按顺序排开
@@ -539,6 +541,7 @@ impl Default for Config {
             screen: "mouse".into(),
             screen_slide: true,
             catalog_auto: false,
+            update_check: true,
         }
     }
 }
@@ -600,6 +603,7 @@ fn migrate(mut raw: Value) -> Value {
     for version in version..CONFIG_VERSION {
         raw = match version {
             0 => migrate_v0_to_v1(raw),
+            1 => migrate_v1_to_v2(raw),
             _ => unreachable!("missing configuration migration for v{version}"),
         };
     }
@@ -650,6 +654,15 @@ fn migrate_v0_to_v1(raw: Value) -> Value {
         }
         (_, normalized) => normalized,
     }
+}
+
+/// v2 加了「自动检查更新」。旧文件里没有这个字段，按默认打开；已经有的（手改过的文件）原样保留。
+fn migrate_v1_to_v2(mut raw: Value) -> Value {
+    if let Value::Object(map) = &mut raw {
+        map.entry("update_check").or_insert(Value::Bool(true));
+        map.insert("version".into(), Value::from(2));
+    }
+    raw
 }
 
 impl Config {
@@ -1523,8 +1536,61 @@ mod tests {
         )
         .unwrap();
         let once = migrate(raw);
-        assert_eq!(once.get("version").and_then(Value::as_u64), Some(1));
+        assert_eq!(
+            once.get("version").and_then(Value::as_u64),
+            Some(CONFIG_VERSION as u64)
+        );
         assert_eq!(migrate(once.clone()), once);
+    }
+
+    #[test]
+    fn v1_config_gets_update_check_on_by_default() {
+        let raw: Value = serde_json::from_str(
+            r#"{"version":1,"models":[{"id":3,"model":"m","base_url":"http://x/v1"}],"default_model":3,"calm":true}"#,
+        )
+        .unwrap();
+        let migrated = migrate(raw);
+        assert_eq!(migrated["version"], 2);
+        assert_eq!(migrated["update_check"], true);
+        // 别的字段原样保留
+        assert_eq!(migrated["calm"], true);
+        assert_eq!(migrated["default_model"], 3);
+
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(Config::path(d.path()), r#"{"version":1,"calm":true}"#).unwrap();
+        let c = Config::load(d.path());
+        assert!(c.update_check);
+        assert!(c.calm);
+        assert_eq!(c.version, CONFIG_VERSION);
+    }
+
+    #[test]
+    fn v1_config_keeps_update_check_that_was_turned_off() {
+        let raw: Value = serde_json::from_str(r#"{"version":1,"update_check":false}"#).unwrap();
+        let migrated = migrate(raw);
+        assert_eq!(migrated["update_check"], false);
+        assert_eq!(migrated["version"], 2);
+    }
+
+    #[test]
+    fn unversioned_config_migrates_all_the_way_to_update_check() {
+        let raw: Value = serde_json::from_str(r#"{"model":"legacy","shortcut":"Alt+K"}"#).unwrap();
+        let migrated = migrate(raw);
+        assert_eq!(migrated["version"], CONFIG_VERSION);
+        assert_eq!(migrated["update_check"], true);
+        assert_eq!(migrated["shortcut"], "Alt+K");
+    }
+
+    #[test]
+    fn update_check_survives_save_and_load() {
+        let d = tempfile::tempdir().unwrap();
+        let c = Config {
+            update_check: false,
+            ..Config::default()
+        };
+        c.save(d.path()).unwrap();
+        let back = Config::load(d.path());
+        assert!(!back.update_check);
     }
 
     #[test]

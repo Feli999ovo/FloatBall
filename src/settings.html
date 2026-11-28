@@ -12,7 +12,7 @@
   <div class="x-wh" data-tauri-drag-region><h2 id="setTitle" data-tauri-drag-region>设置</h2><button class="x-x" id="setClose" aria-label="关闭">×</button></div>
   <div class="x-wb">
     <nav class="x-tabs" aria-label="设置分类">
-      <button class="on" data-tab="model">模型</button><button data-tab="agents">Agents</button><button data-tab="perm">权限</button><button data-tab="look">外观</button><button data-tab="keys">快捷键</button><button data-tab="sel">划词</button><button data-tab="voice">语音</button>
+      <button class="on" data-tab="model">模型</button><button data-tab="agents">Agents</button><button data-tab="perm">权限</button><button data-tab="look">外观</button><button data-tab="keys">快捷键</button><button data-tab="sel">划词</button><button data-tab="voice">语音</button><button data-tab="gen">通用</button>
     </nav>
 
     <!-- 模型库 -->
@@ -227,6 +227,23 @@
         <div class="x-ar x-vc-wake" style="margin-top:12px"><span id="vcWakeL">唤醒词「嘿，小球」<small>还没做：需要在本机一直听唤醒词，下一版再加。</small></span><button type="button" class="x-sw" id="vcWake" role="switch" aria-checked="false" aria-disabled="true" disabled aria-labelledby="vcWakeL"></button></div>
       </div>
       <p class="x-note" style="margin:14px 0 0">长按小球、按住「按住说话」快捷键（默认右 <span id="vcAltK">Alt</span>），或点输入框旁的麦克风。只在按住或听写时录音。</p>
+    </div>
+    <!-- 通用（原型之外新加的）：更新、诊断包。结构和样式沿用其他页的 x-bud / x-ar / x-sb -->
+    <div class="x-pane" id="paneGen" hidden>
+      <section class="x-genbud" aria-labelledby="updT">
+        <p class="x-bh" id="updT">更新</p>
+        <div class="x-ar" style="margin:0"><span id="updAutoL">自动检查更新<small>启动 30 秒后查一次，之后每天一次。只查有没有新版本，不会自动下载</small></span><button type="button" class="x-sw" id="updAuto" role="switch" aria-checked="true" aria-labelledby="updAutoL"></button></div>
+        <div class="x-updnew" id="updNew" role="status" hidden>
+          <span class="x-updv">有新版本 <b id="updVer"></b></span><i aria-hidden="true">·</i><button type="button" class="x-updlink" id="updNotes">更新说明</button><i aria-hidden="true">·</i><button type="button" class="x-sb x-pri" id="updGo">立即更新</button>
+        </div>
+        <div class="x-wf"><span class="x-res" id="updRes" aria-live="polite"></span><button type="button" class="x-sb" id="updCheck">检查更新</button></div>
+      </section>
+      <section class="x-bud x-genbud" aria-labelledby="diagT">
+        <p class="x-bh" id="diagT">诊断</p>
+        <div class="x-ar" style="margin:0"><span id="diagL">导出诊断包<small>遇到问题时发给开发者看。包含最近的日志、去掉 Key 和自己写的文字的设置结构、系统和程序版本、显示器数和缩放、扫描到的命令行工具</small></span><button type="button" class="x-sb" id="diagGo" aria-describedby="diagL">导出诊断包</button></div>
+        <p class="x-note" id="diagRes" aria-live="polite" hidden></p>
+        <p class="x-note" style="margin:8px 0 0">保存到下载文件夹，只留在你的电脑上，不会自动上传。</p>
+      </section>
     </div>
   </div>
 </div>

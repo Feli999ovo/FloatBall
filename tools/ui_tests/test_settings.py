@@ -10,7 +10,7 @@ from ui_support import check, OUT, ROOT, WALL
 @pytest.mark.parametrize("platform", ["macos", "windows"])
 async def test_settings(b, base_url, platform):
     saved_skill = {"id": "skill-review", "name": "核对出处", "when": "查资料时", "steps": "先找原文，再核对数字"}
-    # ───────── 设置窗口（单独的窗口，照原型：七个分类、模型库 / 添加模型；能力标签查 models.dev） ─────────
+    # ───────── 设置窗口（单独的窗口，照原型的七个分类，加上通用、模型库 / 添加模型；能力标签查 models.dev） ─────────
     wall = WALL or os.path.join(ROOT, "design-reference", "wallpaper.jpg")
     wu = "data:image/jpeg;base64," + base64.b64encode(open(wall, "rb").read()).decode()
     from PIL import Image, ImageFilter, ImageEnhance
@@ -64,7 +64,7 @@ async def test_settings(b, base_url, platform):
         check(await sp.input_value("#fBase") == "https://api.openai.com/v1", P + "OpenAI 默认接口地址")
         check(not await vis("#fCaps"), P + "没填模型名时不显示能力")
         tabs = await sp.eval_on_selector_all(".x-tabs button", "bs => bs.map(b => b.textContent)")
-        check(tabs == ["模型", "Agents", "权限", "外观", "快捷键", "划词", "语音"], P + f"七个分类与原型一致 {tabs}")
+        check(tabs == ["模型", "Agents", "权限", "外观", "快捷键", "划词", "语音", "通用"], P + f"原型的七个分类加上通用 {tabs}")
         await sp_shot(f"20_settings_add_{plat}")
         # S2 输入模型名 → 查 models.dev
         await sp.fill("#fModel", "gpt-4o-mini"); await sp.wait_for_timeout(450)
@@ -162,7 +162,7 @@ async def test_settings(b, base_url, platform):
         m = await mock()
         check(await sp.eval_on_selector_all(".x-mc", "x => x.length") == 2 and len(m["cfg"]["models"]) == 2 and m["cfg"]["default_model"] == m["cfg"]["models"][0]["id"], P + "删掉默认模型后默认换成剩下的")
         # S7 其余分类
-        for name, pane in [("Agents", "#paneAgents"), ("权限", "#panePerm"), ("外观", "#paneLook"), ("快捷键", "#paneKeys"), ("划词", "#paneSel"), ("语音", "#paneVoice")]:
+        for name, pane in [("Agents", "#paneAgents"), ("权限", "#panePerm"), ("外观", "#paneLook"), ("快捷键", "#paneKeys"), ("划词", "#paneSel"), ("语音", "#paneVoice"), ("通用", "#paneGen")]:
             await sp.click(f".x-tabs button:has-text('{name}')")
             check(await vis(pane) and not await vis("#paneLib") and "on" in (await sp.get_attribute(f".x-tabs button:has-text('{name}')", "class")), P + f"切到{name}")
         # S7a Agents（原型：卡片列表 → 模板 → 编辑器；主控就是提问时用的）

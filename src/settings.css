@@ -503,3 +503,17 @@ body.win .x-win.x-setw{border-radius:0;box-shadow:inset 0 0 0 1px rgba(255,255,2
 .x-hotool { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,.12); font: var(--type-small); }
 .x-hotool small { font: var(--type-caption); color: rgba(255,255,255,.6); }
 .x-hotool code { grid-column: 1 / -1; overflow-wrap: anywhere; font: var(--type-caption); color: rgba(255,255,255,.72); }
+
+/* 通用：更新、诊断包（原型里没有这一页，沿用 x-bud / x-ar / x-sb / x-res） */
+.x-genbud { margin-top: 0; }
+.x-genbud + .x-genbud { margin-top: 16px; }
+.x-genbud .x-wf { margin-top: 10px; }
+.x-genbud .x-ar span { flex: 1 1 auto; min-width: 0; }
+.x-updnew { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: rgba(120, 220, 150, 0.14); box-shadow: inset 0 0 0 1px rgba(120, 220, 150, 0.4); font: var(--type-small); color: #fff; }
+.x-updnew[hidden] { display: none; }
+.x-updnew i { font-style: normal; color: rgba(255, 255, 255, 0.5); }
+.x-updnew .x-pri { margin-left: auto; min-height: 32px; }
+.x-updnew .x-pri:disabled { opacity: 0.6; cursor: default; transform: none; }
+.x-updlink { padding: 0; border: 0; background: none; color: #fff; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.x-updlink:hover { color: rgb(200, 240, 210); }
+#diagRes { margin: 8px 0 0; overflow-wrap: anywhere; }

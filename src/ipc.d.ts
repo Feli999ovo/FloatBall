@@ -105,6 +105,16 @@ export const commands = {
 	jsLog: (msg: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("js_log", { msg }, options),
 	/**  语音识别：系统自带（默认）或语音设置里选的模型服务商。返回识别出的文字 */
 	transcribe: (audio: string, mime: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("transcribe", { audio, mime }, options),
+	/**  现在的更新状态（设置「通用」页打开时读一次，之后听 update 事件） */
+	updateStatus: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateInfo_Serialize>("update_status", undefined, options),
+	/**  设置页点「检查更新」：马上查一次（只查，不下载） */
+	updateCheck: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateInfo_Serialize>("update_check", undefined, options),
+	/**  设置页点「立即更新」：下载、校验签名、安装，然后重启 */
+	updateInstall: (options?: InvokeOptions) => __TAURI_INVOKE<null>("update_install", undefined, options),
+	/**  「自动检查更新」开关 */
+	saveUpdatePrefs: (updateCheck: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_update_prefs", { updateCheck }, options),
+	/**  导出诊断包：生成 zip 放进下载文件夹，在文件管理器里选中它。返回保存的路径。不上传。 */
+	diagExport: (options?: InvokeOptions) => __TAURI_INVOKE<string>("diag_export", undefined, options),
 };
 
 /* Types */
@@ -699,6 +709,37 @@ export type Term = {
 export type TextFile = {
 	name: string,
 	text: string,
+};
+
+/**  给设置页看的更新状态 */
+export type UpdateInfo = UpdateInfo_Serialize | UpdateInfo_Deserialize;
+
+/**  给设置页看的更新状态 */
+export type UpdateInfo_Deserialize = {
+	/**  正在运行的版本 */
+	current: string,
+	/**  idle 还没查过 / checking 正在查 / latest 已是最新 / available 有新版本 / failed 手动检查失败 / installing 正在下载安装 */
+	state: string,
+	/**  有新版本时：版本号、更新说明、这个版本的 Release 页面 */
+	version?: string | null,
+	notes?: string | null,
+	page?: string | null,
+	/**  下载进度 0–100，不知道总大小时为空 */
+	progress?: number | null,
+};
+
+/**  给设置页看的更新状态 */
+export type UpdateInfo_Serialize = {
+	/**  正在运行的版本 */
+	current: string,
+	/**  idle 还没查过 / checking 正在查 / latest 已是最新 / available 有新版本 / failed 手动检查失败 / installing 正在下载安装 */
+	state: string,
+	/**  有新版本时：版本号、更新说明、这个版本的 Release 页面 */
+	version: string | null,
+	notes: string | null,
+	page: string | null,
+	/**  下载进度 0–100，不知道总大小时为空 */
+	progress: number | null,
 };
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
