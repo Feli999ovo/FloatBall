@@ -135,6 +135,8 @@ pub struct AppState {
     settings_bd: Mutex<Option<capture::ScreenBackdrop>>,
     /// 打开设置时直接去编辑哪个 Agent（对话里 Agent 弹卡的「更换」）
     settings_goto: Mutex<Option<String>>,
+    /// 用户拖进来的文件（canonical）：下一次提问时交给 Agent，读它们不用再问
+    dropped: Mutex<Vec<PathBuf>>,
 }
 
 impl AppState {
@@ -359,6 +361,7 @@ pub fn run() {
                 sel_recent: Mutex::new(vec![]),
                 settings_bd: Mutex::new(None),
                 settings_goto: Mutex::new(None),
+                dropped: Mutex::new(vec![]),
             });
             #[cfg(windows)]
             capture::watch_foreground();

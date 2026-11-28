@@ -242,7 +242,7 @@ textarea.x-in { display: block; height: auto; min-height: 96px; padding: 8px 10p
 .x-pt { list-style: none; margin: 0px 0px 12px; padding: 0px; }
 .x-pt li { display: flex; align-items: baseline; gap: 8px; padding: 8px 0px; border-top: 1px solid rgba(255, 255, 255, 0.12); font: var(--type-small); color: rgba(255, 255, 255, 0.72); }
 .x-pt li:first-child { border-top: 0px; padding-top: 0px; }
-.x-pt b { color: rgb(255, 255, 255); font-weight: var(--weight-medium); }
+.x-pt b { flex: 0 0 auto; color: rgb(255, 255, 255); font-weight: var(--weight-medium); }
 .x-pt em { margin-left: auto; flex: 0 0 auto; padding: 1px 8px; border-radius: var(--r-pill); font:var(--type-caption); font-style: normal; background: rgba(255, 255, 255, 0.12); color: rgb(255, 255, 255); }
 .x-pt li:nth-child(2) em { background: rgba(255, 190, 110, 0.16); color: rgb(255, 226, 184); }
 .x-pt li:nth-child(3) em { background: rgba(255, 80, 70, 0.18); color: rgb(255, 180, 173); }
