@@ -723,8 +723,10 @@ mod tests {
     fn short_filename_query_needs_confirm_after_taint() {
         let mut b = Boundary::default();
         b.taint("Q3.xlsx");
+        assert!(b.outbound_risk("web_search", "Q3.xlsx").is_some());
+        // 搜索词和读到的内容对不上也要确认
         assert_eq!(
-            b.outbound_risk("web_search", "Q3.xlsx"),
+            b.outbound_risk("web_search", "Q3 报表"),
             Some(OUTBOUND_AFTER_TAINT)
         );
         // 验证码这种短内容也一样
