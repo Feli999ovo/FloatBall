@@ -4,6 +4,9 @@
 //! 环境变量和请求头的值按密钥对待：值存系统钥匙串（和模型的 API Key 一样，见 secret.rs），
 //! config.json 里只存引用 `keyring:mcp-<随机串>`；get_config 不把值交给界面（只给名字），
 //! 诊断包里整段去掉（diag.rs）；连接时才用 [`McpServer::unsealed`] 换回真实的值。
+//!
+//! 建过的条目名都记在配置目录的清单 [`MCP_LEDGER`] 里（先记清单再写钥匙串，删掉条目后再从清单划掉），
+//! Windows 卸载时勾选「删除应用程序数据」按它逐条删（windows/hooks.nsh）。
 use super::*;
 use std::collections::BTreeMap;
 
@@ -19,6 +22,75 @@ pub const MCP_HTTP: &str = "http";
 pub const MCP_SECRET_REF: &str = "keyring:";
 /// 钥匙串条目名的前缀（后面是随机串：改名不用搬，删掉服务器时按引用删）
 const MCP_SECRET_USER: &str = "mcp-";
+
+/// 配置目录里的钥匙串条目清单：每行一个条目名（mcp-<随机串>），只有 ASCII。
+/// Windows 卸载程序按行读它删凭据（windows/hooks.nsh），改格式要一起改
+pub const MCP_LEDGER: &str = "mcp-secrets.txt";
+
+/// 清单里认的条目名：mcp- 开头，后面只有字母、数字和 -（卸载程序也只删这样的）
+fn ledger_name_ok(u: &str) -> bool {
+    u.len() > MCP_SECRET_USER.len()
+        && u.len() <= 64
+        && u.starts_with(MCP_SECRET_USER)
+        && u.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// 读清单：不合格的行跳过，去重，保持原来的顺序。没有文件就是空的
+pub fn ledger_read(dir: &Path) -> Vec<String> {
+    let text = fs::read_to_string(dir.join(MCP_LEDGER)).unwrap_or_default();
+    let mut v: Vec<String> = vec![];
+    for l in text.lines().map(str::trim) {
+        if ledger_name_ok(l) && !v.iter().any(|x| x == l) {
+            v.push(l.to_string());
+        }
+    }
+    v
+}
+
+/// 整份写回（先写临时文件再改名）；空了就删掉文件
+fn ledger_write(dir: &Path, v: &[String]) -> Result<(), String> {
+    let p = dir.join(MCP_LEDGER);
+    if v.is_empty() {
+        return match fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("更新密钥清单失败：{e}"))
+            }
+            _ => Ok(()),
+        };
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("更新密钥清单失败：{e}"))?;
+    let tmp = dir.join(format!("{MCP_LEDGER}.tmp"));
+    let body: String = v.iter().map(|u| format!("{u}\r\n")).collect();
+    fs::write(&tmp, body)
+        .and_then(|_| fs::rename(&tmp, &p))
+        .map_err(|e| format!("更新密钥清单失败：{e}"))
+}
+
+/// 记进清单（写钥匙串之前调）
+pub fn ledger_add(dir: &Path, users: &[String]) -> Result<(), String> {
+    let mut v = ledger_read(dir);
+    let before = v.len();
+    for u in users {
+        if ledger_name_ok(u) && !v.contains(u) {
+            v.push(u.clone());
+        }
+    }
+    if v.len() == before {
+        return Ok(());
+    }
+    ledger_write(dir, &v)
+}
+
+/// 从清单划掉（钥匙串里删掉之后调）。写不进去只记日志：多记一条，卸载时删一条不存在的条目，无害
+pub fn ledger_remove(dir: &Path, users: &[String]) {
+    let v = ledger_read(dir);
+    let left: Vec<String> = v.iter().filter(|u| !users.contains(u)).cloned().collect();
+    if left.len() != v.len() {
+        if let Err(e) = ledger_write(dir, &left) {
+            log::warn!("{e}");
+        }
+    }
+}
 
 fn secret_user(v: &str) -> Option<&str> {
     v.strip_prefix(MCP_SECRET_REF)
@@ -168,16 +240,27 @@ impl McpServer {
 
     /// 把表单里填的明文值存进钥匙串，config 里换成引用。
     /// old：改之前存的那份。只有 old 里本来就有的引用才原样保留（界面发回空值时 keep_secrets 填进来的），
-    /// 其他值（包括长得像引用的）一律当新值存。任何一条存不进去就撤掉这次新建的，返回错误。
-    pub fn seal(&mut self, old: Option<&McpServer>) -> Result<(), String> {
+    /// 其他值（包括长得像引用的）一律当新值存。
+    /// dir：配置目录。新条目名先记进清单（[`MCP_LEDGER`]）再写钥匙串，清单写不进去就一条都不建。
+    /// 任何一条存不进去就撤掉这次新建的（钥匙串和清单都撤），返回错误。
+    pub fn seal(&mut self, old: Option<&McpServer>, dir: &Path) -> Result<(), String> {
         let known = old.map(McpServer::secret_entries).unwrap_or_default();
-        let mut made: Vec<String> = vec![];
-        let mut fail = None;
+        let mut todo: Vec<(&mut String, String)> = vec![];
         for v in self.env.values_mut().chain(self.headers.values_mut()) {
             if v.is_empty() || secret_user(v).is_some_and(|u| known.iter().any(|k| k == u)) {
                 continue;
             }
             let user = format!("{MCP_SECRET_USER}{}", uuid::Uuid::new_v4().simple());
+            todo.push((v, user));
+        }
+        if todo.is_empty() {
+            return Ok(());
+        }
+        let users: Vec<String> = todo.iter().map(|(_, u)| u.clone()).collect();
+        ledger_add(dir, &users)?;
+        let mut made: Vec<String> = vec![];
+        let mut fail = None;
+        for (v, user) in todo {
             if let Err(e) = secret::set(&user, v) {
                 fail = Some(e);
                 break;
@@ -188,7 +271,9 @@ impl McpServer {
         match fail {
             None => Ok(()),
             Some(e) => {
-                forget_mcp_secrets(&made);
+                forget_mcp_secrets(dir, &made);
+                // 没建成的那几条也从清单划掉
+                ledger_remove(dir, &users);
                 Err(e)
             }
         }
@@ -227,13 +312,17 @@ impl McpServer {
     }
 }
 
-/// 删掉钥匙串里的这些条目（config 已经存好、不再引用它们之后再调）。删不掉只记日志
-pub fn forget_mcp_secrets(entries: &[String]) {
+/// 删掉钥匙串里的这些条目（config 已经存好、不再引用它们之后再调），删掉的从清单划掉。
+/// 删不掉只记日志，留在清单里，卸载时再删
+pub fn forget_mcp_secrets(dir: &Path, entries: &[String]) {
+    let mut done: Vec<String> = vec![];
     for u in entries {
-        if let Err(e) = secret::set(u, "") {
-            log::warn!("MCP 密钥条目没删掉：{e}");
+        match secret::set(u, "") {
+            Ok(()) => done.push(u.clone()),
+            Err(e) => log::warn!("MCP 密钥条目没删掉：{e}"),
         }
     }
+    ledger_remove(dir, &done);
 }
 
 impl Config {
@@ -242,8 +331,14 @@ impl Config {
     }
 
     /// 新增或修改一个服务器。old：改之前的名称（改名时用），None 表示新增。
-    /// 新填的值存进钥匙串（[`McpServer::seal`]）；返回不再用到的钥匙串条目，存好 config 后交给 [`forget_mcp_secrets`]
-    pub fn upsert_mcp(&mut self, s: McpServer, old: Option<&str>) -> Result<Vec<String>, String> {
+    /// 新填的值存进钥匙串（[`McpServer::seal`]，dir 是配置目录，记清单用）；
+    /// 返回不再用到的钥匙串条目，存好 config 后交给 [`forget_mcp_secrets`]
+    pub fn upsert_mcp(
+        &mut self,
+        s: McpServer,
+        old: Option<&str>,
+        dir: &Path,
+    ) -> Result<Vec<String>, String> {
         let mut s = s.normalized()?;
         let at = old.and_then(|o| self.mcp.iter().position(|x| x.name.eq_ignore_ascii_case(o)));
         if self
@@ -258,7 +353,7 @@ impl Config {
             Some(i) => {
                 let prev = &self.mcp[i];
                 s.keep_secrets(prev);
-                s.seal(Some(prev))?;
+                s.seal(Some(prev), dir)?;
                 let now = s.secret_entries();
                 let stale = prev
                     .secret_entries()
@@ -272,7 +367,7 @@ impl Config {
                 if self.mcp.len() >= MAX_MCP_SERVERS {
                     return Err(format!("最多添加 {MAX_MCP_SERVERS} 个 MCP 服务器"));
                 }
-                s.seal(None)?;
+                s.seal(None, dir)?;
                 self.mcp.push(s);
                 Ok(vec![])
             }

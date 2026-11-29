@@ -29,7 +29,8 @@ pub fn save_mcp_server(
         .iter()
         .flat_map(|s| s.secret_entries())
         .collect::<Vec<_>>();
-    let stale = next.upsert_mcp(server, old.as_deref().filter(|o| !o.is_empty()))?;
+    let dir = state.cfg_dir.clone();
+    let stale = next.upsert_mcp(server, old.as_deref().filter(|o| !o.is_empty()), &dir)?;
     if let Err(e) = commit(&app, &state, next.clone()) {
         // 没存上：这次新存进钥匙串的条目撤掉，旧的还被原来的 config 引用着，不动
         let made: Vec<String> = next
@@ -38,10 +39,10 @@ pub fn save_mcp_server(
             .flat_map(|s| s.secret_entries())
             .filter(|u| !before.contains(u))
             .collect();
-        config::forget_mcp_secrets(&made);
+        config::forget_mcp_secrets(&dir, &made);
         return Err(e);
     }
-    config::forget_mcp_secrets(&stale);
+    config::forget_mcp_secrets(&dir, &stale);
     Ok(())
 }
 
@@ -55,7 +56,7 @@ pub fn delete_mcp_server(
     let mut next = state.cfg.lock().unwrap().clone();
     let gone = next.remove_mcp(&name);
     commit(&app, &state, next)?;
-    config::forget_mcp_secrets(&gone);
+    config::forget_mcp_secrets(&state.cfg_dir, &gone);
     Ok(())
 }
 

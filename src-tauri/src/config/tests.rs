@@ -610,6 +610,8 @@ fn v2_config_gets_empty_mcp_list() {
 
 #[test]
 fn mcp_servers_validate_rename_and_keep_secrets() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
     let mut c = Config::default();
     let s = |name: &str| McpServer {
         name: name.into(),
@@ -618,23 +620,23 @@ fn mcp_servers_validate_rename_and_keep_secrets() {
         env: [("TOKEN".to_string(), "s3cret".to_string())].into(),
         ..McpServer::default()
     };
-    c.upsert_mcp(s("notes"), None).unwrap();
+    c.upsert_mcp(s("notes"), None, dir).unwrap();
     assert_eq!(c.mcp[0].args, ["server.js"]);
     assert!(c
-        .upsert_mcp(s("NOTES"), None)
+        .upsert_mcp(s("NOTES"), None, dir)
         .unwrap_err()
         .contains("已经有"));
     assert!(c
-        .upsert_mcp(s("笔记"), None)
+        .upsert_mcp(s("笔记"), None, dir)
         .unwrap_err()
         .contains("英文字母"));
-    assert!(c.upsert_mcp(s(&"a".repeat(25)), None).is_err());
+    assert!(c.upsert_mcp(s(&"a".repeat(25)), None, dir).is_err());
     // 界面拿到的是去掉值的版本，原样发回来改名：值沿用
     let mut back = c.mcp[0].masked();
     assert_eq!(back.env["TOKEN"], "");
     back.name = "notes2".into();
     back.read_only = true;
-    c.upsert_mcp(back, Some("notes")).unwrap();
+    c.upsert_mcp(back, Some("notes"), dir).unwrap();
     assert_eq!(c.mcp.len(), 1);
     assert_eq!(c.mcp[0].name, "notes2");
     assert_eq!(c.mcp[0].unsealed().unwrap().env["TOKEN"], "s3cret");
@@ -643,15 +645,15 @@ fn mcp_servers_validate_rename_and_keep_secrets() {
     let mut h = c.mcp[0].clone();
     h.transport = MCP_HTTP.into();
     h.url = "ftp://x".into();
-    assert!(c.upsert_mcp(h.clone(), Some("notes2")).is_err());
+    assert!(c.upsert_mcp(h.clone(), Some("notes2"), dir).is_err());
     h.url = " https://mcp.example.com/mcp ".into();
     let token = c.mcp[0].secret_entries();
-    let stale = c.upsert_mcp(h, Some("notes2")).unwrap();
+    let stale = c.upsert_mcp(h, Some("notes2"), dir).unwrap();
     assert_eq!(c.mcp[0].url, "https://mcp.example.com/mcp");
     assert!(c.mcp[0].command.is_empty() && c.mcp[0].env.is_empty());
     // 换成 http 后环境变量没了：它的钥匙串条目交回去删
     assert_eq!(stale, token);
-    forget_mcp_secrets(&stale);
+    forget_mcp_secrets(dir, &stale);
     c.remove_mcp("NOTES2");
     assert!(c.mcp.is_empty());
 }
@@ -661,6 +663,8 @@ fn mcp_servers_validate_rename_and_keep_secrets() {
 #[test]
 fn mcp_secret_values_live_in_keyring_and_config_only_has_references() {
     let store = |u: &str| secret::fake::all().get(u).cloned();
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
     let mut c = Config::default();
     let s = McpServer {
         name: "kr".into(),
@@ -676,7 +680,7 @@ fn mcp_secret_values_live_in_keyring_and_config_only_has_references() {
         .into(),
         ..McpServer::default()
     };
-    assert!(c.upsert_mcp(s, None).unwrap().is_empty());
+    assert!(c.upsert_mcp(s, None, dir).unwrap().is_empty());
     let saved = &c.mcp[0];
     let auth = saved.headers["Authorization"].clone();
     assert!(auth.starts_with("keyring:mcp-"), "{auth}");
@@ -698,14 +702,14 @@ fn mcp_secret_values_live_in_keyring_and_config_only_has_references() {
     // 界面发回空值（只改了别的）：沿用同一条，不交回任何条目
     let mut back = c.mcp[0].masked();
     back.read_only = true;
-    assert!(c.upsert_mcp(back, Some("kr")).unwrap().is_empty());
+    assert!(c.upsert_mcp(back, Some("kr"), dir).unwrap().is_empty());
     assert_eq!(c.mcp[0].headers["Authorization"], auth);
 
     // 改了值：换新条目，旧的交回去删
     let mut back = c.mcp[0].masked();
     back.headers
         .insert("Authorization".into(), "Bearer sk-live-456".into());
-    let stale = c.upsert_mcp(back, Some("kr")).unwrap();
+    let stale = c.upsert_mcp(back, Some("kr"), dir).unwrap();
     assert_eq!(stale, entries);
     let new_ref = c.mcp[0].headers["Authorization"].clone();
     assert_ne!(new_ref, auth, "值变了引用也变，MCP 才会重连");
@@ -713,14 +717,14 @@ fn mcp_secret_values_live_in_keyring_and_config_only_has_references() {
         c.mcp[0].unsealed().unwrap().headers["Authorization"],
         "Bearer sk-live-456"
     );
-    forget_mcp_secrets(&stale);
+    forget_mcp_secrets(dir, &stale);
     assert_eq!(store(&entries[0]), None);
 
     // 界面发来一个长得像引用、但不是这个服务器自己的值：当普通值存，不能借别人的条目
     let mut back = c.mcp[0].masked();
     back.headers
         .insert("X-Other".into(), format!("keyring:{}", entries[0]));
-    c.upsert_mcp(back, Some("kr")).unwrap();
+    c.upsert_mcp(back, Some("kr"), dir).unwrap();
     let other = c.mcp[0].headers["X-Other"].clone();
     assert_ne!(other, format!("keyring:{}", entries[0]));
     assert_eq!(
@@ -752,8 +756,116 @@ fn mcp_secret_values_live_in_keyring_and_config_only_has_references() {
     // 删服务器：交回它所有的条目
     let gone = c.remove_mcp("KR");
     assert_eq!(gone, all);
-    forget_mcp_secrets(&gone);
+    forget_mcp_secrets(dir, &gone);
     assert!(gone.iter().all(|u| store(u).is_none()));
+}
+
+#[test]
+fn mcp_secret_ledger_lists_every_entry_until_it_is_deleted() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let mut c = Config::default();
+    let s = McpServer {
+        name: "ledger".into(),
+        transport: MCP_HTTP.into(),
+        url: "https://mcp.example.com/mcp".into(),
+        headers: [
+            ("Authorization".to_string(), "Bearer a".to_string()),
+            ("X-Team".to_string(), "t1".to_string()),
+        ]
+        .into(),
+        ..McpServer::default()
+    };
+    c.upsert_mcp(s, None, dir).unwrap();
+    let first = c.mcp[0].secret_entries();
+    assert_eq!(first.len(), 2);
+    // 建过的条目都在清单里，清单是每行一个名字、只有 ASCII（卸载程序按行读）
+    let mut listed = ledger_read(dir);
+    listed.sort();
+    let mut want = first.clone();
+    want.sort();
+    assert_eq!(listed, want);
+    let raw = std::fs::read_to_string(dir.join(MCP_LEDGER)).unwrap();
+    assert!(
+        raw.is_ascii() && raw.lines().all(|l| l.starts_with("mcp-")),
+        "{raw}"
+    );
+
+    // 改了一个值：新条目先进清单；旧条目删掉后才从清单划掉
+    let mut back = c.mcp[0].masked();
+    back.headers.insert("X-Team".into(), "t2".into());
+    let stale = c.upsert_mcp(back, Some("ledger"), dir).unwrap();
+    assert_eq!(stale.len(), 1);
+    assert_eq!(ledger_read(dir).len(), 3, "存盘之前旧条目还留在清单里");
+    forget_mcp_secrets(dir, &stale);
+    let now = c.mcp[0].secret_entries();
+    let mut listed = ledger_read(dir);
+    listed.sort();
+    let mut want = now.clone();
+    want.sort();
+    assert_eq!(listed, want);
+    assert!(secret::fake::all().get(&stale[0]).is_none());
+
+    // 删掉服务器：条目和清单都清空，清单文件也删掉
+    let gone = c.remove_mcp("ledger");
+    forget_mcp_secrets(dir, &gone);
+    assert!(gone.iter().all(|u| secret::fake::all().get(u).is_none()));
+    assert!(ledger_read(dir).is_empty());
+    assert!(!dir.join(MCP_LEDGER).exists());
+}
+
+/// 清单只认 mcp-<字母数字> 的行：手改坏的、别的凭据名都不认（卸载程序同样只删 mcp- 开头的）
+#[test]
+fn mcp_secret_ledger_ignores_lines_that_are_not_entry_names() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    std::fs::write(
+        dir.join(MCP_LEDGER),
+        "mcp-abc123\r\n\r\napi_key\nmcp-\nmcp-abc123\n  mcp-def456  \nmcp-../x\nmcp-好\n",
+    )
+    .unwrap();
+    assert_eq!(ledger_read(dir), ["mcp-abc123", "mcp-def456"]);
+    ledger_add(dir, &["api_key".into(), "mcp-zz9".into()]).unwrap();
+    assert_eq!(ledger_read(dir), ["mcp-abc123", "mcp-def456", "mcp-zz9"]);
+    ledger_remove(dir, &["mcp-abc123".into()]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(MCP_LEDGER)).unwrap(),
+        "mcp-def456\r\nmcp-zz9\r\n"
+    );
+}
+
+/// 清单写不进去：一条钥匙串条目都不建，保存报错；钥匙串写失败：已经建的撤掉，清单也划掉
+#[test]
+fn mcp_secret_ledger_failures_leave_no_untracked_entries() {
+    let d = tempfile::tempdir().unwrap();
+    // 配置目录的位置被一个文件占了：清单写不进去
+    let blocked = d.path().join("cfg");
+    std::fs::write(&blocked, "").unwrap();
+    let mut c = Config::default();
+    let s = |v: &str| McpServer {
+        name: "fail".into(),
+        command: "node".into(),
+        env: [
+            ("A".to_string(), "a-value".to_string()),
+            ("B".to_string(), v.to_string()),
+        ]
+        .into(),
+        ..McpServer::default()
+    };
+    let err = c.upsert_mcp(s("b-value"), None, &blocked).unwrap_err();
+    assert!(err.contains("密钥清单"), "{err}");
+    assert!(c.mcp.is_empty());
+    assert!(!secret::fake::all()
+        .values()
+        .any(|v| v == "a-value" || v == "b-value"));
+
+    // 第二条写钥匙串失败（替身里以 fail: 开头的值写不进去）
+    let dir = d.path().join("ok");
+    let err = c.upsert_mcp(s("fail:b"), None, &dir).unwrap_err();
+    assert!(err.contains("钥匙串"), "{err}");
+    assert!(c.mcp.is_empty());
+    assert!(!secret::fake::all().values().any(|v| v == "a-value"));
+    assert!(ledger_read(&dir).is_empty());
 }
 
 #[test]

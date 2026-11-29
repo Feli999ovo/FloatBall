@@ -133,7 +133,7 @@ macOS 首次截屏提问时，还需在「系统设置 → 隐私与安全性 �
 | 设置 | `~/Library/Application Support/com.floatball.desktop/config.json` | `安装目录\data\config.json` |
 | 对话历史 | 同目录的 `history.db` | `安装目录\data\history.db` |
 
-Windows 卸载时勾选「删除应用程序数据」会删除 `data` 和 API Key；不勾选则保留，供重装后继续使用。升级不会删除数据。
+Windows 卸载时勾选「删除应用程序数据」会删除 `data`、API Key 和 MCP 服务器的密钥；不勾选则保留，供重装后继续使用。升级不会删除数据。
 
 ## 常见问题
 

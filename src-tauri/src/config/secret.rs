@@ -53,7 +53,11 @@ mod imp {
         super::fake::all().get(user).cloned()
     }
 
+    /// 替身里以 fail: 开头的值写不进去，用来测撤回
     pub fn set(user: &str, value: &str) -> Result<(), String> {
+        if value.starts_with("fail:") {
+            return Err("存进系统钥匙串失败：测试里故意失败".into());
+        }
         super::fake::all().insert(user.into(), value.into());
         Ok(())
     }
