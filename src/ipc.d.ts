@@ -56,6 +56,11 @@ export const commands = {
 	/**  定时任务跑完（界面报回来）：记一条运行记录 */
 	routineDone: (id: string, ok: boolean, note: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("routine_done", { id, ok, note }, options),
 	undoChange: (id: string, confirmChanged: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("undo_change", { id, confirmChanged }, options),
+	/**
+	 *  某一轮（task：前端发起 chat 时的 id）改过的文件，按改动先后排。
+	 *  重启后打开历史对话时用它恢复收据里的改动清单和撤回按钮；status 说明能不能撤回。
+	 */
+	listChanges: (task: string, options?: InvokeOptions) => __TAURI_INVOKE<Change_Serialize[]>("list_changes", { task }, options),
 	/**  确认卡片上的选择 */
 	answerAsk: (ask: number, answer: Answer_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("answer_ask", { ask, answer }, options),
 	/**  权限页：撤销一条「总是允许」、开关「离开电脑时暂停敏感操作」 */
@@ -79,7 +84,7 @@ export const commands = {
 	 */
 	chat: (id: string, messages: Value[], temporary: boolean | null, plan: boolean | null, preAllow: string[] | null, reviewAgent: string | null, onEvent: Channel<ChatEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("chat", { id, messages, temporary, plan, preAllow, reviewAgent, onEvent }, options),
 	cancelChat: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_chat", { id }, options),
-	historyAppend: (convId: number | null, role: string, content: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("history_append", { convId, role, content }, options),
+	historyAppend: (convId: number | null, role: string, content: string, task: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("history_append", { convId, role, content, task }, options),
 	historyList: (options?: InvokeOptions) => __TAURI_INVOKE<ConvSummary[]>("history_list", undefined, options),
 	historyLoad: (convId: number, options?: InvokeOptions) => __TAURI_INVOKE<Msg_Serialize[]>("history_load", { convId }, options),
 	historyDelete: (convId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("history_delete", { convId }, options),
@@ -259,17 +264,31 @@ export type Change = Change_Serialize | Change_Deserialize;
 export type Change_Deserialize = {
 	id: string,
 	path: string,
+	/**  修改 / 新建 / 删除 */
 	kind: string,
 	backup?: string | null,
 	agent_id: string,
+	/**  所属的一轮对话（前端发起 chat 时的 id） */
+	task_id: string,
+	/**  改动时间（毫秒） */
+	created: number,
+	/**  active（能撤回）/ undone（已撤回）/ expired（超过 7 天，备份已清理） */
+	status: string,
 };
 
 export type Change_Serialize = {
 	id: string,
 	path: string,
+	/**  修改 / 新建 / 删除 */
 	kind: string,
 	backup: string | null,
 	agent_id: string,
+	/**  所属的一轮对话（前端发起 chat 时的 id） */
+	task_id: string,
+	/**  改动时间（毫秒） */
+	created: number,
+	/**  active（能撤回）/ undone（已撤回）/ expired（超过 7 天，备份已清理） */
+	status: string,
 };
 
 export type ChatEvent = ChatEvent_Serialize | ChatEvent_Deserialize;
@@ -523,12 +542,16 @@ export type Msg_Deserialize = {
 	role: string,
 	content: string,
 	created?: number,
+	/**  产生这条回复的任务 id（前端发起 chat 时的 id）；这一轮改过文件才有，界面用它取改动清单 */
+	task?: string | null,
 };
 
 export type Msg_Serialize = {
 	role: string,
 	content: string,
 	created: number,
+	/**  产生这条回复的任务 id（前端发起 chat 时的 id）；这一轮改过文件才有，界面用它取改动清单 */
+	task: string | null,
 };
 
 /**  给工具栏的一次选中 */
