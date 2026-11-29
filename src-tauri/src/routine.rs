@@ -5,61 +5,8 @@
 use chrono::{
     DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveTime, TimeZone, Timelike, Weekday,
 };
-use serde::{Deserialize, Serialize};
 
-#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Routine {
-    pub id: String,
-    pub name: String,
-    /// 每次运行时交给 Agent 的指令
-    pub prompt: String,
-    /// day / week / hour / workday / month / once
-    pub every: String,
-    /// 每周几：0 = 周日 … 6 = 周六（只有 every = "week" 用）
-    pub weekday: u8,
-    pub monthday: u8,
-    pub date: String,
-    pub allow: Vec<String>,
-    /// "HH:MM"（每小时时只用分钟）
-    pub time: String,
-    pub on: bool,
-    /// 上次到点的时间（秒）。补跑、去重都靠它
-    pub last: i64,
-    /// 最近几次运行记录，新的在前（最多 5 条）
-    pub runs: Vec<Run>,
-}
-
-impl Default for Routine {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            name: String::new(),
-            prompt: String::new(),
-            every: "day".into(),
-            weekday: 1,
-            monthday: 1,
-            date: String::new(),
-            allow: vec![],
-            time: "09:00".into(),
-            on: true,
-            last: 0,
-            runs: vec![],
-        }
-    }
-}
-
-#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(default)]
-pub struct Run {
-    pub at: i64,
-    pub ok: bool,
-    pub note: String,
-}
-
-pub const MAX_ROUTINES: usize = 32;
+pub use crate::config::routines::{Routine, Run, MAX_ROUTINES};
 
 fn hm(t: &str) -> NaiveTime {
     NaiveTime::parse_from_str(t.trim(), "%H:%M")

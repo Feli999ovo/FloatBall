@@ -1,0 +1,676 @@
+use super::*;
+
+fn model(name: &str) -> Model {
+    Model {
+        model: name.into(),
+        ..Model::default()
+    }
+}
+
+#[test]
+fn hover_normalizes() {
+    let h = Hover {
+        on: true,
+        delay: 9,
+        order: vec![
+            HoverItem {
+                id: "hist".into(),
+                show: true,
+            },
+            HoverItem {
+                id: "zzz".into(),
+                show: true,
+            },
+            HoverItem {
+                id: "hist".into(),
+                show: false,
+            },
+        ],
+    }
+    .normalized();
+    assert_eq!(
+        h.order.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+        ["hist", "shot", "new", "tasks"]
+    );
+    assert_eq!(h.order.iter().filter(|o| o.show).count(), 1);
+    assert_eq!(h.delay, 100);
+}
+
+#[test]
+fn roundtrip_and_defaults() {
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(Config::load(d.path()), Config::default());
+    let mut c = Config::default();
+    c.upsert(model("deepseek-chat")).unwrap();
+    c.position = Some((10.0, 20.0));
+    c.calm = true;
+    c.idle_ms = 0;
+    c.hover.order.swap(0, 2);
+    c.hover.order[1].show = false;
+    c.save(d.path()).unwrap();
+    assert_eq!(Config::load(d.path()), c);
+}
+
+#[test]
+fn voice_normalizes() {
+    let v = Voice {
+        lang: "fr".into(),
+        after: "x".into(),
+        tts: true,
+        model: 3,
+        stt: "  ".into(),
+        engine: "x".into(),
+    }
+    .normalized();
+    assert_eq!(
+        v,
+        Voice {
+            lang: "auto".into(),
+            after: "send".into(),
+            tts: true,
+            model: 3,
+            stt: "whisper-1".into(),
+            engine: "system".into()
+        }
+    );
+    assert_eq!(
+        Voice {
+            engine: "provider".into(),
+            ..Voice::default()
+        }
+        .normalized()
+        .engine,
+        "provider"
+    );
+    // 默认用系统自带识别
+    assert_eq!(Voice::default().engine, "system");
+    let v = Voice {
+        lang: "yue".into(),
+        after: "box".into(),
+        stt: " whisper-large-v3 ".into(),
+        ..Voice::default()
+    }
+    .normalized();
+    assert_eq!(
+        (v.lang.as_str(), v.after.as_str(), v.stt.as_str()),
+        ("yue", "box", "whisper-large-v3")
+    );
+    // 旧配置里没有 voice、talk_shortcut：用默认值
+    let c: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(c.voice, Voice::default());
+    assert_eq!(c.talk_shortcut, TALK_RALT);
+}
+
+#[test]
+fn sel_normalizes_and_matches_apps() {
+    let s = Sel {
+        on: true,
+        mode: "x".into(),
+        tr: "fr".into(),
+        apps: vec![
+            " 1Password ".into(),
+            "1password".into(),
+            "".into(),
+            "Windows Terminal".into(),
+        ],
+        order: vec![
+            HoverItem {
+                id: "copy".into(),
+                show: true,
+            },
+            HoverItem {
+                id: "bad".into(),
+                show: true,
+            },
+            HoverItem {
+                id: "copy".into(),
+                show: false,
+            },
+        ],
+    }
+    .normalized();
+    assert_eq!((s.mode.as_str(), s.tr.as_str()), ("instant", "auto"));
+    assert_eq!(s.apps, vec!["1Password", "Windows Terminal"]);
+    assert_eq!(s.order.len(), 10);
+    assert_eq!(
+        (s.order[0].id.as_str(), s.order[0].show, s.order[1].show),
+        ("copy", true, false)
+    );
+    assert!(s.excluded("1Password 8", "1Password.exe"));
+    assert!(s.excluded("Terminal", "WindowsTerminal.exe"));
+    assert!(!s.excluded("Microsoft Edge", "msedge.exe"));
+    let d = Sel::default();
+    assert_eq!(d.order.iter().filter(|o| o.show).count(), SEL_MAX);
+    // 划词默认关（会动剪贴板，由用户自己打开）；新配置也一样
+    assert!(!d.on);
+    assert!(!Config::default().sel.on);
+}
+
+#[test]
+fn legacy_handoff_without_hint_defaults_on() {
+    let old = r#"{"handoff":{"tool":"codex","term":"powershell","dirs":["C:/work"],"save":false,"custom":"my-agent {file}"}}"#;
+    let c: Config = serde_json::from_str(old).unwrap();
+    assert!(c.handoff.hint);
+    assert_eq!(
+        (
+            c.handoff.tool.as_str(),
+            c.handoff.term.as_str(),
+            c.handoff.custom.as_str()
+        ),
+        ("codex", "powershell", "my-agent {file}")
+    );
+    assert_eq!(c.handoff.dirs, vec!["C:/work"]);
+    assert!(!c.handoff.save);
+    let mut h = c.handoff;
+    h.hint = false;
+    let roundtrip: Handoff = serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
+    assert_eq!(roundtrip, h);
+    assert!(!roundtrip.hint);
+}
+
+#[test]
+fn old_config_without_memory_ask_defaults_off() {
+    let old = r#"{"agents":[{"id":"lead","name":"主控"}],"pause_away":true}"#;
+    let c: Config = serde_json::from_str(old).unwrap();
+    assert!(!c.memory_ask);
+}
+
+#[test]
+fn old_config_uses_default_exchange_rate() {
+    let c: Config = serde_json::from_str(r#"{"capture_shortcut":"Alt+S"}"#).unwrap();
+    assert_eq!(c.usd_cny, 7.2);
+    let c: Config = serde_json::from_str(r#"{"usd_cny":8.4}"#).unwrap();
+    assert_eq!(c.usd_cny, 8.4);
+}
+
+#[test]
+fn old_config_without_skills_loads_empty_lists() {
+    let c: Config = serde_json::from_str(
+        r#"{"agents":[{"id":"lead","name":"主控"},{"id":"research","name":"研究员"}]}"#,
+    )
+    .unwrap();
+    assert!(c.skills.is_empty());
+    assert!(c.agents.iter().all(|a| a.skills.is_empty()));
+}
+
+#[test]
+fn skill_limit_assignment_and_deletion() {
+    let mut c = Config::default();
+    let skill = Skill {
+        id: String::new(),
+        name: "核对出处".into(),
+        when: "查资料时".into(),
+        steps: "先找原文".into(),
+    };
+    for _ in 0..MAX_SKILLS {
+        c.save_skill(skill.clone()).unwrap();
+    }
+    assert!(c.save_skill(skill).is_err());
+    let id = c.skills[0].id.clone();
+    let mut researcher = c.agents[1].clone();
+    researcher.skills = vec![id.clone(), id.clone(), "missing".into()];
+    c.upsert_agent(researcher).unwrap();
+    assert_eq!(c.agents[1].skills, std::slice::from_ref(&id));
+    let prompt = c.agent_prompt(&c.agents[1]);
+    assert!(
+        prompt.ends_with("你会的技能（需要时调用 read_skill 读完整步骤）：\n- 核对出处：查资料时")
+    );
+    assert!(!prompt.contains("先找原文"));
+    assert_eq!(c.agent_prompt(c.lead()), c.lead().prompt);
+    c.remove_skill(&id);
+    assert!(c.agents[1].skills.is_empty());
+    assert_eq!(c.agent_prompt(&c.agents[1]), c.agents[1].prompt);
+}
+
+#[test]
+fn new_capture_shortcuts_have_defaults() {
+    let d = tempfile::tempdir().unwrap();
+    let c = Config::load(d.path());
+    assert_eq!(
+        (
+            c.win_shortcut.as_str(),
+            c.share_shortcut.as_str(),
+            c.feed_shortcut.as_str()
+        ),
+        ("Alt+W", "Alt+Shift+S", "Alt+C")
+    );
+    fs::write(Config::path(d.path()), r#"{"capture_shortcut":"Alt+S"}"#).unwrap();
+    let c = Config::load(d.path());
+    assert_eq!(
+        (
+            c.win_shortcut.as_str(),
+            c.share_shortcut.as_str(),
+            c.feed_shortcut.as_str()
+        ),
+        ("Alt+W", "Alt+Shift+S", "Alt+C")
+    );
+}
+
+#[test]
+fn feed_shortcut_only_clears_missing_default_on_conflict() {
+    let d = tempfile::tempdir().unwrap();
+    let path = Config::path(d.path());
+    fs::write(&path, r#"{"win_shortcut":"Alt+C"}"#).unwrap();
+    let c = Config::load(d.path());
+    assert_eq!(c.win_shortcut, "Alt+C");
+    assert!(c.feed_shortcut.is_empty());
+    fs::write(&path, r#"{"win_shortcut":"Alt+C","feed_shortcut":"Alt+C"}"#).unwrap();
+    assert_eq!(Config::load(d.path()).feed_shortcut, "Alt+C");
+}
+
+#[test]
+fn capture_shortcut_upgrade_preserves_existing_bindings() {
+    let d = tempfile::tempdir().unwrap();
+    let path = Config::path(d.path());
+    fs::write(&path, r#"{"capture_shortcut":"Alt+Shift+S"}"#).unwrap();
+    let c = Config::load(d.path());
+    assert_eq!(
+        (
+            c.capture_shortcut.as_str(),
+            c.win_shortcut.as_str(),
+            c.share_shortcut.as_str()
+        ),
+        ("Alt+Shift+S", "Alt+W", "")
+    );
+    let mut parsed = Vec::new();
+    for (key, _) in c.shortcut_bindings() {
+        if let Ok(key) = key.parse::<Shortcut>() {
+            assert!(!parsed.contains(&key));
+            parsed.push(key);
+        }
+    }
+    fs::write(
+        &path,
+        r#"{"new_shortcut":"Alt+W","capture_shortcut":"Alt+S","share_shortcut":"Alt+S"}"#,
+    )
+    .unwrap();
+    let c = Config::load(d.path());
+    assert_eq!(
+        (
+            c.new_shortcut.as_str(),
+            c.win_shortcut.as_str(),
+            c.share_shortcut.as_str()
+        ),
+        ("Alt+W", "", "Alt+S")
+    );
+}
+
+#[test]
+fn reads_single_model_config_from_early_versions() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        Config::path(d.path()),
+        r#"{"model":"x","base_url":"http://localhost:11434/v1","allow_no_key":true,"shortcut":"Alt+K","position":[3.0,4.0]}"#,
+    )
+    .unwrap();
+    let c = Config::load(d.path());
+    assert_eq!(c.shortcut, "Alt+K");
+    assert_eq!(
+        (
+            c.capture_shortcut.as_str(),
+            c.new_shortcut.as_str(),
+            c.tasks_shortcut.as_str()
+        ),
+        ("Alt+S", "Alt+N", "Alt+T")
+    );
+    assert_eq!(c.position, Some((3.0, 4.0)));
+    let m = c.current().unwrap();
+    assert_eq!(
+        (
+            m.id,
+            m.model.as_str(),
+            m.base_url.as_str(),
+            m.no_key,
+            m.vision
+        ),
+        (1, "x", "http://localhost:11434/v1", true, true)
+    );
+}
+
+#[test]
+fn model_library_add_edit_remove() {
+    let mut c = Config::default();
+    assert!(c.current().is_none());
+    assert!(c.upsert(model("  ")).is_err());
+    assert_eq!(c.upsert(model("a")).unwrap(), (1, true));
+    assert_eq!(c.upsert(model("b")).unwrap(), (2, true));
+    assert_eq!(c.current().unwrap().model, "a"); // 第一个自动成为默认
+                                                 // 修改不换编号
+    assert_eq!(
+        c.upsert(Model {
+            id: 2,
+            ..model(" b2 ")
+        })
+        .unwrap(),
+        (2, false)
+    );
+    assert_eq!(c.models[1].model, "b2");
+    // 删掉默认的，默认换成剩下的；空出来的编号下次再用
+    c.remove(1);
+    assert_eq!(c.current().unwrap().id, 2);
+    assert_eq!(c.upsert(model("c")).unwrap(), (1, true));
+    c.remove(1);
+    c.remove(2);
+    assert!(c.current().is_none());
+    // 放满以后不能再加
+    for i in 0..MAX_MODELS {
+        c.upsert(model(&format!("m{i}"))).unwrap();
+    }
+    assert!(c.upsert(model("more")).is_err());
+    assert_eq!(key_user(1), "api_key");
+    assert_eq!(key_user(MAX_MODELS), "api_key_32");
+}
+
+#[test]
+fn agents_lead_migration_and_crud() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        Config::path(d.path()),
+        r#"{"system_prompt":"只用中文","models":[]}"#,
+    )
+    .unwrap();
+    let mut c = Config::load(d.path());
+    assert_eq!(
+        (
+            c.agents.len(),
+            c.lead().id.as_str(),
+            c.lead().prompt.as_str()
+        ),
+        (4, LEAD, "只用中文")
+    );
+    // 第一次用：照原型给 4 个 Agent，研究员默认不带搜索网页
+    let names: Vec<&str> = c.agents.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["主控", "研究员", "整理员", "写手"]);
+    assert_eq!(c.agents[1].tools, vec!["读文件".to_string()]);
+    c.save(d.path()).unwrap();
+    let raw = std::fs::read_to_string(Config::path(d.path())).unwrap();
+    assert!(!raw.contains("system_prompt"));
+    assert_eq!(Config::load(d.path()), c);
+    // 新建：名字截短、工具去重去掉不认识的、emoji 只留一个字
+    let id = c
+        .upsert_agent(Agent {
+            name: " 审查员审查员审查员审查员审查员 ".into(),
+            emoji: "ab".into(),
+            tools: vec!["读文件".into(), "读文件".into(), "飞".into()],
+            model: 9,
+            ..Agent::default()
+        })
+        .unwrap();
+    let a = c.agents.iter().find(|a| a.id == id).unwrap();
+    assert_eq!(
+        (
+            a.name.chars().count(),
+            a.emoji.as_str(),
+            a.tools.len(),
+            a.model
+        ),
+        (12, "b", 1, 0)
+    );
+    // 主控不能删，也不能去掉读文件
+    assert!(c.remove_agent(LEAD).is_err());
+    c.upsert_agent(Agent {
+        tools: vec![],
+        ..c.lead().clone()
+    })
+    .unwrap();
+    assert_eq!(c.lead().tools, vec!["读文件".to_string()]);
+    // 模型删了，用它的 Agent 改回跟随默认
+    let m = c.upsert(model("x")).unwrap().0;
+    let mut a = c.agents[1].clone();
+    a.model = m;
+    c.upsert_agent(a).unwrap();
+    assert_eq!(c.model_for(&c.agents[1]).unwrap().id, m);
+    c.remove(m);
+    assert_eq!(c.agents[1].model, 0);
+    c.remove_agent(&id).unwrap();
+    assert_eq!(c.agents.len(), 4);
+}
+
+#[test]
+fn pre_version_full_legacy_config_matches_existing_behavior() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        Config::path(d.path()),
+        r##"{
+            "model":"legacy-chat",
+            "base_url":"http://localhost:11434/v1",
+            "allow_no_key":true,
+            "vision":false,
+            "shortcut":"Alt+W",
+            "capture_shortcut":"Alt+Shift+S",
+            "new_shortcut":"Alt+C",
+            "tasks_shortcut":"Alt+T",
+            "position":[3.0,4.0],
+            "orb_size":80,
+            "glass":12,
+            "eye":"#ABCDEF",
+            "idle_ms":1234,
+            "follow_system":true,
+            "auto_dock":false,
+            "calm":true,
+            "screen":"last",
+            "screen_slide":false,
+            "catalog_auto":true,
+            "usd_cny":8.4,
+            "limits":{"tokens":1200,"steps":7,"parallel":2},
+            "handoff":{"tool":"codex","term":"powershell","dirs":["C:/work"],"save":false,"custom":"run {file}"},
+            "always_allow":[{"kind":"写入","scope":"C:/work"}],
+            "pause_away":false,
+            "skills":[{"id":"s1","name":"核对","when":"查资料时","steps":"找出处"}],
+            "agents":[
+                {"id":"lead","name":"主控","role":"拆解","prompt":"主控指令","tint":"#111111","emoji":"A","tools":["读文件"],"skills":["s1"],"model":1,"fallback":1,"auto":true},
+                {"id":"agent-old","name":"旧 Agent","role":"整理","prompt":"整理指令","tint":"#222222","emoji":"B","tools":["读文件","写文件"],"skills":["s1"],"model":1,"fallback":0,"auto":false}
+            ],
+            "routines":[]
+        }"##,
+    )
+    .unwrap();
+
+    let c = Config::load(d.path());
+    assert_eq!(c.models.len(), 1);
+    assert_eq!(
+        (
+            c.models[0].id,
+            c.models[0].model.as_str(),
+            c.models[0].base_url.as_str(),
+            c.models[0].no_key,
+            c.models[0].vision
+        ),
+        (1, "legacy-chat", "http://localhost:11434/v1", true, false)
+    );
+    assert_eq!(c.default_model, 1);
+    assert_eq!(c.position, Some((3.0, 4.0)));
+    assert_eq!((c.orb_size, c.glass, c.eye.as_str()), (80, 12, "#ABCDEF"));
+    assert_eq!(
+        (c.idle_ms, c.follow_system, c.auto_dock, c.calm),
+        (1234, true, false, true)
+    );
+    assert_eq!(
+        (c.screen.as_str(), c.screen_slide, c.catalog_auto),
+        ("last", false, true)
+    );
+    assert_eq!(c.usd_cny, 8.4);
+    assert_eq!(
+        (c.limits.tokens, c.limits.steps, c.limits.parallel),
+        (1200, 7, 2)
+    );
+    assert!(c.handoff.hint);
+    assert_eq!(c.handoff.dirs, vec!["C:/work"]);
+    assert_eq!(c.always_allow[0].scope, "C:/work");
+    assert!(!c.pause_away);
+    assert_eq!(c.skills[0].id, "s1");
+    assert_eq!(
+        c.agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+        vec!["lead", "agent-old"]
+    );
+    assert_eq!(c.agents[0].skills, vec!["s1"]);
+    assert_eq!((c.agents[0].model, c.agents[0].fallback), (1, 1));
+    assert_eq!(c.agents[1].skills, vec!["s1"]);
+    assert_eq!(c.agents[1].model, 1);
+    assert_eq!(
+        (
+            c.win_shortcut.as_str(),
+            c.share_shortcut.as_str(),
+            c.feed_shortcut.as_str()
+        ),
+        ("", "", "")
+    );
+    assert_eq!(c.voice, Voice::default());
+    assert_eq!(c.talk_shortcut, TALK_RALT);
+}
+
+#[test]
+fn save_writes_current_config_version() {
+    let d = tempfile::tempdir().unwrap();
+    Config::default().save(d.path()).unwrap();
+    let raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(Config::path(d.path())).unwrap()).unwrap();
+    assert_eq!(
+        raw.get("version").and_then(Value::as_u64),
+        Some(CONFIG_VERSION as u64)
+    );
+}
+
+#[test]
+fn migration_is_idempotent() {
+    let raw: Value = serde_json::from_str(
+        r#"{"model":"legacy-chat","system_prompt":"只用中文","agents":[{"id":"lead","name":"主控"}]}"#,
+    )
+    .unwrap();
+    let once = migrate(raw);
+    assert_eq!(
+        once.get("version").and_then(Value::as_u64),
+        Some(CONFIG_VERSION as u64)
+    );
+    assert_eq!(migrate(once.clone()), once);
+}
+
+#[test]
+fn v1_config_gets_update_check_on_by_default() {
+    let raw: Value = serde_json::from_str(
+        r#"{"version":1,"models":[{"id":3,"model":"m","base_url":"http://x/v1"}],"default_model":3,"calm":true}"#,
+    )
+    .unwrap();
+    let migrated = migrate(raw);
+    assert_eq!(migrated["version"], 2);
+    assert_eq!(migrated["update_check"], true);
+    // 别的字段原样保留
+    assert_eq!(migrated["calm"], true);
+    assert_eq!(migrated["default_model"], 3);
+
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(Config::path(d.path()), r#"{"version":1,"calm":true}"#).unwrap();
+    let c = Config::load(d.path());
+    assert!(c.update_check);
+    assert!(c.calm);
+    assert_eq!(c.version, CONFIG_VERSION);
+}
+
+#[test]
+fn v1_config_keeps_update_check_that_was_turned_off() {
+    let raw: Value = serde_json::from_str(r#"{"version":1,"update_check":false}"#).unwrap();
+    let migrated = migrate(raw);
+    assert_eq!(migrated["update_check"], false);
+    assert_eq!(migrated["version"], 2);
+}
+
+#[test]
+fn unversioned_config_migrates_all_the_way_to_update_check() {
+    let raw: Value = serde_json::from_str(r#"{"model":"legacy","shortcut":"Alt+K"}"#).unwrap();
+    let migrated = migrate(raw);
+    assert_eq!(migrated["version"], CONFIG_VERSION);
+    assert_eq!(migrated["update_check"], true);
+    assert_eq!(migrated["shortcut"], "Alt+K");
+}
+
+#[test]
+fn update_check_survives_save_and_load() {
+    let d = tempfile::tempdir().unwrap();
+    let c = Config {
+        update_check: false,
+        ..Config::default()
+    };
+    c.save(d.path()).unwrap();
+    let back = Config::load(d.path());
+    assert!(!back.update_check);
+}
+
+#[test]
+fn migration_preserves_saved_fields_and_relationships() {
+    let raw: Value = serde_json::from_str(r#"{"future_setting":{"keep":true},"models":[{"id":7,"model":"saved","base_url":"http://saved/v1"}],"default_model":7,"skills":[{"id":"skill-saved","name":"保存的技能","when":"总是","steps":"照做"}],"agents":[{"id":"lead","name":"主控"},{"id":"agent-saved","name":"保存的 Agent","skills":["skill-saved"],"model":7,"fallback":7}]}"#).unwrap();
+    let migrated = migrate(raw);
+    assert_eq!(migrated["future_setting"]["keep"], true);
+    assert_eq!(migrated["models"][0]["id"], 7);
+    assert_eq!(migrated["default_model"], 7);
+    assert_eq!(migrated["agents"][1]["id"], "agent-saved");
+    assert_eq!(migrated["agents"][1]["skills"][0], "skill-saved");
+    assert_eq!(migrated["agents"][1]["model"], 7);
+    assert_eq!(migrated["agents"][1]["fallback"], 7);
+}
+
+#[test]
+fn endpoint_normalizes() {
+    let mut m = Model {
+        base_url: "https://api.deepseek.com/v1/".into(),
+        ..Default::default()
+    };
+    assert_eq!(m.endpoint(), "https://api.deepseek.com/v1/chat/completions");
+    m.base_url = "http://localhost:11434/v1/chat/completions".into();
+    assert_eq!(m.endpoint(), "http://localhost:11434/v1/chat/completions");
+    assert_eq!(m.base(), "http://localhost:11434/v1");
+}
+
+/// 迁移快照：src-tauri/tests/fixtures/config/ 里每个版本的样例，按 Config::load 迁移、读入后再序列化，
+/// 和旁边的 .snap.json 比对（按 JSON 值比，不受换行符影响）。
+/// 改了迁移或默认值、确认新结果是对的以后，用 UPDATE_SNAPSHOTS=1 cargo test migration_snapshots 重新生成。
+#[test]
+fn migration_snapshots() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config");
+    let mut fixtures: Vec<PathBuf> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy();
+            n.ends_with(".json") && !n.ends_with(".snap.json")
+        })
+        .collect();
+    fixtures.sort();
+    // 每个版本至少一份样例
+    for v in 0..=CONFIG_VERSION {
+        assert!(
+            fixtures.iter().any(|p| p
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&format!("v{v}-"))),
+            "缺 v{v} 的迁移样例"
+        );
+    }
+    let update = std::env::var_os("UPDATE_SNAPSHOTS").is_some();
+    let platform_apps = serde_json::to_value(Sel::default().apps).unwrap();
+    for fixture in fixtures {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::copy(&fixture, Config::path(tmp.path())).unwrap();
+        let mut got = serde_json::to_value(Config::load(tmp.path())).unwrap();
+        assert_eq!(got["version"], CONFIG_VERSION);
+        // 划词默认排除的应用分平台，快照里写成占位
+        if got["sel"]["apps"] == platform_apps {
+            got["sel"]["apps"] = Value::String("<平台默认>".into());
+        }
+        let snap = fixture.with_extension("snap.json");
+        if update {
+            fs::write(&snap, serde_json::to_string_pretty(&got).unwrap() + "\n").unwrap();
+            continue;
+        }
+        let want: Value = serde_json::from_str(
+            &fs::read_to_string(&snap).unwrap_or_else(|_| panic!("缺快照 {}", snap.display())),
+        )
+        .unwrap();
+        assert!(
+            got == want,
+            "{} 迁移结果和快照不一致：\n{}",
+            fixture.display(),
+            serde_json::to_string_pretty(&got).unwrap()
+        );
+    }
+}
