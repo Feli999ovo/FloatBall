@@ -110,6 +110,7 @@
     "steps": 50,
     "tokens": 50000
   },
+  "mcp": [],
   "memory_ask": false,
   "models": [
     {
@@ -190,7 +191,7 @@
   "tasks_shortcut": "Alt+T",
   "update_check": true,
   "usd_cny": 7.2,
-  "version": 2,
+  "version": 3,
   "voice": {
     "after": "send",
     "engine": "system",

@@ -1,5 +1,5 @@
-//! 设置：普通项存在应用配置目录的 config.json；API Key 存系统钥匙串
-//! （macOS 钥匙串 / Windows 凭据管理器），从不写进文件。
+//! 设置：普通项存在应用配置目录的 config.json；API Key 和 MCP 的环境变量 / 请求头值存系统钥匙串
+//! （macOS 钥匙串 / Windows 凭据管理器，见 secret.rs），从不写进文件。
 //!
 //! 按领域分文件：model（模型库和 Key）、agent（Agents、技能、权限、预算）、shortcuts（快捷键）、
 //! routines（定时任务）、appearance（外观）、selection（划词）、voice（语音）、handoff（交给终端）、
@@ -18,6 +18,7 @@ mod mcp;
 mod migrate;
 mod model;
 pub mod routines;
+mod secret;
 mod selection;
 mod shortcuts;
 mod update;

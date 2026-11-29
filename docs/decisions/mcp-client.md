@@ -43,10 +43,18 @@
 
 - `config/mcp.rs`：`McpServer { name, transport: "stdio" | "http", command, args, env, url, headers, enabled, read_only }`，平铺在 `Config.mcp`。`migrate_v2_to_v3` 只补一个空列表，快照样例 `v3-mcp.json`。
 - 环境变量和请求头的值当密钥：`get_config` 只给界面名字（值是空字符串），保存时空值沿用原来存的；诊断包 `redact_config` 里 `env` / `headers` 的值整段去掉，有单测。
+- 值存系统钥匙串，和模型的 API Key 同一个服务名 `com.floatball.desktop`、同一套读写（`config/secret.rs`，模型 Key 也改走它）。每个值一条，条目名 `mcp-<随机串>`；`config.json` 里这个值的位置只存引用 `keyring:mcp-<随机串>`。
+  - 每个值单独一条而不是每个服务器一条：单条不会碰到 Windows 凭据管理器约 2.5 KB 的上限；条目名是随机串、不带服务器名，改名不用搬。
+  - 保存（`McpServer::seal`）：新填的值存进钥匙串换成引用；界面发回空值时沿用旧引用；只有这个服务器原来就有的引用才原样保留，界面发来长得像引用的字符串当普通值存，借不到别的条目。值改了就换新条目，所以 `config.mcp` 跟着变，`Manager::sync` 会重连。
+  - 不再用的条目（值改了、键删了、换了传输方式、删掉服务器）在 config 存盘成功之后才删；存盘失败时撤掉这次新建的条目，旧条目还被原来的 config 引用着不动。
+  - 「测试连接」用表单内容临时连一次，也按引用取值；所以表单里直接填 `keyring:mcp-…` 的值在测试连接时被拒（`McpServer::reject_refs`），借不到别的条目。
+  - 连接时（`mcp::open`）才用 `McpServer::unsealed` 取出真实的值，`Manager` 里只有引用；条目找不到时连接出错，提示重填哪一项。不带前缀的值按字面用（测试里的假服务器就是这样）。
+  - v2 → v3 迁移没有旧值要搬（v2 没有 MCP），`migrate_*` 仍是纯函数。
+  - 单元测试里钥匙串换成进程内的一张表（`secret::fake`），不碰真钥匙串。
+  - Windows 卸载程序（`hooks.nsh`）按编号清模型 Key，清不到 `mcp-<随机串>` 条目；删除服务器时会清，卸载前没删的会留在凭据管理器里。
 
 ## 没做的、以后可能要改的
 
-- 值存在 `config.json` 里，没有进系统钥匙串。一个服务器的变量和请求头可能很多、很长（Windows 凭据管理器单条约 2.5 KB），而且要跟着改名、删除一起迁移，先放配置文件，界面和诊断包都不暴露。要进钥匙串时：config 里只留名字，值按服务器存一条，迁移时搬过去。
 - 不按 Agent 分配 MCP 服务器；要的话在 `TOOLS` 之外加一组「MCP 服务器」勾选，`McpTool::offered` 按它过滤。
 - 只支持 tools：resources、prompts、sampling、elicitation、OAuth 登录都没接。需要 OAuth 的远程服务器目前只能手填 `Authorization` 请求头。
 - 不支持旧的 HTTP+SSE 传输（2024-11-05），只有 Streamable HTTP。

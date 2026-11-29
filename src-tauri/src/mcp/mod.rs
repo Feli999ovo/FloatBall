@@ -601,6 +601,8 @@ async fn open(
     hook: Hook,
     ct: CancellationToken,
 ) -> Result<RunningService<RoleClient, Hook>, String> {
+    // 环境变量和请求头的值在钥匙串里：连的时候才取出来，不留在 Manager 里
+    let cfg = &cfg.unsealed()?;
     if cfg.is_stdio() {
         use process_wrap::tokio::{CommandWrap, KillOnDrop};
         use rmcp::transport::TokioChildProcess;

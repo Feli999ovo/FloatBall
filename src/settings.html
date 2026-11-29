@@ -83,7 +83,7 @@
             <label class="x-field"><span>服务器地址</span><input class="x-in" id="mcpUrl" spellcheck="false" autocomplete="off" placeholder="https://example.com/mcp" /></label>
             <label class="x-field"><span>请求头（每行一个，名字: 值）</span><textarea class="x-in" id="mcpHdr" rows="2" spellcheck="false" autocomplete="off" aria-describedby="mcpSecN" placeholder="Authorization: Bearer 你的令牌"></textarea></label>
           </div>
-          <p class="x-note" id="mcpSecN">值按密钥保存：不显示、不进诊断包</p>
+          <p class="x-note" id="mcpSecN">值存在系统钥匙串：不显示、不进诊断包</p>
           <div class="x-ar"><span id="mcpRoL">只读<small>这个服务器的工具不再询问。读过本地内容后，以及会删改东西的工具，照样询问</small></span><button type="button" class="x-sw" id="mcpRo" role="switch" aria-checked="false" aria-labelledby="mcpRoL"></button></div>
           <div class="x-wf"><button type="button" class="x-sb" id="mcpTest">测试连接</button><span class="x-res" id="mcpRes" aria-live="polite"></span><button type="button" class="x-sb" id="mcpCancel">取消</button><button type="submit" class="x-sb x-pri" id="mcpSave">保存</button></div>
         </form>

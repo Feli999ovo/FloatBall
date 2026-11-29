@@ -1,4 +1,4 @@
-//! MCP 工具接进 Agent：列给模型、调用、按服务器问一次、只读不问、destructiveHint 每次问，
+//! MCP 工具接进 Agent：列给模型、调用、按服务器问一次（stdio 的结果算本地内容，之后按外发问）、只读不问、destructiveHint 每次问，
 //! 读过本地内容（比如被网页注入后读了文件）再调 MCP 工具必须确认并显示参数。
 //! 假 MCP 服务器是这个测试程序自己（crate::mcp::tests::fake）。
 use super::*;
@@ -75,6 +75,7 @@ fn mcp_tools_are_offered_called_and_asked_once_per_server() {
         let t = e.task.clone();
         let h = tokio::spawn(async move { t.run(&t.cfg.lead().clone(), vec![], true).await });
         let card = answer_nth(&e, 0, allow()).await;
+        answer_nth(&e, 1, allow()).await;
         let out = h.await.unwrap();
         m.shutdown(Duration::from_secs(5)).await;
         (out, card)
@@ -86,7 +87,12 @@ fn mcp_tools_are_offered_called_and_asked_once_per_server() {
     assert!(card.0.contains(r#"{"text":"你好"}"#), "{card:?}");
     assert_eq!(card.1, "t");
     assert!(!card.2 && !card.3, "{card:?}");
-    assert_eq!(cards(&e).len(), 1, "第二次同一个服务器不再问");
+    // 第二次：同一个服务器本来不再问，但第一次的结果来自本机进程（stdio），这次任务已经读过本地内容，
+    // 污染规则优先：按外发再问一次，高风险、不能总是允许。HTTP 服务器的结果不算本地内容，才真的只问一次
+    let c = cards(&e);
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert_eq!(c[1].0, "外发", "{c:?}");
+    assert!(c[1].2 && c[1].3 && c[1].1.contains("再来"), "{c:?}");
     // 列给模型的名字带前缀，schema 原样；不合法的 bad、过大的 huge 没有
     let got = e.got.lock().unwrap();
     let tools = got[0]["tools"].as_array().unwrap();
@@ -123,8 +129,31 @@ fn mcp_tools_are_offered_called_and_asked_once_per_server() {
     assert!(e.task.boundary.lock().unwrap().tainted);
 }
 
+/// 只读服务器 0 档；destructiveHint=true 的工具一律 2 档；污染规则照样适用。
+/// 注意 stdio 服务器的结果算读到的本地内容：调过它的任何工具（包括只读的 echo）之后，这次任务就算「读过本地内容」，
+/// 后面再调 MCP 工具都按外发确认。所以「不问」和「每次问」分两个任务看。
 #[test]
 fn read_only_server_does_not_ask_but_destructive_tools_always_do() {
+    let r = rt();
+    // 一、只读服务器：没读过本地内容时直接调，不问；调完这次任务就算读过本地内容
+    let e = env(vec![], |_| {});
+    r.block_on(async {
+        let m = connect(true);
+        ready(&m).await;
+        e.task.use_mcp(m.clone());
+        let c = llm::Call {
+            name: "mcp_t_echo".into(),
+            args: json!({"text": "a"}).to_string(),
+            ..Default::default()
+        };
+        let direct = e.task.call(e.task.cfg.lead(), &c, None).await;
+        m.shutdown(Duration::from_secs(5)).await;
+        assert!(direct.starts_with("echo:a"), "{direct}");
+    });
+    assert!(cards(&e).is_empty(), "{:?}", cards(&e));
+    assert!(e.task.boundary.lock().unwrap().tainted);
+
+    // 二、同一个只读服务器上 destructiveHint 的工具：没读过本地内容也问、高风险；两次都问
     let e = env(
         vec![
             tool("mcp_t_wipe", json!({})),
@@ -133,20 +162,10 @@ fn read_only_server_does_not_ask_but_destructive_tools_always_do() {
         ],
         |_| {},
     );
-    let r = rt();
     let out = r.block_on(async {
         let m = connect(true);
         ready(&m).await;
         e.task.use_mcp(m.clone());
-        // 只读服务器：没读过本地内容时直接调，不问
-        let c = llm::Call {
-            name: "mcp_t_echo".into(),
-            args: json!({"text": "a"}).to_string(),
-            ..Default::default()
-        };
-        let direct = e.task.call(e.task.cfg.lead(), &c, None).await;
-        assert!(direct.starts_with("echo:a"), "{direct}");
-        assert!(cards(&e).is_empty());
         let t = e.task.clone();
         let h = tokio::spawn(async move { t.run(&t.cfg.lead().clone(), vec![], true).await });
         answer_nth(&e, 0, allow()).await;
@@ -156,13 +175,21 @@ fn read_only_server_does_not_ask_but_destructive_tools_always_do() {
         out
     });
     assert_eq!(out.unwrap(), "完成");
-    let c = cards(&e);
-    // destructiveHint：只读也每次问、高风险
-    assert_eq!(c.len(), 2, "{c:?}");
-    assert!(c
-        .iter()
-        .all(|(k, d, hi, _)| k == "MCP" && *hi && d.contains("wipe")));
     assert_eq!(last_tool_msg(&e, 1), "删好了");
+    let c = cards(&e);
+    assert_eq!(c.len(), 2, "{c:?}");
+    // 第一次：工具自己的 2 档（种类 MCP），可以按「服务器 · 工具」总是允许
+    let (kind, desc, hi, no_always) = &c[0];
+    assert_eq!(kind, "MCP", "{c:?}");
+    assert!(*hi && !*no_always && desc.contains("wipe"), "{c:?}");
+    // 第二次：第一次的结果来自本机进程，已经读过本地内容 → 污染规则：外发、高风险、不能总是允许
+    let (kind, desc, hi, no_always) = &c[1];
+    assert_eq!(kind, "外发", "{c:?}");
+    assert!(*hi && *no_always, "{c:?}");
+    assert!(
+        desc.contains("这次读过本地内容") && desc.contains("wipe"),
+        "{desc}"
+    );
 }
 
 /// 恶意网页让模型读本地文件，再把内容塞进 MCP 工具的参数：即使服务器标了只读也要确认，

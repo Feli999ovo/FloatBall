@@ -1,5 +1,5 @@
 //! 设置「Agents」页的「MCP 服务器」：列表、增删改、启用 / 只读开关、状态、测试连接
-use crate::config::McpServer;
+use crate::config::{self, McpServer};
 use crate::mcp::McpStatus;
 use crate::AppState;
 use tauri::{AppHandle, State};
@@ -14,7 +14,7 @@ pub fn mcp_status(state: State<'_, AppState>) -> Vec<McpStatus> {
 }
 
 /// 新增或修改一个服务器。old：改之前的名称，新增时为空。
-/// 界面拿不到环境变量和请求头的值：发回来是空的就沿用原来存的
+/// 界面拿不到环境变量和请求头的值：发回来是空的就沿用原来存的。新填的值存进系统钥匙串，config.json 里只有引用
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn save_mcp_server(
@@ -24,8 +24,25 @@ pub fn save_mcp_server(
     old: Option<String>,
 ) -> Result<(), String> {
     let mut next = state.cfg.lock().unwrap().clone();
-    next.upsert_mcp(server, old.as_deref().filter(|o| !o.is_empty()))?;
-    commit(&app, &state, next)
+    let before = next
+        .mcp
+        .iter()
+        .flat_map(|s| s.secret_entries())
+        .collect::<Vec<_>>();
+    let stale = next.upsert_mcp(server, old.as_deref().filter(|o| !o.is_empty()))?;
+    if let Err(e) = commit(&app, &state, next.clone()) {
+        // 没存上：这次新存进钥匙串的条目撤掉，旧的还被原来的 config 引用着，不动
+        let made: Vec<String> = next
+            .mcp
+            .iter()
+            .flat_map(|s| s.secret_entries())
+            .filter(|u| !before.contains(u))
+            .collect();
+        config::forget_mcp_secrets(&made);
+        return Err(e);
+    }
+    config::forget_mcp_secrets(&stale);
+    Ok(())
 }
 
 #[tauri::command]
@@ -36,8 +53,10 @@ pub fn delete_mcp_server(
     name: String,
 ) -> Result<(), String> {
     let mut next = state.cfg.lock().unwrap().clone();
-    next.remove_mcp(&name);
-    commit(&app, &state, next)
+    let gone = next.remove_mcp(&name);
+    commit(&app, &state, next)?;
+    config::forget_mcp_secrets(&gone);
+    Ok(())
 }
 
 /// 测试连接：按表单里的内容临时连一次（不保存），返回「已连接 · N 个工具」。
@@ -50,6 +69,7 @@ pub async fn test_mcp_server(
     old: Option<String>,
 ) -> Result<String, String> {
     let mut s = server.normalized()?;
+    s.reject_refs()?;
     let saved = {
         let cfg = state.cfg.lock().unwrap();
         old.as_deref()

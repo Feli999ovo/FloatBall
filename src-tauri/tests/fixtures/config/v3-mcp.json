@@ -3,8 +3,8 @@
   "models": [{"id": 1, "base_url": "http://localhost:11434/v1", "model": "qwen2.5:7b", "no_key": true, "provider": "Ollama（本地）"}],
   "default_model": 1,
   "mcp": [
-    {"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/j/笔记"], "env": {"LOG_LEVEL": "warn"}, "enabled": true, "read_only": true},
-    {"name": "tracker", "transport": "http", "url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer example-token"}, "enabled": false},
+    {"name": "files", "transport": "stdio", "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "/Users/j/笔记"], "env": {"LOG_LEVEL": "keyring:mcp-6b1f0c9e2d4a4e7b9c3d5f8a1e2b4c6d"}, "enabled": true, "read_only": true},
+    {"name": "tracker", "transport": "http", "url": "https://mcp.example.com/mcp", "headers": {"Authorization": "keyring:mcp-0a9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c"}, "enabled": false},
     {"name": "bare", "command": "my-mcp"}
   ]
 }

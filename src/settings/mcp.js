@@ -1,5 +1,5 @@
 // 设置「Agents」页的「MCP 服务器」：列表、添加 / 编辑 / 删除、启用和只读开关、状态、测试连接。
-// 环境变量和请求头的值按密钥保存：get_config 只给名字（值是空的），发回空值表示沿用原来存的。
+// 环境变量和请求头的值存在系统钥匙串（config.json 里只有引用）：get_config 只给名字（值是空的），发回空值表示沿用原来存的。
 import { mk } from "./agent-form.js";
 import { reload } from "./startup.js";
 import { $, invoke, mutable, T, toast } from "./state.js";
@@ -201,8 +201,8 @@ export function openMcpForm(s) {
   $("mcpRo").setAttribute("aria-checked", !!s?.read_only);
   $("mcpSecN").textContent =
     s && (Object.keys(s.env || {}).length || Object.keys(s.headers || {}).length)
-      ? "值按密钥保存：不显示、不进诊断包。已保存的只显示名字，值留空表示不改"
-      : "值按密钥保存：不显示、不进诊断包";
+      ? "值存在系统钥匙串：不显示、不进诊断包。已保存的只显示名字，值留空表示不改"
+      : "值存在系统钥匙串：不显示、不进诊断包";
   const r = $("mcpRes");
   r.className = "x-res";
   r.textContent = "";

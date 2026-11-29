@@ -1,7 +1,9 @@
 //! MCP 服务器（v3 加的）：名称、传输（stdio 启动本地命令 / http 连 Streamable HTTP 地址）、
 //! 命令 / 参数 / 环境变量或网址 / 请求头、启用、只读。连接和工具适配在 crate::mcp 和 agent/tools/mcp.rs。
 //!
-//! 环境变量和请求头的值按密钥对待：get_config 不把值交给界面（只给名字），诊断包里整段去掉（diag.rs）。
+//! 环境变量和请求头的值按密钥对待：值存系统钥匙串（和模型的 API Key 一样，见 secret.rs），
+//! config.json 里只存引用 `keyring:mcp-<随机串>`；get_config 不把值交给界面（只给名字），
+//! 诊断包里整段去掉（diag.rs）；连接时才用 [`McpServer::unsealed`] 换回真实的值。
 use super::*;
 use std::collections::BTreeMap;
 
@@ -12,6 +14,16 @@ pub const MCP_NAME_MAX: usize = 24;
 
 pub const MCP_STDIO: &str = "stdio";
 pub const MCP_HTTP: &str = "http";
+
+/// config.json 里环境变量 / 请求头的值：这个前缀加钥匙串里的条目名
+pub const MCP_SECRET_REF: &str = "keyring:";
+/// 钥匙串条目名的前缀（后面是随机串：改名不用搬，删掉服务器时按引用删）
+const MCP_SECRET_USER: &str = "mcp-";
+
+fn secret_user(v: &str) -> Option<&str> {
+    v.strip_prefix(MCP_SECRET_REF)
+        .filter(|u| u.starts_with(MCP_SECRET_USER))
+}
 
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -143,13 +155,95 @@ impl McpServer {
     }
 }
 
+impl McpServer {
+    /// config 里引用到的钥匙串条目名
+    pub fn secret_entries(&self) -> Vec<String> {
+        self.env
+            .values()
+            .chain(self.headers.values())
+            .filter_map(|v| secret_user(v))
+            .map(String::from)
+            .collect()
+    }
+
+    /// 把表单里填的明文值存进钥匙串，config 里换成引用。
+    /// old：改之前存的那份。只有 old 里本来就有的引用才原样保留（界面发回空值时 keep_secrets 填进来的），
+    /// 其他值（包括长得像引用的）一律当新值存。任何一条存不进去就撤掉这次新建的，返回错误。
+    pub fn seal(&mut self, old: Option<&McpServer>) -> Result<(), String> {
+        let known = old.map(McpServer::secret_entries).unwrap_or_default();
+        let mut made: Vec<String> = vec![];
+        let mut fail = None;
+        for v in self.env.values_mut().chain(self.headers.values_mut()) {
+            if v.is_empty() || secret_user(v).is_some_and(|u| known.iter().any(|k| k == u)) {
+                continue;
+            }
+            let user = format!("{MCP_SECRET_USER}{}", uuid::Uuid::new_v4().simple());
+            if let Err(e) = secret::set(&user, v) {
+                fail = Some(e);
+                break;
+            }
+            *v = format!("{MCP_SECRET_REF}{user}");
+            made.push(user);
+        }
+        match fail {
+            None => Ok(()),
+            Some(e) => {
+                forget_mcp_secrets(&made);
+                Err(e)
+            }
+        }
+    }
+
+    /// 测试连接时表单里不能直接填引用：界面从来拿不到引用，填了只可能是想借别的条目的值，
+    /// 而测试连接会按引用取值（保存时这种值当普通值存，见 [`McpServer::seal`]）。在 keep_secrets 之前调
+    pub fn reject_refs(&self) -> Result<(), String> {
+        for (what, m) in [("环境变量", &self.env), ("请求头", &self.headers)] {
+            if let Some(k) = m
+                .iter()
+                .find(|(_, v)| secret_user(v).is_some())
+                .map(|(k, _)| k)
+            {
+                return Err(format!(
+                    "{what}「{k}」的值不能以 {MCP_SECRET_REF}{MCP_SECRET_USER} 开头"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// 连接用的一份：引用换回钥匙串里的值。找不到时返回给用户看的话
+    pub fn unsealed(&self) -> Result<McpServer, String> {
+        let mut s = self.clone();
+        for (what, m) in [("环境变量", &mut s.env), ("请求头", &mut s.headers)] {
+            for (k, v) in m.iter_mut() {
+                if let Some(u) = secret_user(v) {
+                    *v = secret::get(u).ok_or_else(|| {
+                        format!("系统钥匙串里找不到{what}「{k}」的值，请在设置里重新填写")
+                    })?;
+                }
+            }
+        }
+        Ok(s)
+    }
+}
+
+/// 删掉钥匙串里的这些条目（config 已经存好、不再引用它们之后再调）。删不掉只记日志
+pub fn forget_mcp_secrets(entries: &[String]) {
+    for u in entries {
+        if let Err(e) = secret::set(u, "") {
+            log::warn!("MCP 密钥条目没删掉：{e}");
+        }
+    }
+}
+
 impl Config {
     pub fn mcp_server(&self, name: &str) -> Option<&McpServer> {
         self.mcp.iter().find(|s| s.name.eq_ignore_ascii_case(name))
     }
 
-    /// 新增或修改一个服务器。old：改之前的名称（改名时用），None 表示新增
-    pub fn upsert_mcp(&mut self, s: McpServer, old: Option<&str>) -> Result<(), String> {
+    /// 新增或修改一个服务器。old：改之前的名称（改名时用），None 表示新增。
+    /// 新填的值存进钥匙串（[`McpServer::seal`]）；返回不再用到的钥匙串条目，存好 config 后交给 [`forget_mcp_secrets`]
+    pub fn upsert_mcp(&mut self, s: McpServer, old: Option<&str>) -> Result<Vec<String>, String> {
         let mut s = s.normalized()?;
         let at = old.and_then(|o| self.mcp.iter().position(|x| x.name.eq_ignore_ascii_case(o)));
         if self
@@ -162,20 +256,39 @@ impl Config {
         }
         match at {
             Some(i) => {
-                s.keep_secrets(&self.mcp[i]);
+                let prev = &self.mcp[i];
+                s.keep_secrets(prev);
+                s.seal(Some(prev))?;
+                let now = s.secret_entries();
+                let stale = prev
+                    .secret_entries()
+                    .into_iter()
+                    .filter(|u| !now.contains(u))
+                    .collect();
                 self.mcp[i] = s;
+                Ok(stale)
             }
             None => {
                 if self.mcp.len() >= MAX_MCP_SERVERS {
                     return Err(format!("最多添加 {MAX_MCP_SERVERS} 个 MCP 服务器"));
                 }
+                s.seal(None)?;
                 self.mcp.push(s);
+                Ok(vec![])
             }
         }
-        Ok(())
     }
 
-    pub fn remove_mcp(&mut self, name: &str) {
-        self.mcp.retain(|s| !s.name.eq_ignore_ascii_case(name));
+    /// 删掉一个服务器；返回它在钥匙串里的条目，存好 config 后交给 [`forget_mcp_secrets`]
+    pub fn remove_mcp(&mut self, name: &str) -> Vec<String> {
+        let mut gone = vec![];
+        self.mcp.retain(|s| {
+            let hit = s.name.eq_ignore_ascii_case(name);
+            if hit {
+                gone.extend(s.secret_entries());
+            }
+            !hit
+        });
+        gone
     }
 }

@@ -637,7 +637,7 @@ fn mcp_servers_validate_rename_and_keep_secrets() {
     c.upsert_mcp(back, Some("notes")).unwrap();
     assert_eq!(c.mcp.len(), 1);
     assert_eq!(c.mcp[0].name, "notes2");
-    assert_eq!(c.mcp[0].env["TOKEN"], "s3cret");
+    assert_eq!(c.mcp[0].unsealed().unwrap().env["TOKEN"], "s3cret");
     assert!(c.mcp[0].read_only);
     // http：地址要是 http(s)，stdio 的字段清掉
     let mut h = c.mcp[0].clone();
@@ -645,11 +645,115 @@ fn mcp_servers_validate_rename_and_keep_secrets() {
     h.url = "ftp://x".into();
     assert!(c.upsert_mcp(h.clone(), Some("notes2")).is_err());
     h.url = " https://mcp.example.com/mcp ".into();
-    c.upsert_mcp(h, Some("notes2")).unwrap();
+    let token = c.mcp[0].secret_entries();
+    let stale = c.upsert_mcp(h, Some("notes2")).unwrap();
     assert_eq!(c.mcp[0].url, "https://mcp.example.com/mcp");
     assert!(c.mcp[0].command.is_empty() && c.mcp[0].env.is_empty());
+    // 换成 http 后环境变量没了：它的钥匙串条目交回去删
+    assert_eq!(stale, token);
+    forget_mcp_secrets(&stale);
     c.remove_mcp("NOTES2");
     assert!(c.mcp.is_empty());
+}
+
+/// 环境变量和请求头的值存钥匙串（测试里是替身），config.json 里只有引用；
+/// 界面发回空值沿用旧条目，改了值换新条目、旧的交回去删；删服务器交回它所有的条目
+#[test]
+fn mcp_secret_values_live_in_keyring_and_config_only_has_references() {
+    let store = |u: &str| secret::fake::all().get(u).cloned();
+    let mut c = Config::default();
+    let s = McpServer {
+        name: "kr".into(),
+        transport: MCP_HTTP.into(),
+        url: "https://mcp.example.com/mcp".into(),
+        headers: [
+            (
+                "Authorization".to_string(),
+                "Bearer sk-live-123".to_string(),
+            ),
+            ("X-Empty".to_string(), String::new()),
+        ]
+        .into(),
+        ..McpServer::default()
+    };
+    assert!(c.upsert_mcp(s, None).unwrap().is_empty());
+    let saved = &c.mcp[0];
+    let auth = saved.headers["Authorization"].clone();
+    assert!(auth.starts_with("keyring:mcp-"), "{auth}");
+    assert_eq!(saved.headers["X-Empty"], "", "空值不建条目");
+    let entries = saved.secret_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(store(&entries[0]).as_deref(), Some("Bearer sk-live-123"));
+    // 写进 config.json 的内容里没有明文
+    let file = serde_json::to_string(&c).unwrap();
+    assert!(
+        !file.contains("sk-live-123") && file.contains(&auth),
+        "{file}"
+    );
+    // 连接时换回真实的值
+    let open = c.mcp[0].unsealed().unwrap();
+    assert_eq!(open.headers["Authorization"], "Bearer sk-live-123");
+    assert_eq!(open.headers["X-Empty"], "");
+
+    // 界面发回空值（只改了别的）：沿用同一条，不交回任何条目
+    let mut back = c.mcp[0].masked();
+    back.read_only = true;
+    assert!(c.upsert_mcp(back, Some("kr")).unwrap().is_empty());
+    assert_eq!(c.mcp[0].headers["Authorization"], auth);
+
+    // 改了值：换新条目，旧的交回去删
+    let mut back = c.mcp[0].masked();
+    back.headers
+        .insert("Authorization".into(), "Bearer sk-live-456".into());
+    let stale = c.upsert_mcp(back, Some("kr")).unwrap();
+    assert_eq!(stale, entries);
+    let new_ref = c.mcp[0].headers["Authorization"].clone();
+    assert_ne!(new_ref, auth, "值变了引用也变，MCP 才会重连");
+    assert_eq!(
+        c.mcp[0].unsealed().unwrap().headers["Authorization"],
+        "Bearer sk-live-456"
+    );
+    forget_mcp_secrets(&stale);
+    assert_eq!(store(&entries[0]), None);
+
+    // 界面发来一个长得像引用、但不是这个服务器自己的值：当普通值存，不能借别人的条目
+    let mut back = c.mcp[0].masked();
+    back.headers
+        .insert("X-Other".into(), format!("keyring:{}", entries[0]));
+    c.upsert_mcp(back, Some("kr")).unwrap();
+    let other = c.mcp[0].headers["X-Other"].clone();
+    assert_ne!(other, format!("keyring:{}", entries[0]));
+    assert_eq!(
+        c.mcp[0].unsealed().unwrap().headers["X-Other"],
+        format!("keyring:{}", entries[0])
+    );
+    // 测试连接时表单里直接填引用不认（测试连接按引用取值，会借到别的条目）；存好的引用和普通值都可以
+    let mut probe = c.mcp[0].masked();
+    assert!(probe.reject_refs().is_ok());
+    probe
+        .headers
+        .insert("X-Other".into(), format!("keyring:{}", entries[0]));
+    let err = probe.reject_refs().unwrap_err();
+    assert!(err.contains("请求头「X-Other」"), "{err}");
+
+    // 钥匙串里的条目没了：连接时说清楚哪一项要重填
+    let all = c.mcp[0].secret_entries();
+    assert_eq!(all.len(), 2);
+    let auth_entry = c.mcp[0].headers["Authorization"]
+        .strip_prefix("keyring:")
+        .unwrap()
+        .to_string();
+    let kept = store(&auth_entry).unwrap();
+    secret::fake::all().remove(&auth_entry);
+    let err = c.mcp[0].unsealed().unwrap_err();
+    assert!(err.contains("请求头「Authorization」"), "{err}");
+    secret::fake::all().insert(auth_entry, kept);
+
+    // 删服务器：交回它所有的条目
+    let gone = c.remove_mcp("KR");
+    assert_eq!(gone, all);
+    forget_mcp_secrets(&gone);
+    assert!(gone.iter().all(|u| store(u).is_none()));
 }
 
 #[test]
