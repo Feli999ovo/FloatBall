@@ -4,6 +4,7 @@ pub mod chat;
 pub mod config;
 pub mod handoff;
 pub mod history;
+pub mod mcp;
 pub mod routine;
 pub mod selection;
 pub mod update;

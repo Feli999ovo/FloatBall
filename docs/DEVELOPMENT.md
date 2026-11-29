@@ -62,7 +62,7 @@ floatball/
 ├─ src-tauri/
 │  ├─ tauri.conf.json      窗口：96×96、透明、无边框、置顶
 │  ├─ tauri.windows.conf.json  只在 Windows 上生效：数据放在 安装目录\data
-│  ├─ windows/hooks.nsh    Windows 卸载时按勾选清掉数据和 API Key
+│  ├─ windows/hooks.nsh    Windows 卸载时按勾选清掉数据、API Key 和 MCP 密钥
 │  ├─ windows/installer-*.bmp  安装器左侧和页眉的图，用 tools/make-installer-images.py 从图标生成
 │  ├─ capabilities/        前端能调用哪些窗口接口
 │  ├─ icons/               应用图标、托盘图标（Mac 用模板图标，自动适配深浅色菜单栏）
@@ -91,7 +91,7 @@ floatball/
 - 设置：Mac `~/Library/Application Support/com.floatball.desktop/config.json`，Windows `安装目录\data\config.json`
 - 历史：同目录下的 `history.db`
 - Windows 上界面（WebView2）的缓存也在 `安装目录\data` 里。这是 `src-tauri/tauri.windows.conf.json` 里的 `appDirectoriesOverride` 决定的；开发时（`npm run dev`）对应 `src-tauri\target\debug\data`。
-- Windows 的卸载：卸载界面勾选「删除应用程序数据」时（静默卸载用 `uninstall.exe /S /CLEAN`），`src-tauri/windows/hooks.nsh` 会删掉 `data` 和凭据管理器里的 API Key；不勾选、升级和重装时都不删。`tools/check-windows-install.ps1` 会真装、重装、卸载一遍来检查，云端每次构建都跑；它会删数据，所以在已经装了悬浮球的电脑上会直接拒绝运行。
+- Windows 的卸载：卸载界面勾选「删除应用程序数据」时（静默卸载用 `uninstall.exe /S /CLEAN`），`src-tauri/windows/hooks.nsh` 会删掉 `data`、凭据管理器里的 API Key 和 MCP 密钥（按 `data\mcp-secrets.txt` 清单）；不勾选、升级和重装时都不删。`tools/check-windows-install.ps1` 会真装、重装、卸载一遍来检查，云端每次构建都跑；它会删数据，所以在已经装了悬浮球的电脑上会直接拒绝运行。
 
 ---
 
@@ -106,6 +106,8 @@ floatball/
 2. 在 `agent/tools/mod.rs` 的 `REGISTRY` 里加一行。顺序就是列给模型的顺序。
 3. 在 `agent/tests/` 用假模型（`tool("名字", json!({...}))`）写端到端用例：要问的确实问了、拒绝后没做、结果对。注册表测试会核对每个工具的分组都在 `TOOLS` 里。
 4. 如果它是定时任务能预授权的种类，同步 `ask.rs` 的 `pre_authorized`；README 的权限说明和 CHANGELOG 各写一句。
+
+MCP 服务器上的工具不进 `REGISTRY`：`agent/tools/mcp.rs` 的 `McpTool` 在运行时按连接登记，`Task::find_tool` 先找内置再找 MCP（见 [docs/decisions/mcp-client.md](decisions/mcp-client.md)）。
 
 ---
 

@@ -102,6 +102,7 @@ pub fn chat(
         }),
     });
     let trash = state.data_dir.join("回收站");
+    let mcp = state.mcp.clone();
     let asks = state.asks.clone();
     let changes = state.changes.clone();
     let backup = state
@@ -134,6 +135,7 @@ pub fn chat(
             backup.clone(),
         );
         *t.catalog.lock().unwrap() = Some(catalog.clone());
+        t.use_mcp(mcp.clone());
         *t.boundary.lock().unwrap() = boundary;
         let mut r = t.run(&lead, messages.clone(), !review).await;
         let mut prompt = t.prompt.load(std::sync::atomic::Ordering::Relaxed);
@@ -156,6 +158,7 @@ pub fn chat(
                 cfg, world, asks, trash, emit, plan, pre_allow, changes, backup,
             );
             *t2.catalog.lock().unwrap() = Some(catalog);
+            t2.use_mcp(mcp);
             // 备用模型接着同一次提问：读过的本地内容、拖进来的文件照旧算
             *t2.boundary.lock().unwrap() = t.boundary.lock().unwrap().clone();
             r = t2.run(&l2, messages, !review).await;

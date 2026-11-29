@@ -75,6 +75,10 @@ macro_rules! floatball_commands {
             commands::update::update_install,
             commands::update::save_update_prefs,
             commands::update::diag_export,
+            commands::mcp::mcp_status,
+            commands::mcp::save_mcp_server,
+            commands::mcp::delete_mcp_server,
+            commands::mcp::test_mcp_server,
         ]
     };
 }
@@ -90,6 +94,7 @@ mod diag;
 mod error;
 mod handoff;
 mod llm;
+mod mcp;
 mod routine;
 mod selection;
 mod store;
@@ -144,6 +149,8 @@ pub struct AppState {
     settings_goto: Mutex<Option<String>>,
     /// 用户拖进来的文件（canonical）：下一次提问时交给 Agent，读它们不用再问
     dropped: Mutex<Vec<PathBuf>>,
+    /// MCP 服务器的连接（设置里的列表变了就 sync）
+    mcp: Arc<mcp::Manager>,
 }
 
 impl AppState {
@@ -350,6 +357,15 @@ pub fn run() {
             let cfg = Config::load(&cfg_dir);
             log::info!("配置目录 {}，划词 {}", cfg_dir.display(), cfg.sel.on);
             changes::prune(&data_dir.join("改动备份"), std::time::SystemTime::now());
+            let mcp = mcp::Manager::new(mcp::Timeouts::default());
+            {
+                let h = app.handle().clone();
+                mcp.on_change(move || {
+                    let _ = h.emit_to("settings", "mcp", ());
+                });
+                let (m, servers) = (mcp.clone(), cfg.mcp.clone());
+                tauri::async_runtime::spawn(async move { m.sync(&servers) });
+            }
             let store = store::Store::open(&data_dir)
                 .map_err(|e| log::error!("history db: {e}"))
                 .ok();
@@ -371,6 +387,7 @@ pub fn run() {
                 settings_bd: Mutex::new(None),
                 settings_goto: Mutex::new(None),
                 dropped: Mutex::new(vec![]),
+                mcp,
             });
             #[cfg(windows)]
             capture::watch_foreground();
@@ -412,8 +429,15 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(floatball_commands!(generate_handler))
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, ev| {
+            // 退出时结束 MCP 子进程（Windows 上还有 Job Object 兜底）
+            if let tauri::RunEvent::Exit = ev {
+                let m = app.state::<AppState>().mcp.clone();
+                tauri::async_runtime::block_on(m.shutdown(std::time::Duration::from_secs(3)));
+            }
+        });
 }
 
 #[cfg(feature = "gen-ipc")]

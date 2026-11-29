@@ -27,6 +27,12 @@ pub fn get_config(app: AppHandle, state: State<'_, AppState>) -> Value {
     // fx：系统自带的毛玻璃（只有 macOS 用；Windows 的亚克力在 Server、远程桌面、省电模式下会变成一块灰，改用和卡片同一种截图玻璃）
     v["fx"] = json!(cfg!(target_os = "macos") && system_glass());
     v["catalog_date"] = json!(state.catalog.lock().unwrap().fetched.clone());
+    // MCP 的环境变量和请求头值是密钥：界面只拿到名字
+    v["mcp"] = json!(cfg
+        .mcp
+        .iter()
+        .map(config::McpServer::masked)
+        .collect::<Vec<_>>());
     v
 }
 
@@ -71,6 +77,11 @@ pub(crate) fn system_glass() -> bool {
 /// 存盘，并告诉小球窗口设置变了
 pub(crate) fn commit(app: &AppHandle, state: &AppState, next: Config) -> Result<(), String> {
     next.save(&state.cfg_dir)?;
+    let mcp_changed = state.cfg.lock().unwrap().mcp != next.mcp;
+    if mcp_changed {
+        let (m, servers) = (state.mcp.clone(), next.mcp.clone());
+        tauri::async_runtime::spawn(async move { m.sync(&servers) });
+    }
     *state.cfg.lock().unwrap() = next;
     selection::wake();
     let _ = app.emit_to("main", "config", ());

@@ -1,7 +1,7 @@
 # 在 Windows 上真装一遍安装包，检查四件事：
 #   1. 数据都写在「安装目录\data」，不往用户目录（AppData）写
 #   2. 重装不会删掉用户数据
-#   3. 普通卸载删掉程序、快捷方式和开机启动项，保留数据和 API Key
+#   3. 普通卸载删掉程序、快捷方式和开机启动项，保留数据、API Key 和 MCP 密钥
 #   4. 带 /CLEAN 卸载（等于勾选「删除应用程序数据」）后什么都不留
 # 用法：pwsh -File tools\check-windows-install.ps1 -Installer <安装包> [-InstallDir <目录>]
 # 它会删数据，所以在已经装了悬浮球的电脑上会直接拒绝运行。
@@ -14,7 +14,9 @@ $name = 'FloatBall'
 $id = 'com.floatball.desktop'
 # 模型库里每个模型一把 Key：1 号叫 api_key，其余叫 api_key_编号，最多到 32（和 src-tauri/src/config/model.rs、windows/hooks.nsh 一致）。
 # 测第一个、第二个和最后一个。
-$credUsers = @('api_key', 'api_key_2', 'api_key_32')
+# MCP 服务器的密钥每个值一条，条目名 mcp-<随机串> 记在 data\mcp-secrets.txt（src-tauri/src/config/mcp.rs），也放两条。
+$mcpUsers = @('mcp-0123456789abcdef0123456789abcdef', 'mcp-fedcba9876543210fedcba9876543210')
+$credUsers = @('api_key', 'api_key_2', 'api_key_32') + $mcpUsers
 $roaming = Join-Path $env:APPDATA $id
 $local = Join-Path $env:LOCALAPPDATA $id
 $uninstKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
@@ -24,6 +26,7 @@ $exe = Join-Path $InstallDir 'floatball.exe'
 $uninstaller = Join-Path $InstallDir 'uninstall.exe'
 $data = Join-Path $InstallDir 'data'
 $marker = Join-Path $data '测试记号.txt'
+$ledger = Join-Path $data 'mcp-secrets.txt'
 $script:failed = 0
 
 function Check([bool]$ok, [string]$msg) {
@@ -135,7 +138,9 @@ try {
   # 放一个记号文件、一条假的 API Key 和一份开机启动记录，看重装和卸载分别怎么处理它们
   Set-Content -Path $marker -Value 'keep me'
   Set-TestCred
-  Check (Test-Cred) '放入三条测试用的 API Key 凭据（模型库里第 1、2、32 个模型的）'
+  # 和程序写的一样：每行一个条目名，CRLF
+  [IO.File]::WriteAllText($ledger, (($mcpUsers | ForEach-Object { "$_`r`n" }) -join ''))
+  Check (Test-Cred) '放入测试用的凭据：模型库里第 1、2、32 个模型的 API Key，和清单里记着的两条 MCP 密钥'
   # 只在注册表项不存在时才新建：对已有的项用 New-Item -Force 会清空里面原有的内容
   foreach ($k in @($runKey, $approvedKey)) { if (-not (Test-Path $k)) { New-Item -Path $k -Force | Out-Null } }
   New-ItemProperty -Path $runKey -Name $name -Value "`"$exe`"" -Force | Out-Null
@@ -146,7 +151,7 @@ try {
   Stop-App
   Check (Test-Path $marker) '重装后用户数据还在'
   Check (Test-Path (Join-Path $data 'history.db')) '重装后历史记录还在'
-  Check (Test-Cred) '重装后 API Key 还在'
+  Check (Test-Cred) '重装后 API Key 和 MCP 密钥还在'
   Check (Test-RegValue $runKey $name) '重装后开机启动项还在'
 
   Write-Host '== 普通卸载（不勾选「删除应用程序数据」）'
@@ -154,7 +159,7 @@ try {
   Check (-not (Test-Path $exe)) '程序文件删掉了'
   Check (Wait-For { -not (Test-Path $uninstaller) } 30) '卸载程序自己也删掉了'
   Check (Test-Path $marker) '不勾选时用户数据保留'
-  Check (Test-Cred) '不勾选时 API Key 保留'
+  Check (Test-Cred) '不勾选时 API Key 和 MCP 密钥保留'
   Check (-not (Test-RegValue $runKey $name)) '开机启动项删掉了'
   Check (-not (Test-RegValue $approvedKey $name)) '开机启动的启用状态记录删掉了'
   Check (-not (Test-Path $uninstKey)) '「应用」列表里的记录删掉了'
@@ -171,7 +176,7 @@ try {
   Check ((Uninstall @('/CLEAN')) -eq 0) '程序开着时卸载，卸载程序正常结束'
   Check ($null -eq (Get-Process -Name 'floatball' -ErrorAction SilentlyContinue)) '卸载程序把正在运行的小球关掉了'
   Check (Wait-For { -not (Test-Path $InstallDir) } 60) '安装目录整个没有了（包括 data）'
-  Check ((Count-Creds) -eq 0) '凭据管理器里的 API Key 都没有了（包括模型库里其余模型的）'
+  Check ((Count-Creds) -eq 0) '凭据管理器里的 API Key 和 MCP 密钥都没有了（包括模型库里其余模型的）'
   Check (-not (Test-Path $uninstKey)) '「应用」列表里的记录没有了'
   Check (-not (Test-Path 'HKCU:\Software\floatball')) '注册表里的安装位置记录没有了'
   Check (-not (Test-Path $roaming)) 'AppData\Roaming 里没有残留'

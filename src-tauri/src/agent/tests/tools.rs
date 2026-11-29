@@ -77,7 +77,10 @@ fn planning_limits_main_and_delegated_tools() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|t| plan_tool(t["function"]["name"].as_str().unwrap())));
+            .all(
+                |t| crate::agent::tools::find(t["function"]["name"].as_str().unwrap())
+                    .is_some_and(|t| t.plan_safe())
+            ));
     }
     assert_eq!(
         got[1]["messages"].as_array().unwrap().last().unwrap()["content"],

@@ -98,6 +98,7 @@
     "steps": 50,
     "tokens": 50000
   },
+  "mcp": [],
   "memory_ask": true,
   "models": [
     {
@@ -148,7 +149,7 @@
   "tasks_shortcut": "Alt+T",
   "update_check": false,
   "usd_cny": 7.2,
-  "version": 2,
+  "version": 3,
   "voice": {
     "after": "box",
     "engine": "provider",

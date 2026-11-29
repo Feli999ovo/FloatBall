@@ -61,6 +61,23 @@ impl Task {
             }
             Access::Send(out) => {
                 let b = self.boundary.lock().unwrap();
+                if let Outbound::Args = out {
+                    if !b.tainted {
+                        return g;
+                    }
+                    // MCP 工具视同外发：读过本地内容后每次都问，不能总是允许，卡上显示参数
+                    let why = if b.leaks(&a.to_string()) {
+                        "参数里有读到的本地内容"
+                    } else {
+                        "MCP 工具会把参数交给别的程序"
+                    };
+                    g.rk = 2;
+                    g.kind = "外发".into();
+                    g.desc = format!("这次读过本地内容，{why}。{}", g.desc);
+                    g.no_always = true;
+                    g.once = true;
+                    return g;
+                }
                 // 读过本地内容后一律确认；用户消息或抓到的网页里原样出现过的网址除外（guard.rs）
                 let (target, verb, scope, key) = match out {
                     Outbound::Query => (
@@ -74,6 +91,7 @@ impl Task {
                         let h = host(&u);
                         (u, verb, h, "url")
                     }
+                    Outbound::Args => unreachable!(),
                 };
                 if let Some(why) = b.outbound_risk(key, &target) {
                     let desc = if why == guard::OUTBOUND_AFTER_TAINT {

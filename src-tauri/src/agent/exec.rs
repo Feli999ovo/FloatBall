@@ -58,7 +58,8 @@ impl Task {
         stats: Option<Arc<DelegateStats>>,
     ) -> String {
         let call = format!("t{}", self.seq.fetch_add(1, Ordering::Relaxed));
-        if self.plan_only && !plan_tool(&c.name) {
+        let found = self.find_tool(&c.name);
+        if self.plan_only && !found.as_ref().is_some_and(|t| t.get().plan_safe()) {
             return "只规划模式下不能做这一步".into();
         }
         let a: Value = match serde_json::from_str(if c.args.trim().is_empty() {
@@ -69,9 +70,10 @@ impl Task {
             Ok(v) => v,
             Err(_) => return "参数不是合法的 JSON".into(),
         };
-        let Some(tool) = tools::find(&c.name) else {
+        let Some(found) = found else {
             return format!("没有这个工具：{}", c.name);
         };
+        let tool = found.get();
         let cx = Ctx {
             task: self,
             agent,

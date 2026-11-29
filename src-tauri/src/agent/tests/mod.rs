@@ -270,6 +270,7 @@ mod boundary;
 mod cost;
 mod delegate;
 mod exec;
+mod mcp;
 mod memory;
 mod tools;
 mod world;

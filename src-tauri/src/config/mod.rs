@@ -1,9 +1,9 @@
-//! 设置：普通项存在应用配置目录的 config.json；API Key 存系统钥匙串
-//! （macOS 钥匙串 / Windows 凭据管理器），从不写进文件。
+//! 设置：普通项存在应用配置目录的 config.json；API Key 和 MCP 的环境变量 / 请求头值存系统钥匙串
+//! （macOS 钥匙串 / Windows 凭据管理器，见 secret.rs），从不写进文件。
 //!
 //! 按领域分文件：model（模型库和 Key）、agent（Agents、技能、权限、预算）、shortcuts（快捷键）、
 //! routines（定时任务）、appearance（外观）、selection（划词）、voice（语音）、handoff（交给终端）、
-//! update（联网更新的开关）、migrate（版本迁移）。config.json 仍是一个平铺的对象，字段名不变。
+//! update（联网更新的开关）、mcp（MCP 服务器，v3）、migrate（版本迁移）。config.json 仍是一个平铺的对象，字段名不变。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,9 +14,11 @@ use tauri_plugin_global_shortcut::Shortcut;
 mod agent;
 mod appearance;
 mod handoff;
+mod mcp;
 mod migrate;
 mod model;
 pub mod routines;
+mod secret;
 mod selection;
 mod shortcuts;
 mod update;
@@ -25,6 +27,7 @@ mod voice;
 pub use agent::*;
 pub use appearance::*;
 pub use handoff::*;
+pub use mcp::*;
 use migrate::migrate;
 pub use migrate::CONFIG_VERSION;
 pub use model::*;
@@ -112,6 +115,8 @@ pub struct Config {
     pub catalog_auto: bool,
     /// 自动检查更新：启动 30 秒后一次，之后每 24 小时一次。只检查不下载，默认开（v2 加的）
     pub update_check: bool,
+    /// MCP 服务器（v3 加的）。环境变量和请求头的值是密钥，不给界面、诊断包里去掉
+    pub mcp: Vec<McpServer>,
 }
 
 impl Default for Config {
@@ -153,6 +158,7 @@ impl Default for Config {
             screen_slide: true,
             catalog_auto: CATALOG_AUTO_DEFAULT,
             update_check: UPDATE_CHECK_DEFAULT,
+            mcp: vec![],
         }
     }
 }

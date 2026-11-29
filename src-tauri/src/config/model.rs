@@ -2,7 +2,6 @@
 //! （macOS 钥匙串 / Windows 凭据管理器），从不写进文件。
 use super::*;
 
-const KEYRING_SERVICE: &str = "com.floatball.desktop";
 /// 模型库最多放这么多个。Windows 卸载程序按编号逐个清 Key（src-tauri/windows/hooks.nsh），改这里要一起改。
 pub const MAX_MODELS: u32 = 32;
 
@@ -148,27 +147,11 @@ pub(super) fn key_user(id: u32) -> String {
     }
 }
 
-fn entry(id: u32) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &key_user(id)).map_err(|e| e.to_string())
-}
-
 pub fn get_api_key(id: u32) -> Option<String> {
-    entry(id)
-        .ok()?
-        .get_password()
-        .ok()
-        .filter(|s| !s.is_empty())
+    secret::get(&key_user(id))
 }
 
 /// key 为空表示删除
 pub fn set_api_key(id: u32, key: &str) -> Result<(), String> {
-    let e = entry(id)?;
-    if key.is_empty() {
-        match e.delete_credential() {
-            Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(err) => Err(err.to_string()),
-        }
-    } else {
-        e.set_password(key).map_err(|err| err.to_string())
-    }
+    secret::set(&key_user(id), key)
 }

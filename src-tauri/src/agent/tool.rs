@@ -24,6 +24,8 @@ pub(super) enum Outbound {
     Query,
     /// 网址（参数 url）；verb 是确认卡上的动作
     Url { verb: &'static str },
+    /// 整个参数（MCP 工具）：读过本地内容后一律确认，卡上显示参数（风险说明里已经带了）
+    Args,
 }
 
 /// 工具碰的是什么，审批按它再调整档位
@@ -94,7 +96,8 @@ pub(super) enum Undo {
 pub(super) type Run<'a> = futures_util::future::BoxFuture<'a, Result<String, String>>;
 
 pub(super) trait Tool: Send + Sync {
-    fn name(&self) -> &'static str;
+    /// 给模型的名字。内置工具是固定的字；MCP 工具是 mcp_<服务器>_<工具>
+    fn name(&self) -> &str;
 
     /// 给模型看的说明
     fn description(&self, task: &Task) -> String;
