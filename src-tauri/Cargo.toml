@@ -55,6 +55,8 @@ log = "0.4"
 tauri-plugin-updater = "2"
 # 诊断包：只写 zip，只要 deflate 压缩
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# 诊断包去掉路径里的用户名（C:\Users\名字、/Users/名字、/home/名字）；Cargo.lock 里已有（别的依赖带进来的）
+regex = "1"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 get-selected-text = "0.1"
