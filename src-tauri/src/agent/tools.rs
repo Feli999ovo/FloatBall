@@ -67,7 +67,8 @@ pub(super) const DEFS: &[ToolDef] = &[
     },
 ];
 
-/// 风险：0 只读，1 写入/联网（每个范围问一次），2 发送/删除（每次问）
+/// 工具本身的风险：0 只读，1 写入/联网（每个范围问一次），2 发送/删除（每次问）。
+/// 读文件、看文件夹还要过允许范围，敏感路径和读过本地内容后的外发会再往上升，见 exec.rs 的 gate 和 guard.rs
 pub(super) fn risk(name: &str) -> u8 {
     match name {
         "write_file" | "open_url" => 1,

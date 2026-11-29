@@ -108,6 +108,14 @@ pub fn chat(
         .data_dir
         .join("改动备份")
         .join(uuid::Uuid::new_v4().to_string());
+    // 读文件的边界：自己的设置和数据目录算敏感；这次拖进来的文件直接放行
+    let mut boundary = agent::guard::Boundary::default();
+    for d in [&state.cfg_dir, &state.data_dir] {
+        boundary
+            .protected
+            .push(agent::guard::canon(d).unwrap_or_else(|_| d.clone()));
+    }
+    boundary.granted = std::mem::take(&mut *state.dropped.lock().unwrap());
     let task = tauri::async_runtime::spawn(async move {
         let pre_allow = if review {
             vec![]
@@ -126,6 +134,7 @@ pub fn chat(
             backup.clone(),
         );
         *t.catalog.lock().unwrap() = Some(catalog.clone());
+        *t.boundary.lock().unwrap() = boundary;
         let mut r = t.run(&lead, messages.clone(), !review).await;
         let mut prompt = t.prompt.load(std::sync::atomic::Ordering::Relaxed);
         let mut completion = t.completion.load(std::sync::atomic::Ordering::Relaxed);
@@ -147,6 +156,8 @@ pub fn chat(
                 cfg, world, asks, trash, emit, plan, pre_allow, changes, backup,
             );
             *t2.catalog.lock().unwrap() = Some(catalog);
+            // 备用模型接着同一次提问：读过的本地内容、拖进来的文件照旧算
+            *t2.boundary.lock().unwrap() = t.boundary.lock().unwrap().clone();
             r = t2.run(&l2, messages, !review).await;
             prompt += t2.prompt.load(std::sync::atomic::Ordering::Relaxed);
             completion += t2.completion.load(std::sync::atomic::Ordering::Relaxed);

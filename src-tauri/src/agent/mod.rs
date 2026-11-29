@@ -1,9 +1,11 @@
 //! Agent：模型 + 工具的循环。主控回答提问，需要时调用工具，或把一步交给别的 Agent（delegate）。
 //!
 //! 工具按风险分三档（设置 → 权限）：
-//! - 只读（搜索网页、打开网页读内容、读文件、看文件夹）：自动允许
-//! - 写入（写文件）、打开浏览器：每个范围第一次问，允许后这次任务里不再问
+//! - 只读（搜索网页、打开网页读内容；读文件、看文件夹限于拖进来的文件和已授权的文件夹）：自动允许
+//! - 写入（写文件）、打开浏览器、读允许范围外的文件或文件夹：每个范围第一次问，允许后这次任务里不再问
 //! - 发送（发邮件）、删除：每次都问；可以「总是允许」，记在设置里，可撤销
+//! - 敏感路径（密钥、浏览器配置、钥匙串、悬浮球自己的数据）和读过本地内容后可能外发的网址 / 搜索词：
+//!   每次都问，不能「总是允许」。规则集中在 guard.rs
 //!
 //! 预算（设置 → Agents）：单个任务的 token 上限、最多步数（每次请求模型算一步）、最多同时几个子 Agent。
 
@@ -17,9 +19,11 @@ mod cost;
 
 mod tools;
 
-use tools::{arg, describe, http_url, label, plan_tool, risk, short, DEFS};
+pub mod guard;
+
 #[cfg(test)]
-use tools::{folder, host};
+use tools::folder;
+use tools::{arg, describe, host, http_url, label, plan_tool, risk, short, DEFS};
 
 mod exec;
 
@@ -96,6 +100,8 @@ pub struct Task {
     budget_stop: std::sync::atomic::AtomicBool,
     pub(crate) catalog: Mutex<Option<crate::catalog::Catalog>>,
     last_delegate: Mutex<Option<DelegateSummary>>,
+    /// 这次提问的本地内容边界：允许读的文件、自己的数据目录、读过本地内容没有（主控和子 Agent 共用）
+    pub boundary: Mutex<guard::Boundary>,
 }
 
 impl Task {
@@ -137,6 +143,7 @@ impl Task {
             budget_stop: Default::default(),
             catalog: Mutex::new(None),
             last_delegate: Mutex::new(None),
+            boundary: Mutex::new(guard::Boundary::default()),
         })
     }
 
@@ -190,6 +197,15 @@ impl Task {
                 prompt.push_str(
                     "\n\n现在是只规划模式：只分析、读资料、给出方案和步骤，不要修改任何东西。",
                 );
+            }
+            // 附件、划词内容也算读过本地内容（之后外发要确认）
+            {
+                let mut b = self.boundary.lock().unwrap();
+                b.scan(&msgs);
+                // 用户亲手写的网址可以直接打开；子 Agent 的任务是模型写的，不算
+                if lead {
+                    b.scan_user_urls(&msgs);
+                }
             }
             msgs = crate::prepare_messages(&prompt, m.vision, msgs);
             loop {
