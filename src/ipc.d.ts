@@ -115,6 +115,19 @@ export const commands = {
 	saveUpdatePrefs: (updateCheck: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_update_prefs", { updateCheck }, options),
 	/**  导出诊断包：生成 zip 放进下载文件夹，在文件管理器里选中它。返回保存的路径。不上传。 */
 	diagExport: (options?: InvokeOptions) => __TAURI_INVOKE<string>("diag_export", undefined, options),
+	/**  每个服务器的状态（已连接 · N 个工具 / 出错原因），按设置里的顺序 */
+	mcpStatus: (options?: InvokeOptions) => __TAURI_INVOKE<McpStatus[]>("mcp_status", undefined, options),
+	/**
+	 *  新增或修改一个服务器。old：改之前的名称，新增时为空。
+	 *  界面拿不到环境变量和请求头的值：发回来是空的就沿用原来存的。新填的值存进系统钥匙串，config.json 里只有引用
+	 */
+	saveMcpServer: (server: McpServer_Deserialize, old: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_mcp_server", { server, old }, options),
+	deleteMcpServer: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_mcp_server", { name }, options),
+	/**
+	 *  测试连接：按表单里的内容临时连一次（不保存），返回「已连接 · N 个工具」。
+	 *  已保存的同名服务器连接出错时，测试成功后让它重连
+	 */
+	testMcpServer: (server: McpServer_Deserialize, old: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_mcp_server", { server, old }, options),
 };
 
 /* Types */
@@ -387,6 +400,56 @@ export type Limits_Serialize = {
 	tokens: number,
 	steps: number,
 	parallel: number,
+};
+
+export type McpServer = McpServer_Serialize | McpServer_Deserialize;
+
+export type McpServer_Deserialize = {
+	/**  名称：英文字母、数字、-、_，不分大小写不能重名。也是工具名前缀 mcp_<名称>_ */
+	name?: string,
+	/**  stdio（启动本地命令）或 http（Streamable HTTP） */
+	transport?: string,
+	/**  stdio：命令和参数 */
+	command?: string,
+	args?: string[],
+	/**  stdio：额外的环境变量（值是密钥） */
+	env?: { [key in string]: string },
+	/**  http：服务器地址 */
+	url?: string,
+	/**  http：请求头（值是密钥） */
+	headers?: { [key in string]: string },
+	enabled?: boolean,
+	/**  只读：这个服务器的工具不问（读过本地内容后照样要确认；destructiveHint 的工具照样每次问） */
+	read_only?: boolean,
+};
+
+export type McpServer_Serialize = {
+	/**  名称：英文字母、数字、-、_，不分大小写不能重名。也是工具名前缀 mcp_<名称>_ */
+	name: string,
+	/**  stdio（启动本地命令）或 http（Streamable HTTP） */
+	transport: string,
+	/**  stdio：命令和参数 */
+	command: string,
+	args: string[],
+	/**  stdio：额外的环境变量（值是密钥） */
+	env: { [key in string]: string },
+	/**  http：服务器地址 */
+	url: string,
+	/**  http：请求头（值是密钥） */
+	headers: { [key in string]: string },
+	enabled: boolean,
+	/**  只读：这个服务器的工具不问（读过本地内容后照样要确认；destructiveHint 的工具照样每次问） */
+	read_only: boolean,
+};
+
+/**  设置页显示的状态 */
+export type McpStatus = {
+	name: string,
+	/**  off 停用 / connecting 正在连接 / ok 已连接 / error 出错 */
+	state: string,
+	tools: number,
+	/**  出错原因，或者重连时的说明 */
+	error: string,
 };
 
 export type Memory = {

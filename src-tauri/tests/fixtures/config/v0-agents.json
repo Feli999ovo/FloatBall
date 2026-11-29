@@ -1,0 +1,15 @@
+{
+  "models": [
+    {"id": 2, "name": "本地", "base_url": "http://localhost:11434/v1", "model": "qwen2.5:7b", "no_key": true, "provider": "Ollama（本地）"},
+    {"id": 5, "base_url": "https://api.openai.com/v1", "model": "gpt-4o-mini", "provider": "OpenAI"}
+  ],
+  "default_model": 5,
+  "agents": [
+    {"id": "research", "name": "研究员", "role": "搜索与阅读", "tools": ["读文件", "搜索网页", "不存在的工具"], "model": 9, "fallback": 2},
+    {"id": "lead", "name": "主控", "prompt": "先想清楚再动手。", "tools": ["写文件"]}
+  ],
+  "always_allow": [{"kind": "写入", "scope": "笔记"}],
+  "limits": {"tokens": 0, "steps": 30, "parallel": 2},
+  "pause_away": false,
+  "calm": true
+}

@@ -10,7 +10,13 @@ fn reads_file_then_answers() {
             tool("read_file", json!({"path": f.to_string_lossy()})),
             text("营收涨了 18%"),
         ],
-        |_| {},
+        // 用户已授权这个文件夹：不用问
+        |c| {
+            c.always_allow.push(Allow {
+                kind: "读文件".into(),
+                scope: d.path().to_string_lossy().into(),
+            })
+        },
     );
     let lead = e.task.cfg.lead().clone();
     let out = rt()
@@ -71,6 +77,13 @@ fn file_tool_events_carry_full_paths_only_for_file_tools() {
     std::fs::create_dir(&folder).unwrap();
     let path = folder.join("周报.txt");
     std::fs::write(&path, "内容").unwrap();
+    // 用户拖进来的文件：不用问
+    e.task
+        .boundary
+        .lock()
+        .unwrap()
+        .granted
+        .push(guard::canon(&path).unwrap());
     let file = llm::Call {
         name: "read_file".into(),
         args: json!({"path":path}).to_string(),
@@ -84,7 +97,19 @@ fn file_tool_events_carry_full_paths_only_for_file_tools() {
     rt().block_on(async {
         let lead = e.task.cfg.lead();
         e.task.call(lead, &file, None).await;
-        e.task.call(lead, &search, None).await;
+        // 读过本地内容后搜索要确认：这里允许
+        let t = e.task.clone();
+        let h = tokio::spawn(async move { t.call(t.cfg.lead(), &search, None).await });
+        answer_nth(
+            &e,
+            0,
+            Answer {
+                allow: true,
+                ..Answer::default()
+            },
+        )
+        .await;
+        h.await.unwrap();
     });
     let events = e.events.lock().unwrap();
     let tools = events

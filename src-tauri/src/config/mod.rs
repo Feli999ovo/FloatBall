@@ -1,0 +1,199 @@
+//! 设置：普通项存在应用配置目录的 config.json；API Key 和 MCP 的环境变量 / 请求头值存系统钥匙串
+//! （macOS 钥匙串 / Windows 凭据管理器，见 secret.rs），从不写进文件。
+//!
+//! 按领域分文件：model（模型库和 Key）、agent（Agents、技能、权限、预算）、shortcuts（快捷键）、
+//! routines（定时任务）、appearance（外观）、selection（划词）、voice（语音）、handoff（交给终端）、
+//! update（联网更新的开关）、mcp（MCP 服务器，v3）、migrate（版本迁移）。config.json 仍是一个平铺的对象，字段名不变。
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use tauri_plugin_global_shortcut::Shortcut;
+
+mod agent;
+mod appearance;
+mod handoff;
+mod mcp;
+mod migrate;
+mod model;
+pub mod routines;
+mod secret;
+mod selection;
+mod shortcuts;
+mod update;
+mod voice;
+
+pub use agent::*;
+pub use appearance::*;
+pub use handoff::*;
+pub use mcp::*;
+use migrate::migrate;
+pub use migrate::CONFIG_VERSION;
+pub use model::*;
+pub use routines::Routine;
+pub use selection::*;
+pub use shortcuts::*;
+use update::{CATALOG_AUTO_DEFAULT, UPDATE_CHECK_DEFAULT};
+pub use voice::*;
+
+pub const DEFAULT_USD_CNY: f64 = 7.2;
+fn default_usd_cny() -> f64 {
+    DEFAULT_USD_CNY
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    /// 配置文件格式版本；没有这个字段的文件按 v0 迁移。
+    pub version: u32,
+    /// 模型库
+    pub models: Vec<Model>,
+    /// 提问时用哪个模型（模型的编号）
+    pub default_model: u32,
+    /// 早期版本的系统提示词。现在是主控的指令（agents[0].prompt），这里只用来迁移
+    #[serde(skip_serializing)]
+    pub system_prompt: String,
+    /// Agents，第一个永远是主控
+    pub agents: Vec<Agent>,
+    pub skills: Vec<Skill>,
+    #[serde(default = "default_usd_cny")]
+    pub usd_cny: f64,
+    /// 预算
+    pub limits: Limits,
+    /// 定时任务（B5）
+    pub routines: Vec<Routine>,
+    /// 交给终端（B4）：上次的选择
+    pub handoff: Handoff,
+    /// 权限：总是允许的操作
+    pub always_allow: Vec<Allow>,
+    /// 离开电脑时暂停敏感操作：确认卡片一直等；关掉则 5 分钟没确认就跳过
+    pub pause_away: bool,
+    /// 记住偏好前询问用户；默认关闭，保持现有自动记忆行为
+    #[serde(default)]
+    pub memory_ask: bool,
+    /// 呼出 / 收起悬浮球
+    pub shortcut: String,
+    /// 截屏提问
+    pub capture_shortcut: String,
+    pub win_shortcut: String,
+    pub share_shortcut: String,
+    pub feed_shortcut: String,
+    /// 新对话
+    pub new_shortcut: String,
+    /// 打开任务
+    pub tasks_shortcut: String,
+    /// 小球位置（逻辑像素），首次启动为空
+    pub position: Option<(f64, f64)>,
+    /// 小球直径（逻辑像素）
+    pub orb_size: u32,
+    /// 卡片的透明度，0 不透，最大 60
+    pub glass: u8,
+    /// 眼睛颜色（#RRGGBB）
+    pub eye: String,
+    /// 空闲多久后睡觉（毫秒），0 = 从不
+    pub idle_ms: u64,
+    /// 跟随系统深浅色：系统为深色时卡片玻璃更深
+    pub follow_system: bool,
+    /// 拖到屏幕边缘时贴住并压平
+    pub auto_dock: bool,
+    /// 减少动态效果
+    pub calm: bool,
+    /// 悬停快捷入口：指针停在球上时旁边弹出的小泡
+    pub hover: Hover,
+    /// 划词工具栏
+    pub sel: Sel,
+    /// 语音
+    pub voice: Voice,
+    /// 按住说话：RightAlt（默认）或组合键，空 = 关闭
+    pub talk_shortcut: String,
+    /// 多显示器：小球出现在哪块屏幕。mouse 鼠标所在 / main 固定主屏 / last 上次所在
+    pub screen: String,
+    /// 跟着鼠标换屏时滑过去而不是闪现
+    pub screen_slide: bool,
+    /// 每天联网从 models.dev 更新模型资料。默认关：只用安装包自带的那份，不连别的服务器
+    pub catalog_auto: bool,
+    /// 自动检查更新：启动 30 秒后一次，之后每 24 小时一次。只检查不下载，默认开（v2 加的）
+    pub update_check: bool,
+    /// MCP 服务器（v3 加的）。环境变量和请求头的值是密钥，不给界面、诊断包里去掉
+    pub mcp: Vec<McpServer>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            models: vec![],
+            default_model: 0,
+            system_prompt: String::new(),
+            agents: default_agents(),
+            skills: vec![],
+            usd_cny: DEFAULT_USD_CNY,
+            limits: Limits::default(),
+            routines: vec![],
+            handoff: Handoff::default(),
+            always_allow: vec![],
+            pause_away: true,
+            memory_ask: false,
+            shortcut: "Alt+Space".into(),
+            capture_shortcut: "Alt+S".into(),
+            win_shortcut: "Alt+W".into(),
+            share_shortcut: "Alt+Shift+S".into(),
+            feed_shortcut: "Alt+C".into(),
+            new_shortcut: "Alt+N".into(),
+            tasks_shortcut: "Alt+T".into(),
+            position: None,
+            orb_size: 72,
+            glass: 0,
+            eye: "#FFF1DC".into(),
+            idle_ms: 10 * 60 * 1000,
+            follow_system: false,
+            auto_dock: true,
+            calm: false,
+            hover: Hover::default(),
+            sel: Sel::default(),
+            voice: Voice::default(),
+            talk_shortcut: TALK_RALT.into(),
+            screen: "mouse".into(),
+            screen_slide: true,
+            catalog_auto: CATALOG_AUTO_DEFAULT,
+            update_check: UPDATE_CHECK_DEFAULT,
+            mcp: vec![],
+        }
+    }
+}
+
+impl Config {
+    pub fn path(dir: &Path) -> PathBuf {
+        dir.join("config.json")
+    }
+
+    pub fn load(dir: &Path) -> Config {
+        let Some(v) = fs::read_to_string(Self::path(dir))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        else {
+            return Config::default();
+        };
+        let mut config: Config = serde_json::from_value(migrate(v)).unwrap_or_default();
+        // Versioned files can still be edited by hand. Keep the lead Agent invariant on every load.
+        config.fix_agents(None);
+        config
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let tmp = dir.join("config.json.tmp");
+        let mut saved = self.clone();
+        saved.version = CONFIG_VERSION;
+        fs::write(
+            &tmp,
+            serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        fs::rename(&tmp, Self::path(dir)).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests;

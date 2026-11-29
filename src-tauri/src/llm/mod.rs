@@ -1,10 +1,16 @@
 //! OpenAI 兼容的 /chat/completions 流式调用（SSE）。
 //! 适用于 OpenAI、DeepSeek、通义千问兼容模式、Kimi、智谱、OpenRouter、Ollama、LM Studio 等。
+//! 只有一套解析（protocol.rs）；服务商之间的差异（基址、额外请求头、思考字段名、usage 位置）写在那里的表里。
 
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::Duration;
+
+mod protocol;
+
+pub use protocol::SseParser;
+use protocol::{provider_for, push_tool_calls, usage_event, Dialect, TurnBuilder};
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -102,118 +108,6 @@ pub enum ChatEvent {
         #[serde(skip_serializing_if = "is_false")]
         no_always: bool,
     },
-}
-
-/// 把字节流切成 SSE 事件。网络包可能在任意位置断开（包括 UTF-8 字符中间），所以按字节缓冲。
-#[derive(Default)]
-pub struct SseParser {
-    buf: Vec<u8>,
-    pub finished: bool,
-}
-
-impl SseParser {
-    pub fn feed(&mut self, chunk: &[u8]) -> Vec<ChatEvent> {
-        self.buf.extend_from_slice(chunk);
-        let mut out = Vec::new();
-        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=pos).collect();
-            let line = String::from_utf8_lossy(&line);
-            let line = line.trim_end_matches(['\r', '\n']);
-            self.handle_line(line, &mut out);
-        }
-        out
-    }
-
-    /// 流结束时处理残留的最后一行（有的服务最后一行没有换行）
-    pub fn flush(&mut self) -> Vec<ChatEvent> {
-        let mut out = Vec::new();
-        if !self.buf.is_empty() {
-            let line = String::from_utf8_lossy(&std::mem::take(&mut self.buf)).to_string();
-            self.handle_line(line.trim_end(), &mut out);
-        }
-        out
-    }
-
-    fn handle_line(&mut self, line: &str, out: &mut Vec<ChatEvent>) {
-        let Some(data) = line.strip_prefix("data:") else {
-            return;
-        };
-        let data = data.trim();
-        if data.is_empty() {
-            return;
-        }
-        if data == "[DONE]" {
-            self.finished = true;
-            return;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(data) else {
-            return;
-        };
-        if let Some(err) = v.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| err.to_string());
-            out.push(ChatEvent::Error { message: msg });
-            return;
-        }
-        if let Some(delta) = v.pointer("/choices/0/delta") {
-            for key in ["reasoning_content", "reasoning"] {
-                if let Some(t) = delta.get(key).and_then(Value::as_str) {
-                    if !t.is_empty() {
-                        out.push(ChatEvent::Reasoning {
-                            text: t.to_string(),
-                        });
-                    }
-                }
-            }
-            if let Some(t) = delta.get("content").and_then(Value::as_str) {
-                if !t.is_empty() {
-                    out.push(ChatEvent::Delta {
-                        text: t.to_string(),
-                    });
-                }
-            }
-            push_tool_calls(delta, out);
-        }
-        if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
-            out.push(ChatEvent::Usage {
-                prompt: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-                completion: u
-                    .get("completion_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0),
-            });
-        }
-    }
-}
-
-/// delta.tool_calls / message.tool_calls → ToolCall 事件
-fn push_tool_calls(v: &Value, out: &mut Vec<ChatEvent>) {
-    for (i, c) in v
-        .get("tool_calls")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
-        let s = |p: &str| {
-            c.pointer(p)
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        };
-        out.push(ChatEvent::ToolCall {
-            index: c
-                .get("index")
-                .and_then(Value::as_u64)
-                .map_or(i, |x| x as usize),
-            id: s("/id"),
-            name: s("/function/name"),
-            args: s("/function/arguments"),
-        });
-    }
 }
 
 /// 本机地址（Ollama、LM Studio）不走系统代理，否则开着代理软件时会连不上本地模型
@@ -372,19 +266,30 @@ pub async fn stream_chat_with(
     extra: &Value,
     mut emit: impl FnMut(ChatEvent),
 ) {
+    let provider = provider_for(endpoint);
+    let dialect = provider.dialect;
     let mut body = json!({
         "model": model,
         "messages": messages,
         "stream": true,
-        "stream_options": {"include_usage": true}
     });
+    if dialect.stream_usage {
+        body["stream_options"] = json!({"include_usage": true});
+    }
     for (k, v) in extra.as_object().into_iter().flatten() {
         body[k] = v.clone();
     }
-    let mut req = client(endpoint).post(endpoint).json(&body);
-    if let Some(k) = api_key {
-        req = req.bearer_auth(k);
-    }
+    let request = |body: &Value| {
+        let mut req = client(endpoint).post(endpoint).json(body);
+        for (k, v) in provider.headers {
+            req = req.header(*k, *v);
+        }
+        if let Some(k) = api_key {
+            req = req.bearer_auth(k);
+        }
+        req
+    };
+    let req = request(&body);
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
@@ -403,15 +308,11 @@ pub async fn stream_chat_with(
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
         // 有的服务不认 stream_options，去掉后重试一次
-        if status.as_u16() == 400 && text.contains("stream_options") {
+        if dialect.stream_usage && status.as_u16() == 400 && text.contains("stream_options") {
             let mut b2 = body.clone();
             b2.as_object_mut().unwrap().remove("stream_options");
-            let mut r2 = client(endpoint).post(endpoint).json(&b2);
-            if let Some(k) = api_key {
-                r2 = r2.bearer_auth(k);
-            }
-            return match r2.send().await {
-                Ok(r) if r.status().is_success() => pump(r, emit).await,
+            return match request(&b2).send().await {
+                Ok(r) if r.status().is_success() => pump(r, dialect, emit).await,
                 Ok(r) => {
                     let c = r.status().as_u16();
                     let t = r.text().await.unwrap_or_default();
@@ -429,10 +330,10 @@ pub async fn stream_chat_with(
         });
         return;
     }
-    pump(resp, emit).await
+    pump(resp, dialect, emit).await
 }
 
-async fn pump(resp: reqwest::Response, mut emit: impl FnMut(ChatEvent)) {
+async fn pump(resp: reqwest::Response, dialect: &'static Dialect, mut emit: impl FnMut(ChatEvent)) {
     // 不是 SSE（服务忽略了 stream:true）就按普通 JSON 读
     let is_sse = resp
         .headers()
@@ -443,27 +344,19 @@ async fn pump(resp: reqwest::Response, mut emit: impl FnMut(ChatEvent)) {
     if !is_sse {
         match resp.json::<Value>().await {
             Ok(v) => {
-                if let Some(t) = v
-                    .pointer("/choices/0/message/content")
-                    .and_then(Value::as_str)
-                {
+                let msg = v.pointer(dialect.message);
+                if let Some(t) = msg.and_then(|m| m.get("content")).and_then(Value::as_str) {
                     emit(ChatEvent::Delta {
                         text: t.to_string(),
                     });
                 }
                 let mut calls = vec![];
-                if let Some(m) = v.pointer("/choices/0/message") {
+                if let Some(m) = msg {
                     push_tool_calls(m, &mut calls);
                 }
                 calls.into_iter().for_each(&mut emit);
-                if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
-                    emit(ChatEvent::Usage {
-                        prompt: u.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-                        completion: u
-                            .get("completion_tokens")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0),
-                    });
+                if let Some(u) = usage_event(&v, dialect) {
+                    emit(u);
                 }
                 emit(ChatEvent::Done);
             }
@@ -473,7 +366,7 @@ async fn pump(resp: reqwest::Response, mut emit: impl FnMut(ChatEvent)) {
         }
         return;
     }
-    let mut parser = SseParser::default();
+    let mut parser = SseParser::new(dialect);
     let mut stream = resp.bytes_stream();
     let idle = Duration::from_secs(90);
     loop {
@@ -528,7 +421,7 @@ pub struct Call {
     pub args: String,
 }
 
-fn record_usage(turn: &mut Turn, prompt: u64, completion: u64) {
+pub(crate) fn record_usage(turn: &mut Turn, prompt: u64, completion: u64) {
     turn.prompt = prompt;
     turn.completion = completion;
     turn.tokens = prompt.saturating_add(completion);
@@ -543,45 +436,12 @@ pub async fn turn(
     extra: &Value,
     mut emit: impl FnMut(ChatEvent),
 ) -> Result<Turn, String> {
-    let mut t = Turn::default();
-    let mut err = None;
-    stream_chat_with(endpoint, api_key, model, messages, extra, |ev| match ev {
-        ChatEvent::Delta { ref text } => {
-            t.content.push_str(text);
-            emit(ev);
-        }
-        ChatEvent::Reasoning { .. } => emit(ev),
-        ChatEvent::Usage { prompt, completion } => record_usage(&mut t, prompt, completion),
-        ChatEvent::ToolCall {
-            index,
-            id,
-            name,
-            args,
-        } => {
-            while t.calls.len() <= index {
-                t.calls.push(Call::default());
-            }
-            let c = &mut t.calls[index];
-            if !id.is_empty() {
-                c.id = id;
-            }
-            c.name.push_str(&name);
-            c.args.push_str(&args);
-        }
-        ChatEvent::Error { message } => err = Some(message),
-        _ => {}
+    let mut b = TurnBuilder::default();
+    stream_chat_with(endpoint, api_key, model, messages, extra, |ev| {
+        b.push(ev, &mut emit)
     })
     .await;
-    if let Some(e) = err {
-        return Err(e);
-    }
-    t.calls.retain(|c| !c.name.is_empty());
-    for (i, c) in t.calls.iter_mut().enumerate() {
-        if c.id.is_empty() {
-            c.id = format!("call_{i}");
-        }
-    }
-    Ok(t)
+    b.finish()
 }
 
 /// 设置页「获取模型列表」：GET {接口地址}/models

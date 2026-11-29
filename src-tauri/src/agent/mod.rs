@@ -1,9 +1,14 @@
 //! Agent：模型 + 工具的循环。主控回答提问，需要时调用工具，或把一步交给别的 Agent（delegate）。
 //!
 //! 工具按风险分三档（设置 → 权限）：
-//! - 只读（搜索网页、打开网页读内容、读文件、看文件夹）：自动允许
-//! - 写入（写文件）、打开浏览器：每个范围第一次问，允许后这次任务里不再问
+//! - 只读（搜索网页、打开网页读内容；读文件、看文件夹限于拖进来的文件和已授权的文件夹）：自动允许
+//! - 写入（写文件）、打开浏览器、读允许范围外的文件或文件夹：每个范围第一次问，允许后这次任务里不再问
 //! - 发送（发邮件）、删除：每次都问；可以「总是允许」，记在设置里，可撤销
+//! - 敏感路径（密钥、浏览器配置、钥匙串、悬浮球自己的数据）和读过本地内容后可能外发的网址 / 搜索词：
+//!   每次都问，不能「总是允许」。规则集中在 guard.rs
+//!
+//! 每个工具实现 tool.rs 的 `Tool`，在 tools/mod.rs 的注册表里列一次；
+//! 要不要问用户只在 approval.rs 的 `Task::authorize` 里判断。
 //!
 //! 预算（设置 → Agents）：单个任务的 token 上限、最多步数（每次请求模型算一步）、最多同时几个子 Agent。
 
@@ -15,11 +20,19 @@ use ask::{MORE_STEPS, MORE_TOKENS};
 
 mod cost;
 
+mod tool;
+
 mod tools;
 
-use tools::{arg, describe, http_url, label, plan_tool, risk, short, DEFS};
+mod approval;
+
+pub mod guard;
+
 #[cfg(test)]
-use tools::{folder, host};
+use tools::folder;
+#[cfg(test)]
+use tools::registry;
+use tools::{arg, host, short};
 
 mod exec;
 
@@ -96,6 +109,10 @@ pub struct Task {
     budget_stop: std::sync::atomic::AtomicBool,
     pub(crate) catalog: Mutex<Option<crate::catalog::Catalog>>,
     last_delegate: Mutex<Option<DelegateSummary>>,
+    /// 这次提问的本地内容边界：允许读的文件、自己的数据目录、读过本地内容没有（主控和子 Agent 共用）
+    pub boundary: Mutex<guard::Boundary>,
+    /// MCP 服务器（工具在每次请求模型前按当前连接列出）
+    mcp: Mutex<Option<Arc<crate::mcp::Manager>>>,
 }
 
 impl Task {
@@ -137,7 +154,18 @@ impl Task {
             budget_stop: Default::default(),
             catalog: Mutex::new(None),
             last_delegate: Mutex::new(None),
+            boundary: Mutex::new(guard::Boundary::default()),
+            mcp: Mutex::new(None),
         })
+    }
+
+    /// 接上 MCP 服务器：它们的工具和内置工具一起列给模型，走同一套审批
+    pub fn use_mcp(&self, m: Arc<crate::mcp::Manager>) {
+        *self.mcp.lock().unwrap() = Some(m);
+    }
+
+    pub(crate) fn mcp(&self) -> Option<Arc<crate::mcp::Manager>> {
+        self.mcp.lock().unwrap().clone()
     }
 
     /// 这个 Agent 用哪个模型：自动省钱时优先用本地免费的，其次自己选的，再次默认
@@ -175,7 +203,8 @@ impl Task {
                     if m.name.is_empty() { &m.model } else { &m.name }
                 ));
             }
-            let mut tools = self.tools_for(agent, &m, lead);
+            // 不认 tools 的服务 / 模型：去掉工具再问
+            let mut no_tools = false;
             let mut prompt = self.cfg.agent_prompt(agent);
             if let Some(store) = self.world.memory_store() {
                 let facts = store.recent(&agent.id);
@@ -191,10 +220,25 @@ impl Task {
                     "\n\n现在是只规划模式：只分析、读资料、给出方案和步骤，不要修改任何东西。",
                 );
             }
+            // 附件、划词内容也算读过本地内容（之后外发要确认）
+            {
+                let mut b = self.boundary.lock().unwrap();
+                b.scan(&msgs);
+                // 用户亲手写的网址可以直接打开；子 Agent 的任务是模型写的，不算
+                if lead {
+                    b.scan_user_urls(&msgs);
+                }
+            }
             msgs = crate::prepare_messages(&prompt, m.vision, msgs);
             loop {
                 self.budget().await?;
                 self.steps.fetch_add(1, Ordering::Relaxed);
+                // 每一步重新列：MCP 服务器的工具列表可能变了（notifications/tools/list_changed）
+                let tools = if no_tools {
+                    vec![]
+                } else {
+                    self.tools_for(agent, &m, lead)
+                };
                 let mut extra = json!({});
                 if !tools.is_empty() {
                     extra["tools"] = json!(tools);
@@ -218,7 +262,7 @@ impl Task {
                     Err(e)
                         if !tools.is_empty() && (e.contains("tool") || e.contains("function")) =>
                     {
-                        tools.clear();
+                        no_tools = true;
                         continue;
                     }
                     r => r?,
@@ -265,7 +309,7 @@ impl Task {
                     .calls
                     .iter()
                     .enumerate()
-                    .filter(|(_, c)| c.name == "delegate")
+                    .filter(|(_, c)| c.name == tools::DELEGATE)
                     .enumerate()
                     .map(|(step, (i, c))| {
                         let from = if step == 0 { previous.as_ref() } else { None };

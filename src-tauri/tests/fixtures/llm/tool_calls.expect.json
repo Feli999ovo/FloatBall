@@ -1,0 +1,4 @@
+{"content": "我先读一下。", "reasoning": "", "calls": [
+  {"id": "call_abc", "name": "read_file", "args": "{\"path\":\"/tmp/笔记.txt\"}"},
+  {"id": "call_1", "name": "web_search", "args": "{\"query\":\"天气\"}"}
+], "prompt": 0, "completion": 0, "finished": true, "error": null}

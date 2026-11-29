@@ -62,18 +62,18 @@ floatball/
 ├─ src-tauri/
 │  ├─ tauri.conf.json      窗口：96×96、透明、无边框、置顶
 │  ├─ tauri.windows.conf.json  只在 Windows 上生效：数据放在 安装目录\data
-│  ├─ windows/hooks.nsh    Windows 卸载时按勾选清掉数据和 API Key
+│  ├─ windows/hooks.nsh    Windows 卸载时按勾选清掉数据、API Key 和 MCP 密钥
 │  ├─ windows/installer-*.bmp  安装器左侧和页眉的图，用 tools/make-installer-images.py 从图标生成
 │  ├─ capabilities/        前端能调用哪些窗口接口
 │  ├─ icons/               应用图标、托盘图标（Mac 用模板图标，自动适配深浅色菜单栏）
 │  └─ src/
 │     ├─ lib.rs            应用状态、启动、全局快捷键、命令注册
 │     ├─ commands/        对话、配置、历史、交接、定时任务、撤回、截屏、划词、窗口和语音命令
-│     ├─ llm.rs            OpenAI 兼容流式调用 + SSE 解析
-│     ├─ config.rs         设置（config.json）+ 钥匙串
+│     ├─ llm/              OpenAI 兼容流式调用；protocol.rs 是唯一的 SSE 解析和服务商差异表
+│     ├─ config/           设置（config.json）按领域分文件 + 钥匙串；migrate.rs 是版本迁移
 │     ├─ store.rs          历史记录（SQLite）
 │     ├─ changes.rs        文件改动备份、整文件撤回、过期清理。`undo_change(id, confirm_changed)` 执行撤回
-│     ├─ agent/            Agent 运行循环、工具、授权、交接、计价及相应用例
+│     ├─ agent/            Agent 运行循环、工具（tool.rs + tools/）、审批（approval.rs）、读边界（guard.rs）、交接、计价及相应用例
 │     ├─ routine.rs        定时任务触发时间和一次性派发状态
 │     ├─ handoff.rs        交给终端：扫描本机编程 CLI、写交接说明、打开终端
 │     ├─ selection.rs      划词和读取选中文字
@@ -91,7 +91,23 @@ floatball/
 - 设置：Mac `~/Library/Application Support/com.floatball.desktop/config.json`，Windows `安装目录\data\config.json`
 - 历史：同目录下的 `history.db`
 - Windows 上界面（WebView2）的缓存也在 `安装目录\data` 里。这是 `src-tauri/tauri.windows.conf.json` 里的 `appDirectoriesOverride` 决定的；开发时（`npm run dev`）对应 `src-tauri\target\debug\data`。
-- Windows 的卸载：卸载界面勾选「删除应用程序数据」时（静默卸载用 `uninstall.exe /S /CLEAN`），`src-tauri/windows/hooks.nsh` 会删掉 `data` 和凭据管理器里的 API Key；不勾选、升级和重装时都不删。`tools/check-windows-install.ps1` 会真装、重装、卸载一遍来检查，云端每次构建都跑；它会删数据，所以在已经装了悬浮球的电脑上会直接拒绝运行。
+- Windows 的卸载：卸载界面勾选「删除应用程序数据」时（静默卸载用 `uninstall.exe /S /CLEAN`），`src-tauri/windows/hooks.nsh` 会删掉 `data`、凭据管理器里的 API Key 和 MCP 密钥（按 `data\mcp-secrets.txt` 清单）；不勾选、升级和重装时都不删。`tools/check-windows-install.ps1` 会真装、重装、卸载一遍来检查，云端每次构建都跑；它会删数据，所以在已经装了悬浮球的电脑上会直接拒绝运行。
+
+---
+
+## 加一个新工具
+
+1. 在 `src-tauri/src/agent/tools/` 下新建或找一个合适的文件，写一个空结构体并实现 `Tool`（`agent/tool.rs`）：
+   - `name`、`description`、`parameters`（参数 schema，字符串参数用 `obj(&[("参数", "说明")])`）。
+   - `group`：设置里「能用的工具」的哪一项。要新开一项，同时加到 `config/agent.rs` 的 `TOOLS` 和设置界面。
+   - `risk`：如实报档位（0 只读 / 1 每个范围问一次 / 2 每次问）、确认卡上的种类和说明，以及 `Access`（读路径、写路径、联网外发、都不碰）。**不要在 `run` 里自己弹确认卡**，允许范围、敏感路径、外发污染、总是允许、定时任务预授权都由 `approval.rs` 按 `Access` 处理。
+   - `scope`（「总是允许」按什么记）、`label`（药丸上的字）、需要时 `pill_path`、`edit_field`、`plan_safe`、`undo`。
+   - `run`：真正做事，返回给模型的文字；出错返回 `Err`，药丸显示「出错了」。
+2. 在 `agent/tools/mod.rs` 的 `REGISTRY` 里加一行。顺序就是列给模型的顺序。
+3. 在 `agent/tests/` 用假模型（`tool("名字", json!({...}))`）写端到端用例：要问的确实问了、拒绝后没做、结果对。注册表测试会核对每个工具的分组都在 `TOOLS` 里。
+4. 如果它是定时任务能预授权的种类，同步 `ask.rs` 的 `pre_authorized`；README 的权限说明和 CHANGELOG 各写一句。
+
+MCP 服务器上的工具不进 `REGISTRY`：`agent/tools/mcp.rs` 的 `McpTool` 在运行时按连接登记，`Task::find_tool` 先找内置再找 MCP（见 [docs/decisions/mcp-client.md](decisions/mcp-client.md)）。
 
 ---
 

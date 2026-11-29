@@ -130,8 +130,17 @@ pub(crate) struct TextFile {
 
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn read_text_file(path: String) -> Result<TextFile, AppError> {
-    capture::read_text_file(&path).map(|(name, text)| TextFile { name, text })
+pub fn read_text_file(state: State<'_, AppState>, path: String) -> Result<TextFile, AppError> {
+    let (name, text) = capture::read_text_file(&path)?;
+    // 记下用户亲手拖进来的文件：这次提问里 Agent 再读它不用问（见 agent/guard.rs）
+    if let Ok(real) = agent::guard::canon(std::path::Path::new(&path)) {
+        let mut d = state.dropped.lock().unwrap();
+        d.retain(|p| p != &real);
+        d.push(real);
+        let n = d.len();
+        d.drain(..n.saturating_sub(20));
+    }
+    Ok(TextFile { name, text })
 }
 
 /// 前端的报错打到终端（npm run dev 时能看到），方便排查

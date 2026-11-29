@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "models": [{"id": 3, "base_url": "https://openrouter.ai/api/v1", "model": "anthropic/claude-sonnet-4", "provider": "OpenRouter", "tools": true, "reasoning": true, "ctx": 200000, "caps_src": "exact", "logo": "openrouter"}],
+  "default_model": 3,
+  "update_check": false,
+  "memory_ask": true,
+  "sel": {"on": true, "mode": "alt", "order": [{"id": "tr", "show": true}, {"id": "ask", "show": true}], "tr": "ja", "apps": ["微信"]},
+  "voice": {"lang": "yue", "after": "box", "engine": "provider", "stt": "whisper-large-v3", "model": 3},
+  "hover": {"on": false, "delay": 600, "order": [{"id": "hist", "show": true}]},
+  "talk_shortcut": "Alt+Shift+Space"
+}

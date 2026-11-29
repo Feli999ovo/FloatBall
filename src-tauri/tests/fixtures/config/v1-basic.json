@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "models": [{"id": 1, "base_url": "https://api.moonshot.cn/v1", "model": "kimi-k2.6", "provider": "Kimi"}],
+  "default_model": 1,
+  "agents": [{"id": "lead", "name": "主控", "role": "拆解与分派", "prompt": "你好", "tint": "#C9B8F2", "tools": ["读文件", "写文件"]}],
+  "skills": [{"id": "sk1", "name": "周报", "when": "周五", "steps": "1. 汇总本周提交\n2. 写成三段"}],
+  "routines": [{"id": "r1", "name": "早报", "prompt": "总结今天的新闻", "every": "workday", "time": "08:30", "allow": ["打开"]}],
+  "catalog_auto": true,
+  "screen": "main"
+}

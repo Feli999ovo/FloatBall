@@ -1,0 +1,181 @@
+{
+  "agents": [
+    {
+      "auto": false,
+      "emoji": "",
+      "fallback": 0,
+      "id": "lead",
+      "model": 0,
+      "name": "主控",
+      "prompt": "你好",
+      "role": "拆解与分派",
+      "skills": [],
+      "tint": "#C9B8F2",
+      "tools": [
+        "读文件",
+        "写文件"
+      ]
+    }
+  ],
+  "always_allow": [],
+  "auto_dock": true,
+  "calm": false,
+  "capture_shortcut": "Alt+S",
+  "catalog_auto": true,
+  "default_model": 1,
+  "eye": "#FFF1DC",
+  "feed_shortcut": "Alt+C",
+  "follow_system": false,
+  "glass": 0,
+  "handoff": {
+    "custom": "",
+    "dirs": [],
+    "hint": true,
+    "save": true,
+    "term": "",
+    "tool": ""
+  },
+  "hover": {
+    "delay": 350,
+    "on": true,
+    "order": [
+      {
+        "id": "shot",
+        "show": true
+      },
+      {
+        "id": "new",
+        "show": true
+      },
+      {
+        "id": "hist",
+        "show": true
+      },
+      {
+        "id": "tasks",
+        "show": true
+      }
+    ]
+  },
+  "idle_ms": 600000,
+  "limits": {
+    "parallel": 3,
+    "steps": 50,
+    "tokens": 50000
+  },
+  "mcp": [],
+  "memory_ask": false,
+  "models": [
+    {
+      "base_url": "https://api.moonshot.cn/v1",
+      "caps_src": "",
+      "ctx": null,
+      "id": 1,
+      "logo": "",
+      "model": "kimi-k2.6",
+      "name": "",
+      "no_key": false,
+      "provider": "Kimi",
+      "reasoning": null,
+      "tools": null,
+      "vision": true,
+      "vision_known": true
+    }
+  ],
+  "new_shortcut": "Alt+N",
+  "orb_size": 72,
+  "pause_away": true,
+  "position": null,
+  "routines": [
+    {
+      "allow": [
+        "打开"
+      ],
+      "date": "",
+      "every": "workday",
+      "id": "r1",
+      "last": 0,
+      "monthday": 1,
+      "name": "早报",
+      "on": true,
+      "prompt": "总结今天的新闻",
+      "runs": [],
+      "time": "08:30",
+      "weekday": 1
+    }
+  ],
+  "screen": "main",
+  "screen_slide": true,
+  "sel": {
+    "apps": "<平台默认>",
+    "mode": "instant",
+    "on": false,
+    "order": [
+      {
+        "id": "ask",
+        "show": true
+      },
+      {
+        "id": "explain",
+        "show": true
+      },
+      {
+        "id": "tr",
+        "show": true
+      },
+      {
+        "id": "sum",
+        "show": true
+      },
+      {
+        "id": "rew",
+        "show": true
+      },
+      {
+        "id": "copy",
+        "show": true
+      },
+      {
+        "id": "read",
+        "show": false
+      },
+      {
+        "id": "search",
+        "show": false
+      },
+      {
+        "id": "expand",
+        "show": false
+      },
+      {
+        "id": "shrink",
+        "show": false
+      }
+    ],
+    "tr": "auto"
+  },
+  "share_shortcut": "Alt+Shift+S",
+  "shortcut": "Alt+Space",
+  "skills": [
+    {
+      "id": "sk1",
+      "name": "周报",
+      "steps": "1. 汇总本周提交\n2. 写成三段",
+      "when": "周五"
+    }
+  ],
+  "talk_shortcut": "RightAlt",
+  "tasks_shortcut": "Alt+T",
+  "update_check": true,
+  "usd_cny": 7.2,
+  "version": 3,
+  "voice": {
+    "after": "send",
+    "engine": "system",
+    "lang": "auto",
+    "model": 0,
+    "stt": "whisper-1",
+    "tts": false
+  },
+  "win_shortcut": "Alt+W"
+}

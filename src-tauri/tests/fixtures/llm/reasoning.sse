@@ -1,0 +1,10 @@
+data: {"choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":"用户问 1+1，"}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":null,"reasoning_content":"答案是 2。"}}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning":"再确认一下。"}}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_content":"","content":"等于 2。"}}]}
+
+data: [DONE]
+

@@ -1,0 +1,162 @@
+{
+  "agents": [
+    {
+      "auto": false,
+      "emoji": "",
+      "fallback": 0,
+      "id": "lead",
+      "model": 0,
+      "name": "主控",
+      "prompt": "你是住在用户桌面上的悬浮球助手。回答简洁、具体，默认用中文。",
+      "role": "拆解与分派",
+      "skills": [],
+      "tint": "#C9B8F2",
+      "tools": [
+        "读文件",
+        "写文件"
+      ]
+    },
+    {
+      "auto": false,
+      "emoji": "",
+      "fallback": 0,
+      "id": "research",
+      "model": 0,
+      "name": "研究员",
+      "prompt": "你是研究员。按要求查找、阅读资料，给出要点和出处；不确定的标明不确定。",
+      "role": "搜索与阅读",
+      "skills": [],
+      "tint": "#A9BEDB",
+      "tools": [
+        "读文件"
+      ]
+    },
+    {
+      "auto": false,
+      "emoji": "",
+      "fallback": 0,
+      "id": "organize",
+      "model": 0,
+      "name": "整理员",
+      "prompt": "你是整理员。把资料整理成清楚的表格、清单或文件；保持数据原样，不编造。",
+      "role": "文件与表格",
+      "skills": [],
+      "tint": "#AECDB6",
+      "tools": [
+        "读文件",
+        "写文件"
+      ]
+    },
+    {
+      "auto": false,
+      "emoji": "",
+      "fallback": 0,
+      "id": "writer",
+      "model": 0,
+      "name": "写手",
+      "prompt": "你是写手。根据给你的材料起草或润色文字，结构清楚、语气自然，默认用中文。",
+      "role": "起草与润色",
+      "skills": [],
+      "tint": "#DCC0A8",
+      "tools": [
+        "读文件",
+        "写文件"
+      ]
+    }
+  ],
+  "always_allow": [],
+  "auto_dock": true,
+  "calm": false,
+  "capture_shortcut": "Alt+S",
+  "catalog_auto": false,
+  "default_model": 3,
+  "eye": "#FFF1DC",
+  "feed_shortcut": "Alt+C",
+  "follow_system": false,
+  "glass": 0,
+  "handoff": {
+    "custom": "",
+    "dirs": [],
+    "hint": true,
+    "save": true,
+    "term": "",
+    "tool": ""
+  },
+  "hover": {
+    "delay": 600,
+    "on": false,
+    "order": [
+      {
+        "id": "hist",
+        "show": true
+      }
+    ]
+  },
+  "idle_ms": 600000,
+  "limits": {
+    "parallel": 3,
+    "steps": 50,
+    "tokens": 50000
+  },
+  "mcp": [],
+  "memory_ask": true,
+  "models": [
+    {
+      "base_url": "https://openrouter.ai/api/v1",
+      "caps_src": "exact",
+      "ctx": 200000,
+      "id": 3,
+      "logo": "openrouter",
+      "model": "anthropic/claude-sonnet-4",
+      "name": "",
+      "no_key": false,
+      "provider": "OpenRouter",
+      "reasoning": true,
+      "tools": true,
+      "vision": true,
+      "vision_known": true
+    }
+  ],
+  "new_shortcut": "Alt+N",
+  "orb_size": 72,
+  "pause_away": true,
+  "position": null,
+  "routines": [],
+  "screen": "mouse",
+  "screen_slide": true,
+  "sel": {
+    "apps": [
+      "微信"
+    ],
+    "mode": "alt",
+    "on": true,
+    "order": [
+      {
+        "id": "tr",
+        "show": true
+      },
+      {
+        "id": "ask",
+        "show": true
+      }
+    ],
+    "tr": "ja"
+  },
+  "share_shortcut": "Alt+Shift+S",
+  "shortcut": "Alt+Space",
+  "skills": [],
+  "talk_shortcut": "Alt+Shift+Space",
+  "tasks_shortcut": "Alt+T",
+  "update_check": false,
+  "usd_cny": 7.2,
+  "version": 3,
+  "voice": {
+    "after": "box",
+    "engine": "provider",
+    "lang": "yue",
+    "model": 3,
+    "stt": "whisper-large-v3",
+    "tts": false
+  },
+  "win_shortcut": "Alt+W"
+}
