@@ -145,3 +145,5 @@ MCP 服务器上的工具不进 `REGISTRY`：`agent/tools/mcp.rs` 的 `McpTool` 
 ## 计划与进度
 
 计划与进度看 GitHub [Milestone](https://github.com/Feli999ovo/FloatBall/milestones)：每个版本一个 Milestone，要做的事是挂在上面的 issue 和 PR。完成度以真机验收清单的通过率衡量，Windows 和 macOS 分开统计（macOS 清单见 [`macos-acceptance.md`](macos-acceptance.md)），不以 CI 通过或合并的 PR 数代替。
+
+做什么、不做什么先看 README 的[定位](../README.md#定位)、[不做清单](../README.md#不做清单)和 [Agent 运行时范围（已冻结）](../README.md#agent-运行时范围已冻结)；新需求先对照不做清单。
