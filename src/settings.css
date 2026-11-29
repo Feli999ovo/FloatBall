@@ -139,6 +139,8 @@ select.x-in { color-scheme: dark; appearance: none; cursor: pointer; background-
 .x-mlist button { display: block; width: 100%; min-height: 34px; padding: 0px 10px; border: 0px; border-radius: 8px; cursor: pointer; background: none; color: rgb(255, 255, 255); font: var(--type-label); text-align: left; }
 .x-mlist button:hover { background: rgba(255, 255, 255, 0.12); }
 .x-note { margin: -6px 0px 12px; font: var(--type-caption); color: rgba(255, 255, 255, 0.6); }
+/* MCP 远程地址是明文 http:// 又带了密钥：比普通说明亮一些，不用警告色 */
+.x-mcpw { color: rgba(255, 255, 255, 0.9); }
 .x-soon { margin: 28px 0px; text-align: center; font: var(--type-label); color: rgba(255, 255, 255, 0.6); }
 .x-wf { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
 .x-wf .x-pri { margin-left: auto; }

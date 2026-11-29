@@ -154,6 +154,33 @@ export function renderMcp() {
   refreshMcpStatus();
 }
 
+// 本机地址：localhost、127.0.0.0/8、::1（明文也不出这台电脑）
+function isLocalHost(host) {
+  const h = String(host || "")
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
+  return h === "localhost" || h === "::1" || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+// 远程地址是明文 http://、带了请求头（值是密钥，已保存的只有名字也算），主机又不是本机：要提示
+function plainSecret(url, hasSecret) {
+  if (!hasSecret) return false;
+  let u;
+  try {
+    u = new URL(String(url || "").trim());
+  } catch (_) {
+    return false;
+  }
+  return u.protocol === "http:" && !isLocalHost(u.hostname);
+}
+
+// 只提示，不拦着保存
+function paintPlain() {
+  const http = transport() === "http";
+  const hdr = Object.keys(parsePairs($("mcpHdr").value, ":")).length > 0;
+  $("mcpPlain").hidden = !(http && plainSecret($("mcpUrl").value, hdr));
+}
+
 function setTransport(v) {
   for (const b of $("mcpTr").querySelectorAll("button")) {
     const on = b.dataset.v === v;
@@ -162,6 +189,7 @@ function setTransport(v) {
   }
   $("mcpStdio").hidden = v !== "stdio";
   $("mcpHttp").hidden = v !== "http";
+  paintPlain();
 }
 
 const transport = () => $("mcpTr").querySelector('[aria-checked="true"]').dataset.v;
@@ -199,6 +227,7 @@ export function openMcpForm(s) {
   $("mcpUrl").value = s?.url || "";
   $("mcpHdr").value = pairsText(s?.headers, ":");
   $("mcpRo").setAttribute("aria-checked", !!s?.read_only);
+  paintPlain();
   $("mcpSecN").textContent =
     s && (Object.keys(s.env || {}).length || Object.keys(s.headers || {}).length)
       ? "值存在系统钥匙串：不显示、不进诊断包。已保存的只显示名字，值留空表示不改"
@@ -258,6 +287,8 @@ export function initMcp() {
     setTransport(v);
     $("mcpTr").querySelector(`[data-v=${v}]`).focus();
   });
+  $("mcpUrl").addEventListener("input", paintPlain);
+  $("mcpHdr").addEventListener("input", paintPlain);
   $("mcpRo").onclick = () => {
     const b = $("mcpRo");
     b.setAttribute("aria-checked", b.getAttribute("aria-checked") !== "true");

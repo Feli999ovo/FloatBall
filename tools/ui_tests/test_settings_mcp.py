@@ -145,3 +145,54 @@ async def test_mcp_add_test_edit_toggle_delete(b, base_url):
         check(not errs, f"没有脚本错误 {errs}")
     finally:
         await ctx.close()
+
+
+async def test_mcp_plain_http_with_secret_warns(b, base_url):
+    """远程地址是明文 http://、填了请求头、主机不是本机：表单里提示密钥会明文发送，不拦着保存"""
+    ctx, sp, errs = await open_agents(b, base_url, "window.__mock.mcpTools = { lan: 2 };")
+    try:
+        warn = lambda: sp.is_visible("#mcpPlain")
+        await sp.click("#mcpAdd"); await sp.wait_for_timeout(100)
+        await sp.fill("#mcpName", "lan")
+        await sp.click("#mcpTr [data-v=http]")
+        await sp.fill("#mcpUrl", "http://192.168.1.20:8080/mcp")
+        check(not await warn(), "没填请求头时不提示")
+        await sp.fill("#mcpHdr", "Authorization: Bearer tok_lan")
+        check(await warn(), "明文 http:// 加请求头时提示")
+        t = await sp.inner_text("#mcpPlain")
+        check("不加密" in t and "明文" in t, f"提示是中文、说清楚后果 {t!r}")
+        check("…" not in t and "..." not in t, "提示里没有省略号")
+        check(not any(ord(ch) > 0x2600 and not ("\u4e00" <= ch <= "\u9fff") and ch not in "，。：、" for ch in t), f"提示里没有表情符号 {t!r}")
+        color = await sp.evaluate("getComputedStyle(document.querySelector('#mcpPlain')).color")
+        rgb = [int(x) for x in color[color.index("(") + 1:].split(",")[:3]]
+        check(not (rgb[0] > 200 and 80 < rgb[1] < 190 and rgb[2] < 90), f"提示不是橙色 {color}")
+        check(not await fits(sp, "#mcpForm"), f"提示没有溢出 {await fits(sp, '#mcpForm')}")
+        gaps = await sp.evaluate("""() => [...document.querySelectorAll('#mcpForm .x-field, #mcpForm .x-note')].filter(e => e.offsetParent)
+            .map(e => e.getBoundingClientRect()).reduce((bad, r, i, a) => i && r.top < a[i - 1].bottom - 0.5 ? bad + 1 : bad, 0)""")
+        check(gaps == 0, f"提示和字段不重叠 {gaps}")
+        await sp.evaluate("document.querySelector('#mcpPlain').scrollIntoView({block: 'center'})")
+        await sp.wait_for_timeout(100)
+        await sp.screenshot(path=f"{OUT}/42_settings_mcp_http_warn.png")
+        # 本机地址不提示：localhost、127.0.0.0/8、::1
+        for u in ["http://localhost:3000/mcp", "http://127.0.0.1:3000/mcp", "http://127.8.9.10/mcp", "http://[::1]:3000/mcp"]:
+            await sp.fill("#mcpUrl", u)
+            check(not await warn(), f"本机地址不提示 {u}")
+        await sp.fill("#mcpUrl", "https://mcp.example.com/mcp")
+        check(not await warn(), "https:// 不提示")
+        await sp.fill("#mcpUrl", "http://mcp.example.com/mcp")
+        check(await warn(), "外网明文地址提示")
+        # 切回本地命令时不显示
+        await sp.click("#mcpTr [data-v=stdio]")
+        check(not await warn(), "本地命令不提示")
+        await sp.click("#mcpTr [data-v=http]")
+        check(await warn(), "切回远程地址又提示")
+        # 不拦着保存
+        await sp.click("#mcpSave"); await sp.wait_for_timeout(200)
+        s = (await sp.evaluate("__mock"))["cfg"]["mcp"][0]
+        check(s["url"] == "http://mcp.example.com/mcp" and s["headers"] == {"Authorization": "Bearer tok_lan"}, f"提示不影响保存 {s}")
+        # 编辑已保存的：请求头只显示名字，也算带了密钥
+        await sp.locator(".x-mcpc").first.locator("[data-a=edit]").click(); await sp.wait_for_timeout(100)
+        check(await sp.input_value("#mcpHdr") == "Authorization:" and await warn(), "编辑已保存的明文地址照样提示")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()
