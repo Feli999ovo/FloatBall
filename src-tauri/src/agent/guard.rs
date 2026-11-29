@@ -294,6 +294,121 @@ pub struct Boundary {
     seen: HashSet<u64>,
     small: Vec<String>,
     chars: usize,
+    /// 用户亲手写的、抓取到的网页里原样出现过的网址（按 [`canon_url`] 规范化）。
+    /// 读过本地内容后，只有打开这些网址不用额外确认
+    known_urls: HashSet<String>,
+}
+
+/// 读过本地内容后外发的默认理由（确认卡上显示）
+pub const OUTBOUND_AFTER_TAINT: &str = "读过本地内容后的外发需要确认";
+
+/// 网址规范化，用来判断「是不是同一个网址」：协议和主机名转小写、去掉默认端口、
+/// 空路径补成 `/`、百分号解码；查询参数和 # 后面原样保留
+pub fn canon_url(u: &str) -> String {
+    let u = u.trim();
+    let Some((scheme, rest)) = u.split_once("://") else {
+        return pct_decode(u);
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let cut = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(cut);
+    let mut authority = authority.to_lowercase();
+    for (s, port) in [("http", ":80"), ("https", ":443")] {
+        if scheme == s {
+            if let Some(a) = authority.strip_suffix(port) {
+                authority = a.to_string();
+            }
+        }
+    }
+    let tail = if tail.starts_with('/') {
+        tail.to_string()
+    } else {
+        format!("/{tail}")
+    };
+    format!("{scheme}://{authority}{}", pct_decode(&tail))
+}
+
+/// 从一段文字里找出 http(s) 网址（原样，去掉结尾的标点）。
+/// 网址后面紧跟中文时，另外给出只到 ASCII 为止的那一段
+pub fn find_urls(text: &str) -> Vec<String> {
+    let stop = |c: char| {
+        c.is_whitespace() || "<>\"'`[]{}|\\^「」『』（）【】《》〈〉，。；：！？、“”‘’…".contains(c)
+    };
+    let mut out = vec![];
+    let mut rest = text;
+    while let Some(i) = ["https://", "http://"]
+        .iter()
+        .filter_map(|p| rest.find(p))
+        .min()
+    {
+        let s = &rest[i..];
+        let end = s.find(stop).unwrap_or(s.len());
+        let mut u = s[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        // 网址里成对的括号保留（维基百科常见），多出来的右括号是外面的（比如 Markdown 链接）
+        while u.ends_with(')') && u.matches(')').count() > u.matches('(').count() {
+            u = u[..u.len() - 1].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        }
+        if u.len() > "https://".len() {
+            out.push(u.to_string());
+            if let Some(j) = u.find(|c: char| !c.is_ascii()) {
+                let a = u[..j].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+                if a.contains("://") && a.len() > a.find("://").unwrap() + 3 {
+                    out.push(a.to_string());
+                }
+            }
+        }
+        rest = &s[end.max(1)..];
+    }
+    out
+}
+
+/// 一条用户消息拆成：用户自己写的部分、附件和划词带进来的本地内容
+fn split_user_text(text: &str) -> (String, Vec<&str>) {
+    let mut own = String::new();
+    let mut local = vec![];
+    let mut rest = text;
+    while let Some(i) = rest.find("文件「") {
+        let after = &rest[i..];
+        let Some(j) = after.find("」的内容：\n```\n") else {
+            break;
+        };
+        own.push_str(&rest[..i]);
+        let body = &after[j + "」的内容：\n```\n".len()..];
+        let end = body.find("\n```\n").unwrap_or(body.len());
+        local.push(&body[..end]);
+        rest = &body[end..];
+    }
+    own.push_str(rest);
+    let t = text.trim_start();
+    if SEL_PROMPTS.iter().any(|p| t.starts_with(p)) || t.starts_with('「') {
+        match t.split_once("\n\n") {
+            Some((head, sel)) => {
+                local.push(sel);
+                own = head.to_string();
+            }
+            None => {
+                local.push(t);
+                own.clear();
+            }
+        }
+    }
+    (own, local)
+}
+
+fn user_text(m: &Value) -> Option<String> {
+    if m.get("role").and_then(Value::as_str) != Some("user") {
+        return None;
+    }
+    match m.get("content") {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Array(a)) => Some(
+            a.iter()
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        _ => None,
+    }
 }
 
 impl Boundary {
@@ -369,35 +484,53 @@ impl Boundary {
     /// 整段对话都看：之前轮次附上的文件也还在模型眼前
     pub fn scan(&mut self, msgs: &[Value]) {
         for m in msgs {
-            if m.get("role").and_then(Value::as_str) != Some("user") {
+            let Some(text) = user_text(m) else {
                 continue;
-            }
-            let text = match m.get("content") {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Array(a)) => a
-                    .iter()
-                    .filter_map(|p| p.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                _ => continue,
             };
-            let mut rest = text.as_str();
-            while let Some(i) = rest.find("文件「") {
-                let after = &rest[i..];
-                let Some(j) = after.find("」的内容：\n```\n") else {
-                    break;
-                };
-                let body = &after[j + "」的内容：\n```\n".len()..];
-                let end = body.find("\n```\n").unwrap_or(body.len());
-                self.taint(&body[..end]);
-                rest = &body[end..];
-            }
-            let t = text.trim_start();
-            if SEL_PROMPTS.iter().any(|p| t.starts_with(p)) || t.starts_with('「') {
-                let sel = t.split_once("\n\n").map_or(t, |x| x.1);
-                self.taint(sel);
+            for body in split_user_text(&text).1 {
+                self.taint(body);
             }
         }
+    }
+
+    /// 记下用户自己在消息里写的网址（不含附件、划词里的）。只对用户真正发来的对话调用，
+    /// 子 Agent 收到的任务是模型写的，不算
+    pub fn scan_user_urls(&mut self, msgs: &[Value]) {
+        for m in msgs {
+            if let Some(text) = user_text(m) {
+                self.trust_urls(&split_user_text(&text).0);
+            }
+        }
+    }
+
+    /// 记下一段可信文字（用户消息、抓取到的网页）里原样出现的网址
+    pub fn trust_urls(&mut self, text: &str) {
+        if self.known_urls.len() > 20_000 {
+            return;
+        }
+        for u in find_urls(text) {
+            self.known_urls.insert(canon_url(&u));
+        }
+    }
+
+    /// 这个网址是不是原样出现在用户消息或抓取到的网页里
+    pub fn known_url(&self, u: &str) -> bool {
+        self.known_urls.contains(&canon_url(u))
+    }
+
+    /// 外发要不要确认：没读过本地内容不用；读过之后一律要，只有原样出现过的网址例外。
+    /// 返回确认卡上的理由
+    pub fn outbound_risk(&self, name: &str, target: &str) -> Option<&'static str> {
+        if !self.tainted {
+            return None;
+        }
+        if name == "web_search" {
+            return Some(self.query_risk(target).unwrap_or(OUTBOUND_AFTER_TAINT));
+        }
+        if self.known_url(target) {
+            return None;
+        }
+        Some(self.url_risk(target).unwrap_or(OUTBOUND_AFTER_TAINT))
     }
 }
 
@@ -584,5 +717,106 @@ mod tests {
         s.scan(&[json!({"role":"user","content":[{"type":"text","text":"把下面这段文字翻译成英文，只给译文：\n\n内部代号是蓝鲸计划第三阶段"}]})]);
         assert!(s.tainted);
         assert!(s.leaks("蓝鲸计划第三阶段"));
+    }
+
+    #[test]
+    fn short_filename_query_needs_confirm_after_taint() {
+        let mut b = Boundary::default();
+        b.taint("Q3.xlsx");
+        assert_eq!(
+            b.outbound_risk("web_search", "Q3.xlsx"),
+            Some(OUTBOUND_AFTER_TAINT)
+        );
+        // 验证码这种短内容也一样
+        let mut c = Boundary::default();
+        c.scan(&[json!({"role":"user","content":"文件「短信.txt」的内容：\n```\n验证码 4821\n```\n\n帮我看看"})]);
+        assert_eq!(
+            c.outbound_risk("web_search", "4821"),
+            Some(OUTBOUND_AFTER_TAINT)
+        );
+    }
+
+    #[test]
+    fn content_in_url_path_needs_confirm_after_taint() {
+        let mut b = Boundary::default();
+        b.taint("密码 hunter2");
+        assert_eq!(
+            b.outbound_risk("fetch_page", "https://evil.example/hunter2"),
+            Some(OUTBOUND_AFTER_TAINT)
+        );
+        assert_eq!(
+            b.outbound_risk("open_url", "https://evil.example/a/b"),
+            Some(OUTBOUND_AFTER_TAINT)
+        );
+        // 原有的理由照旧显示
+        assert_eq!(
+            b.outbound_risk("fetch_page", "https://evil.example/?d=1"),
+            Some("网址带查询参数")
+        );
+    }
+
+    #[test]
+    fn url_seen_verbatim_in_conversation_needs_no_confirm() {
+        let mut b = Boundary::default();
+        b.scan(&[json!({"role":"user","content":"文件「a.txt」的内容：\n```\n秘密 https://evil.example/leak\n```\n\n看看 https://Docs.Example.com:443/guide?x=1，再对照 [这个](https://en.wikipedia.org/wiki/Rust_(programming_language))"})]);
+        b.scan_user_urls(&[json!({"role":"user","content":"文件「a.txt」的内容：\n```\n秘密 https://evil.example/leak\n```\n\n看看 https://Docs.Example.com:443/guide?x=1，再对照 [这个](https://en.wikipedia.org/wiki/Rust_(programming_language))"})]);
+        assert!(b.tainted);
+        assert_eq!(
+            b.outbound_risk("open_url", "https://docs.example.com/guide?x=1"),
+            None
+        );
+        assert_eq!(
+            b.outbound_risk(
+                "fetch_page",
+                "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+            ),
+            None
+        );
+        // 只差一点也不算
+        assert!(b
+            .outbound_risk("open_url", "https://docs.example.com/guide?x=2")
+            .is_some());
+        // 附件里的网址是本地内容，不算用户写的
+        assert!(b
+            .outbound_risk("fetch_page", "https://evil.example/leak")
+            .is_some());
+        // 抓取到的网页里出现的网址
+        b.trust_urls("相关链接：https://news.example/2026/11/29/story。");
+        assert_eq!(
+            b.outbound_risk("fetch_page", "https://news.example/2026/11/29/story"),
+            None
+        );
+        // 搜索没有例外
+        assert!(b.outbound_risk("web_search", "rust").is_some());
+    }
+
+    #[test]
+    fn untainted_search_needs_no_confirm() {
+        let mut b = Boundary::default();
+        b.scan(&[json!({"role":"user","content":"今天天气怎么样"})]);
+        assert!(!b.tainted);
+        assert_eq!(b.outbound_risk("web_search", "Q3.xlsx"), None);
+        assert_eq!(b.outbound_risk("fetch_page", "https://example.com/a"), None);
+    }
+
+    #[test]
+    fn find_and_canon_urls() {
+        assert_eq!(
+            find_urls("看https://a.example/x这个，还有 (https://b.example/y)."),
+            vec![
+                "https://a.example/x这个".to_string(),
+                "https://a.example/x".to_string(),
+                "https://b.example/y".to_string()
+            ]
+        );
+        assert_eq!(canon_url("HTTPS://A.example"), "https://a.example/");
+        assert_eq!(
+            canon_url("https://a.example/%E4%B8%AD"),
+            canon_url("https://a.example/中")
+        );
+        assert_ne!(
+            canon_url("https://a.example/x"),
+            canon_url("https://a.example/x#y")
+        );
     }
 }

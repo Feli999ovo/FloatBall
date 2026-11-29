@@ -77,12 +77,8 @@ impl Task {
             "fetch_page" | "open_url" | "web_search" => {
                 let mut g = Gate::plain(name, a);
                 let b = self.boundary.lock().unwrap();
-                if !b.tainted {
-                    return g;
-                }
-                let (why, verb, target, scope) = if name == "web_search" {
-                    let q = arg(a, "query");
-                    (b.query_risk(&q), "搜索", q, "搜索网页".to_string())
+                let (target, verb, scope) = if name == "web_search" {
+                    (arg(a, "query"), "搜索", "搜索网页".to_string())
                 } else {
                     let u = arg(a, "url");
                     let verb = if name == "open_url" {
@@ -90,15 +86,19 @@ impl Task {
                     } else {
                         "读取网页"
                     };
-                    (b.url_risk(&u), verb, u.clone(), host(&u))
+                    let h = host(&u);
+                    (u, verb, h)
                 };
-                if let Some(why) = why {
+                if let Some(why) = b.outbound_risk(name, &target) {
+                    let desc = if why == guard::OUTBOUND_AFTER_TAINT {
+                        format!("{why}。{verb}：{target}")
+                    } else {
+                        format!("这次读过本地内容，{why}，可能把内容带出去。{verb}：{target}")
+                    };
                     g = Gate {
                         rk: 2,
                         kind: "外发".into(),
-                        desc: format!(
-                            "这次读过本地内容，{why}，可能把内容带出去。{verb}：{target}"
-                        ),
+                        desc,
                         scope,
                         no_always: true,
                         path: None,
@@ -343,12 +343,17 @@ impl Task {
         if !agent.tools.iter().any(|t| t == def.group) {
             return format!("{} 没有「{}」这个工具的权限", agent.name, def.group);
         }
-        // 需要确认的先问
-        let gate = self.gate(&c.name, &a);
-        let rk = gate.rk;
-        let mut run_path = gate.path.clone();
+        // 需要确认的先问。「修改后允许」改了网址或搜索词：按改过的参数重新判断，还要确认就再问一次
+        let mut shown = shown;
+        let mut run_path: Option<PathBuf>;
         let mut pre_authorized = false;
-        if rk > 0 {
+        loop {
+            let gate = self.gate(&c.name, &a);
+            run_path = gate.path.clone();
+            if gate.rk == 0 {
+                break;
+            }
+            let rk = gate.rk;
             let Gate {
                 kind,
                 desc,
@@ -364,62 +369,72 @@ impl Task {
                     .iter()
                     .any(|x| x.kind == kind && x.scope == scope);
             let once = rk == 1 && self.allowed.lock().unwrap().contains(&key);
-            if !always && !once {
-                if !self.pre_authorized(&kind) {
-                    self.pill(
-                        &call,
-                        agent,
-                        &name,
-                        &shown,
-                        "wait",
-                        "",
-                        file_tool.then(|| arg(&a, "path")),
-                    );
+            if always || once {
+                break;
+            }
+            if !self.pre_authorized(&kind) {
+                self.pill(
+                    &call,
+                    agent,
+                    &name,
+                    &shown,
+                    "wait",
+                    "",
+                    file_tool.then(|| arg(&a, "path")),
+                );
+            }
+            let (ans, pre) = self
+                .ask(&call, &kind, &desc, &scope, rk == 2, no_always)
+                .await;
+            pre_authorized = pre;
+            if !ans.allow {
+                let why = if ans.reason.is_empty() {
+                    "用户拒绝了这个操作".to_string()
+                } else {
+                    format!("用户拒绝了这个操作，原因：{}", ans.reason)
+                };
+                self.pill(
+                    &call,
+                    agent,
+                    &name,
+                    &shown,
+                    "no",
+                    &why,
+                    file_tool.then(|| arg(&a, "path")),
+                );
+                return why;
+            }
+            let mut recheck = false;
+            if !ans.edit.trim().is_empty() {
+                let k = match c.name.as_str() {
+                    "write_file" => "content",
+                    "send_email" => "body",
+                    "open_url" | "fetch_page" => "url",
+                    "web_search" => "query",
+                    _ => "path",
+                };
+                let edited = ans.edit.trim();
+                // 外发的网址、搜索词改了：改过的也要过同样的规则
+                recheck = matches!(c.name.as_str(), "open_url" | "fetch_page" | "web_search")
+                    && arg(&a, k) != edited;
+                a[k] = json!(edited);
+                shown = label(&c.name, &a).1;
+                // 用户改了路径：按用户写的去读
+                if k == "path" {
+                    run_path = None;
                 }
-                let (ans, pre) = self
-                    .ask(&call, &kind, &desc, &scope, rk == 2, no_always)
-                    .await;
-                pre_authorized = pre;
-                if !ans.allow {
-                    let why = if ans.reason.is_empty() {
-                        "用户拒绝了这个操作".to_string()
-                    } else {
-                        format!("用户拒绝了这个操作，原因：{}", ans.reason)
-                    };
-                    self.pill(
-                        &call,
-                        agent,
-                        &name,
-                        &shown,
-                        "no",
-                        &why,
-                        file_tool.then(|| arg(&a, "path")),
-                    );
-                    return why;
-                }
-                if !ans.edit.trim().is_empty() {
-                    let k = match c.name.as_str() {
-                        "write_file" => "content",
-                        "send_email" => "body",
-                        "open_url" | "fetch_page" => "url",
-                        "web_search" => "query",
-                        _ => "path",
-                    };
-                    a[k] = json!(ans.edit.trim());
-                    // 用户改了路径：按用户写的去读
-                    if k == "path" {
-                        run_path = None;
-                    }
-                }
-                if ans.always && !no_always {
-                    self.world.remember(Allow {
-                        kind: kind.clone(),
-                        scope: scope.clone(),
-                    });
-                }
-                if !pre_authorized && rk == 1 {
-                    self.allowed.lock().unwrap().insert(key);
-                }
+            }
+            if ans.always && !no_always {
+                self.world.remember(Allow {
+                    kind: kind.clone(),
+                    scope: scope.clone(),
+                });
+            }
+            if !pre_authorized && rk == 1 {
+                self.allowed.lock().unwrap().insert(key);
+            }
+            if !recheck {
+                break;
             }
         }
         let path = file_tool.then(|| arg(&a, "path"));
@@ -444,6 +459,10 @@ impl Task {
         let r = self.exec(&c.name, &run_a, &call, &agent.id).await;
         if let (Ok(out), "read_file" | "list_dir") = (&r, c.name.as_str()) {
             self.boundary.lock().unwrap().taint(out);
+        }
+        // 抓取到的网页、搜索结果里原样出现的网址：之后打开它们不算把本地内容带出去
+        if let (Ok(out), "fetch_page" | "web_search") = (&r, c.name.as_str()) {
+            self.boundary.lock().unwrap().trust_urls(out);
         }
         if c.name == "write_file" && r.is_ok() {
             if let Some(stats) = stats {

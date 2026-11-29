@@ -199,7 +199,14 @@ impl Task {
                 );
             }
             // 附件、划词内容也算读过本地内容（之后外发要确认）
-            self.boundary.lock().unwrap().scan(&msgs);
+            {
+                let mut b = self.boundary.lock().unwrap();
+                b.scan(&msgs);
+                // 用户亲手写的网址可以直接打开；子 Agent 的任务是模型写的，不算
+                if lead {
+                    b.scan_user_urls(&msgs);
+                }
+            }
             msgs = crate::prepare_messages(&prompt, m.vision, msgs);
             loop {
                 self.budget().await?;

