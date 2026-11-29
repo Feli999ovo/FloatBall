@@ -43,6 +43,10 @@ xcap = "0.7"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.22"
 log = "0.4"
+# 自动更新：下载后用 tauri.conf.json 里的公钥验签再安装（docs/decisions/updater.md）
+tauri-plugin-updater = "2"
+# 诊断包：只写 zip，只要 deflate 压缩
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 get-selected-text = "0.1"

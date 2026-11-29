@@ -2,6 +2,7 @@ import { agBack, gotoAgent } from "./agent-editor.js";
 import { renderAgents } from "./agents.js";
 import { hvRender, KEY_DEF, keyVal, mdsFig, radio, showGlass } from "./appearance.js";
 import { lookupCaps } from "./capabilities.js";
+import { renderGeneral } from "./general.js";
 import { renderLib } from "./models.js";
 import { renderPerm } from "./permissions.js";
 import { fList, models } from "./providers.js";
@@ -55,6 +56,7 @@ export async function reload() {
   if (!$("paneLib").hidden) renderLib();
   if (!$("paneAgents").hidden) renderAgents();
   if (!$("panePerm").hidden) renderPerm();
+  if (!$("paneGen").hidden) renderGeneral();
 }
 
 export async function placeBackdrop(pos) {

@@ -1,0 +1,42 @@
+name: 更新源
+
+# 发布（不是草稿）一个版本后，把它的 latest.json 复制到固定标签 updater 的 Release，
+# 程序从 https://github.com/Feli999ovo/FloatBall/releases/download/updater/latest.json 检查更新。
+# 为什么这样做见 docs/decisions/updater.md。想撤回时，手动运行并填上一个版本的标签。
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要作为更新源的版本标签，例如 v0.3.0
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 把这个版本的 latest.json 放到 updater Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          case "$TAG" in
+            v*) ;;
+            *) echo "「$TAG」不是版本标签，跳过"; exit 0 ;;
+          esac
+          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir feed; then
+            echo "::notice::$TAG 没有 latest.json（构建时没配签名私钥），更新源不变"
+            exit 0
+          fi
+          jq -e --arg v "${TAG#v}" '.version == $v and (.platforms | has("darwin-aarch64") and has("windows-x86_64"))' feed/latest.json
+          if ! gh release view updater --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create updater --repo "$GITHUB_REPOSITORY" --target main --prerelease --latest=false \
+              --title "自动更新源（请勿删除）" \
+              --notes "程序从这里的 latest.json 检查更新。由「更新源」工作流在发布版本时自动更新，请不要删除这个 Release 和 updater 标签。"
+          fi
+          gh release upload updater feed/latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          echo "更新源已指向 $TAG"

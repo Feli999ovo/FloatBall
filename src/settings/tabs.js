@@ -1,5 +1,6 @@
 import { renderAgents } from "./agents.js";
 import { lookupCaps } from "./capabilities.js";
+import { renderGeneral } from "./general.js";
 import { openForm, renderLib, syncProv } from "./models.js";
 import { renderPerm } from "./permissions.js";
 import { fBase, fList, fModel, fProv } from "./providers.js";
@@ -21,6 +22,7 @@ export function showTab(t) {
   if (t === "add") openForm();
   if (k === "keys") stopRec();
   if (k === "sel") selStatus();
+  if (k === "gen") renderGeneral();
   document.querySelectorAll(".x-setw .x-pane").forEach((p) => {
     p.scrollTop = 0;
   });
@@ -37,6 +39,7 @@ export function initTabs() {
     keys: "paneKeys",
     sel: "paneSel",
     voice: "paneVoice",
+    gen: "paneGen",
   };
   document.querySelectorAll(".x-tabs button").forEach((b) =>
     b.addEventListener("click", () => {

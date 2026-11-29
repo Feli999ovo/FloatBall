@@ -1,5 +1,32 @@
 use super::*;
 
+/// 一次工具调用要不要问、怎么问
+pub(super) struct Gate {
+    /// 0 不问，1 每个范围问一次，2 每次问
+    pub(super) rk: u8,
+    pub(super) kind: String,
+    pub(super) desc: String,
+    pub(super) scope: String,
+    /// 不给「总是允许」（敏感路径、外发、根目录 / 主文件夹）
+    pub(super) no_always: bool,
+    /// 读文件、看文件夹实际读的路径（canonical）
+    pub(super) path: Option<PathBuf>,
+}
+
+impl Gate {
+    fn plain(name: &str, a: &Value) -> Self {
+        let (desc, scope, kind) = describe(name, a);
+        Gate {
+            rk: risk(name),
+            kind,
+            desc,
+            scope,
+            no_always: false,
+            path: None,
+        }
+    }
+}
+
 pub(super) fn list_dir(p: &str) -> Result<String, String> {
     let mut v: Vec<String> = std::fs::read_dir(p)
         .map_err(|e| e.to_string())?
@@ -27,6 +54,128 @@ pub(super) fn list_dir(p: &str) -> Result<String, String> {
 }
 
 impl Task {
+    /// 这次调用的确认档位：工具本身的风险，再按允许范围、敏感路径、污染调整
+    pub(super) fn gate(&self, name: &str, a: &Value) -> Gate {
+        match name {
+            "read_file" | "list_dir" => self.read_gate(name, &arg(a, "path")),
+            "write_file" | "delete_file" => {
+                let mut g = Gate::plain(name, a);
+                let p = arg(a, "path");
+                if !p.is_empty() {
+                    let raw = Path::new(&p);
+                    let b = self.boundary.lock().unwrap();
+                    let why = guard::sensitive(&guard::resolve(raw), &b.protected)
+                        .or_else(|| guard::sensitive(&guard::lexical(raw), &b.protected));
+                    if let Some(why) = why {
+                        g.rk = 2;
+                        g.no_always = true;
+                        g.desc = format!("{}（敏感位置：{why}）", g.desc);
+                    }
+                }
+                g
+            }
+            "fetch_page" | "open_url" | "web_search" => {
+                let mut g = Gate::plain(name, a);
+                let b = self.boundary.lock().unwrap();
+                if !b.tainted {
+                    return g;
+                }
+                let (why, verb, target, scope) = if name == "web_search" {
+                    let q = arg(a, "query");
+                    (b.query_risk(&q), "搜索", q, "搜索网页".to_string())
+                } else {
+                    let u = arg(a, "url");
+                    let verb = if name == "open_url" {
+                        "在浏览器打开"
+                    } else {
+                        "读取网页"
+                    };
+                    (b.url_risk(&u), verb, u.clone(), host(&u))
+                };
+                if let Some(why) = why {
+                    g = Gate {
+                        rk: 2,
+                        kind: "外发".into(),
+                        desc: format!(
+                            "这次读过本地内容，{why}，可能把内容带出去。{verb}：{target}"
+                        ),
+                        scope,
+                        no_always: true,
+                        path: None,
+                    };
+                }
+                g
+            }
+            _ => Gate::plain(name, a),
+        }
+    }
+
+    /// 读文件、看文件夹：拖进来的文件和已授权的文件夹直接读；其他每个文件夹问一次；敏感路径每次问
+    fn read_gate(&self, name: &str, p: &str) -> Gate {
+        let dir_tool = name == "list_dir";
+        let verb = if dir_tool {
+            "查看文件夹"
+        } else {
+            "读取文件"
+        };
+        let mut g = Gate {
+            rk: 0,
+            kind: "读文件".into(),
+            desc: String::new(),
+            scope: String::new(),
+            no_always: false,
+            path: None,
+        };
+        if p.is_empty() {
+            return g;
+        }
+        let raw = guard::lexical(Path::new(p));
+        let real = guard::canon(Path::new(p)).ok();
+        let shown = real.clone().unwrap_or_else(|| raw.clone());
+        let scope_dir = if dir_tool {
+            shown.clone()
+        } else {
+            shown
+                .parent()
+                .map_or_else(|| shown.clone(), Path::to_path_buf)
+        };
+        g.scope = scope_dir.to_string_lossy().to_string();
+        g.desc = format!("{verb} {}", shown.display());
+        g.path = real.clone();
+        let b = self.boundary.lock().unwrap();
+        if let Some(why) =
+            guard::sensitive(&shown, &b.protected).or_else(|| guard::sensitive(&raw, &b.protected))
+        {
+            g.rk = 2;
+            g.no_always = true;
+            g.desc = format!("{}（敏感位置：{why}）", g.desc);
+            return g;
+        }
+        let Some(real) = real else {
+            // canonicalize 不了：不存在就照常报错；存在（少见的盘符、网络位置）就问
+            if std::fs::metadata(p).is_ok() {
+                g.rk = 1;
+                g.no_always = true;
+            }
+            return g;
+        };
+        if !dir_tool && b.granted.iter().any(|f| f == &real) {
+            return g;
+        }
+        let allowed = self.cfg.always_allow.iter().any(|x| {
+            x.kind == "读文件" && !x.scope.is_empty() && {
+                let s = Path::new(&x.scope);
+                guard::within(&real, &guard::canon(s).unwrap_or_else(|_| s.to_path_buf()))
+            }
+        });
+        if allowed {
+            return g;
+        }
+        g.rk = 1;
+        g.no_always = guard::too_wide(&scope_dir);
+        g
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pill(
         &self,
@@ -195,16 +344,25 @@ impl Task {
             return format!("{} 没有「{}」这个工具的权限", agent.name, def.group);
         }
         // 需要确认的先问
-        let rk = risk(&c.name);
+        let gate = self.gate(&c.name, &a);
+        let rk = gate.rk;
+        let mut run_path = gate.path.clone();
         let mut pre_authorized = false;
         if rk > 0 {
-            let (desc, scope, kind) = describe(&c.name, &a);
+            let Gate {
+                kind,
+                desc,
+                scope,
+                no_always,
+                ..
+            } = gate;
             let key = format!("{kind} · {scope}");
-            let always = self
-                .cfg
-                .always_allow
-                .iter()
-                .any(|x| x.kind == kind && x.scope == scope);
+            let always = !no_always
+                && self
+                    .cfg
+                    .always_allow
+                    .iter()
+                    .any(|x| x.kind == kind && x.scope == scope);
             let once = rk == 1 && self.allowed.lock().unwrap().contains(&key);
             if !always && !once {
                 if !self.pre_authorized(&kind) {
@@ -218,7 +376,9 @@ impl Task {
                         file_tool.then(|| arg(&a, "path")),
                     );
                 }
-                let (ans, pre) = self.ask(&call, &kind, &desc, &scope, rk == 2, false).await;
+                let (ans, pre) = self
+                    .ask(&call, &kind, &desc, &scope, rk == 2, no_always)
+                    .await;
                 pre_authorized = pre;
                 if !ans.allow {
                     let why = if ans.reason.is_empty() {
@@ -241,18 +401,23 @@ impl Task {
                     let k = match c.name.as_str() {
                         "write_file" => "content",
                         "send_email" => "body",
-                        "open_url" => "url",
+                        "open_url" | "fetch_page" => "url",
+                        "web_search" => "query",
                         _ => "path",
                     };
                     a[k] = json!(ans.edit.trim());
+                    // 用户改了路径：按用户写的去读
+                    if k == "path" {
+                        run_path = None;
+                    }
                 }
-                if ans.always {
+                if ans.always && !no_always {
                     self.world.remember(Allow {
                         kind: kind.clone(),
                         scope: scope.clone(),
                     });
                 }
-                if !pre_authorized {
+                if !pre_authorized && rk == 1 {
                     self.allowed.lock().unwrap().insert(key);
                 }
             }
@@ -267,7 +432,19 @@ impl Task {
             if pre_authorized { "已预授权" } else { "" },
             path.clone(),
         );
-        let r = self.exec(&c.name, &a, &call, &agent.id).await;
+        // 读文件、看文件夹按 canonicalize 后的真实路径去读（判断和读取是同一个文件）
+        let run_a = match run_path {
+            Some(p) => {
+                let mut x = a.clone();
+                x["path"] = json!(p.to_string_lossy());
+                x
+            }
+            None => a.clone(),
+        };
+        let r = self.exec(&c.name, &run_a, &call, &agent.id).await;
+        if let (Ok(out), "read_file" | "list_dir") = (&r, c.name.as_str()) {
+            self.boundary.lock().unwrap().taint(out);
+        }
         if c.name == "write_file" && r.is_ok() {
             if let Some(stats) = stats {
                 stats.writes.fetch_add(1, Ordering::Relaxed);
