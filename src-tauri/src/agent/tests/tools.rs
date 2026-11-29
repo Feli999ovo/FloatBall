@@ -33,7 +33,13 @@ fn planning_limits_main_and_delegated_tools() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("should-not-exist.txt");
     let write = tool("write_file", json!({"path":path,"content":"不得写入"}));
-    let all_tools = || DEFS.iter().map(|d| d.group.to_string()).collect();
+    let all_tools = || {
+        registry()
+            .iter()
+            .filter_map(|t| t.group())
+            .map(str::to_string)
+            .collect()
+    };
     let mut e = env_with_memory(
         vec![
             write.clone(),
@@ -103,4 +109,35 @@ fn model_without_tools_gets_plain_chat() {
     ));
     assert_eq!(out.unwrap(), "你好");
     assert!(e.got.lock().unwrap()[0].get("tools").is_none());
+}
+
+#[test]
+fn registry_lists_each_tool_once_and_covers_every_permission_group() {
+    let names: Vec<&str> = registry().iter().map(|t| t.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "web_search",
+            "fetch_page",
+            "read_file",
+            "list_dir",
+            "write_file",
+            "delete_file",
+            "send_email",
+            "open_url",
+            "remember",
+            "read_skill",
+            "delegate"
+        ]
+    );
+    for g in crate::config::TOOLS {
+        assert!(
+            registry().iter().any(|t| t.group() == Some(g)),
+            "设置里的「{g}」没有对应的工具"
+        );
+    }
+    assert!(registry()
+        .iter()
+        .filter_map(|t| t.group())
+        .all(|g| crate::config::TOOLS.contains(&g)));
 }

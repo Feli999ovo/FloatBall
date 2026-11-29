@@ -6,5 +6,6 @@ pub mod handoff;
 pub mod history;
 pub mod routine;
 pub mod selection;
+pub mod update;
 pub mod voice;
 pub mod window;

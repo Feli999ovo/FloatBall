@@ -7,6 +7,9 @@
 //! - 敏感路径（密钥、浏览器配置、钥匙串、悬浮球自己的数据）和读过本地内容后可能外发的网址 / 搜索词：
 //!   每次都问，不能「总是允许」。规则集中在 guard.rs
 //!
+//! 每个工具实现 tool.rs 的 `Tool`，在 tools/mod.rs 的注册表里列一次；
+//! 要不要问用户只在 approval.rs 的 `Task::authorize` 里判断。
+//!
 //! 预算（设置 → Agents）：单个任务的 token 上限、最多步数（每次请求模型算一步）、最多同时几个子 Agent。
 
 mod ask;
@@ -17,13 +20,19 @@ use ask::{MORE_STEPS, MORE_TOKENS};
 
 mod cost;
 
+mod tool;
+
 mod tools;
+
+mod approval;
 
 pub mod guard;
 
 #[cfg(test)]
 use tools::folder;
-use tools::{arg, describe, host, http_url, label, plan_tool, risk, short, DEFS};
+#[cfg(test)]
+use tools::registry;
+use tools::{arg, host, plan_tool, short};
 
 mod exec;
 
@@ -281,7 +290,7 @@ impl Task {
                     .calls
                     .iter()
                     .enumerate()
-                    .filter(|(_, c)| c.name == "delegate")
+                    .filter(|(_, c)| c.name == tools::DELEGATE)
                     .enumerate()
                     .map(|(step, (i, c))| {
                         let from = if step == 0 { previous.as_ref() } else { None };

@@ -1,0 +1,192 @@
+{
+  "agents": [
+    {
+      "auto": false,
+      "emoji": "",
+      "fallback": 0,
+      "id": "lead",
+      "model": 0,
+      "name": "主控",
+      "prompt": "先想清楚再动手。",
+      "role": "",
+      "skills": [],
+      "tint": "#E6D49A",
+      "tools": [
+        "写文件",
+        "读文件"
+      ]
+    },
+    {
+      "auto": false,
+      "emoji": "",
+      "fallback": 2,
+      "id": "research",
+      "model": 0,
+      "name": "研究员",
+      "prompt": "",
+      "role": "搜索与阅读",
+      "skills": [],
+      "tint": "#E6D49A",
+      "tools": [
+        "读文件",
+        "搜索网页"
+      ]
+    }
+  ],
+  "always_allow": [
+    {
+      "kind": "写入",
+      "scope": "笔记"
+    }
+  ],
+  "auto_dock": true,
+  "calm": true,
+  "capture_shortcut": "Alt+S",
+  "catalog_auto": false,
+  "default_model": 5,
+  "eye": "#FFF1DC",
+  "feed_shortcut": "Alt+C",
+  "follow_system": false,
+  "glass": 0,
+  "handoff": {
+    "custom": "",
+    "dirs": [],
+    "hint": true,
+    "save": true,
+    "term": "",
+    "tool": ""
+  },
+  "hover": {
+    "delay": 350,
+    "on": true,
+    "order": [
+      {
+        "id": "shot",
+        "show": true
+      },
+      {
+        "id": "new",
+        "show": true
+      },
+      {
+        "id": "hist",
+        "show": true
+      },
+      {
+        "id": "tasks",
+        "show": true
+      }
+    ]
+  },
+  "idle_ms": 600000,
+  "limits": {
+    "parallel": 2,
+    "steps": 30,
+    "tokens": 0
+  },
+  "memory_ask": false,
+  "models": [
+    {
+      "base_url": "http://localhost:11434/v1",
+      "caps_src": "",
+      "ctx": null,
+      "id": 2,
+      "logo": "",
+      "model": "qwen2.5:7b",
+      "name": "本地",
+      "no_key": true,
+      "provider": "Ollama（本地）",
+      "reasoning": null,
+      "tools": null,
+      "vision": true,
+      "vision_known": true
+    },
+    {
+      "base_url": "https://api.openai.com/v1",
+      "caps_src": "",
+      "ctx": null,
+      "id": 5,
+      "logo": "",
+      "model": "gpt-4o-mini",
+      "name": "",
+      "no_key": false,
+      "provider": "OpenAI",
+      "reasoning": null,
+      "tools": null,
+      "vision": true,
+      "vision_known": true
+    }
+  ],
+  "new_shortcut": "Alt+N",
+  "orb_size": 72,
+  "pause_away": false,
+  "position": null,
+  "routines": [],
+  "screen": "mouse",
+  "screen_slide": true,
+  "sel": {
+    "apps": "<平台默认>",
+    "mode": "instant",
+    "on": false,
+    "order": [
+      {
+        "id": "ask",
+        "show": true
+      },
+      {
+        "id": "explain",
+        "show": true
+      },
+      {
+        "id": "tr",
+        "show": true
+      },
+      {
+        "id": "sum",
+        "show": true
+      },
+      {
+        "id": "rew",
+        "show": true
+      },
+      {
+        "id": "copy",
+        "show": true
+      },
+      {
+        "id": "read",
+        "show": false
+      },
+      {
+        "id": "search",
+        "show": false
+      },
+      {
+        "id": "expand",
+        "show": false
+      },
+      {
+        "id": "shrink",
+        "show": false
+      }
+    ],
+    "tr": "auto"
+  },
+  "share_shortcut": "Alt+Shift+S",
+  "shortcut": "Alt+Space",
+  "skills": [],
+  "talk_shortcut": "RightAlt",
+  "tasks_shortcut": "Alt+T",
+  "update_check": true,
+  "usd_cny": 7.2,
+  "version": 2,
+  "voice": {
+    "after": "send",
+    "engine": "system",
+    "lang": "auto",
+    "model": 0,
+    "stt": "whisper-1",
+    "tts": false
+  },
+  "win_shortcut": "Alt+W"
+}

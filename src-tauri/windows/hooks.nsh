@@ -15,9 +15,9 @@
     ; 开机启动的另一半记录（任务管理器里的启用状态）；Run 那一半打包工具已经删了
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${PRODUCTNAME}"
     ${If} $DeleteAppDataCheckboxState = 1
-      ; 凭据管理器里的 API Key。目标名是 keyring 库定的「账户名.服务名」，见 src/config.rs；1 = 通用凭据
+      ; 凭据管理器里的 API Key。目标名是 keyring 库定的「账户名.服务名」，见 src/config/model.rs；1 = 通用凭据
       System::Call 'advapi32::CredDeleteW(w "api_key.${BUNDLEID}", i 1, i 0)'
-      ; 模型库里其余模型的 Key：api_key_2 … api_key_32（编号规则和上限见 src-tauri/src/config.rs 的 MAX_MODELS）
+      ; 模型库里其余模型的 Key：api_key_2 … api_key_32（编号规则和上限见 src-tauri/src/config/model.rs 的 MAX_MODELS）
       ${For} $1 2 32
         System::Call 'advapi32::CredDeleteW(w "api_key_$1.${BUNDLEID}", i 1, i 0)'
       ${Next}

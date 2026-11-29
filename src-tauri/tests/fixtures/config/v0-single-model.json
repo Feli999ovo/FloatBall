@@ -1,0 +1,12 @@
+{
+  "base_url": "https://api.deepseek.com/v1",
+  "model": "deepseek-chat",
+  "vision": false,
+  "allow_no_key": false,
+  "system_prompt": "你是我的写作助手，回答用中文。",
+  "shortcut": "Alt+K",
+  "capture_shortcut": "Alt+W",
+  "orb_size": 64,
+  "eye": "#D8F0FF",
+  "future_setting": {"keep": true}
+}

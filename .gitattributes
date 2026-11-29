@@ -1,0 +1,2 @@
+# 流式回放样本按字节比对（含故意的 CRLF 和没有结尾换行），不做换行符转换
+src-tauri/tests/fixtures/llm/*.sse -text

@@ -47,6 +47,7 @@
       screen: "mouse",
       screen_slide: true,
       catalog_auto: false,
+      update_check: true,
       sel: {
         on: false,
         mode: "instant",
@@ -274,6 +275,39 @@
             ],
           }
         );
+      // 自动更新：测试用 st.update 选场景（"available" 有新版本 / "none" 已是最新 / "fail" 检查失败），
+      // st.installFail 让「立即更新」失败。真实程序装好后会重启，这里只记下调用
+      case "update_status":
+        return (
+          st.updateInfo || { current: "0.2.0", state: "idle", version: null, notes: null, page: null, progress: null }
+        );
+      case "update_check": {
+        const base = { current: "0.2.0", version: null, notes: null, page: null, progress: null };
+        if (st.update === "fail") st.updateInfo = { ...(st.updateInfo || base), state: "failed" };
+        else if (st.update === "available")
+          st.updateInfo = {
+            ...base,
+            state: "available",
+            version: "0.3.0",
+            notes: "修了几个问题",
+            page: "https://github.com/Feli999ovo/FloatBall/releases/tag/v0.3.0",
+          };
+        else st.updateInfo = { ...base, state: "latest" };
+        return st.updateInfo;
+      }
+      case "update_install":
+        st.installs = (st.installs || 0) + 1;
+        if (st.installFail) throw st.installFail;
+        window.__emit("update", { ...st.updateInfo, state: "installing", progress: 42 });
+        return null;
+      case "save_update_prefs":
+        if (typeof a.updateCheck !== "boolean") throw new Error("缺少 updateCheck 开关值");
+        st.cfg.update_check = a.updateCheck;
+        return null;
+      case "diag_export":
+        st.diagExports = (st.diagExports || 0) + 1;
+        if (st.diagFail) throw st.diagFail;
+        return "/Users/j/Downloads/floatball-diagnostics-20261129-103000.zip";
       case "save_memory_prefs":
         if (typeof a.memoryAsk !== "boolean") throw new Error("缺少 memoryAsk 开关值");
         if (st.memoryPrefsFail) throw st.memoryPrefsFail;
@@ -411,6 +445,10 @@
       case "open_settings":
         st.settingsOpened = (st.settingsOpened || 0) + 1;
         st.settingsAgent = (a && a.agent) || null;
+        return null;
+      case "hide_ball":
+        // 真实程序：藏起小球窗口，再刷新菜单
+        st.ballHidden = true;
         return null;
       case "set_autostart":
         st.cfg.autostart = a.on;

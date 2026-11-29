@@ -1,0 +1,6 @@
+data: {"choices":[{"index":0,"delta":{"content":"开始"}}]}
+
+data: {"error":{"message":"Rate limit reached","type":"rate_limit_error","code":429}}
+
+data: {"choices":[{"index":0,"delta":{"content":"不该出现"}}]}
+

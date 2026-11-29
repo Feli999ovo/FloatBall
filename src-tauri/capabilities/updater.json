@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "updater",
+  "description": "自动更新只给设置窗口：检查、下载安装更新都从设置「通用」页发起。小球、菜单和划词条拿不到",
+  "windows": [
+    "settings"
+  ],
+  "permissions": [
+    "updater:default"
+  ]
+}

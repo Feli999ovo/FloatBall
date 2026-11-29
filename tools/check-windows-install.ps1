@@ -12,7 +12,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $name = 'FloatBall'
 $id = 'com.floatball.desktop'
-# 模型库里每个模型一把 Key：1 号叫 api_key，其余叫 api_key_编号，最多到 32（和 src-tauri/src/config.rs、windows/hooks.nsh 一致）。
+# 模型库里每个模型一把 Key：1 号叫 api_key，其余叫 api_key_编号，最多到 32（和 src-tauri/src/config/model.rs、windows/hooks.nsh 一致）。
 # 测第一个、第二个和最后一个。
 $credUsers = @('api_key', 'api_key_2', 'api_key_32')
 $roaming = Join-Path $env:APPDATA $id

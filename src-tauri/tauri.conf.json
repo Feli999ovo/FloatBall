@@ -96,6 +96,19 @@
         "sidebarImage": "windows/installer-sidebar.bmp",
         "headerImage": "windows/installer-header.bmp"
       }
+    },
+    "createUpdaterArtifacts": false
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENGMEMwRjIwODcwREY2QjcKUldTMzlnMkhJQThNejE3SWJzYlgzVVZGYVIyY0V0NUpXWWdiSm9Ka3E0V01tRXp6Vkc5U2U0N2MK",
+      "endpoints": [
+        "https://github.com/Feli999ovo/FloatBall/releases/download/updater/latest.json",
+        "https://github.com/Feli999ovo/FloatBall/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }
