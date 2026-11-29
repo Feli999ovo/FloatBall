@@ -519,9 +519,9 @@ body.win .x-win.x-setw{border-radius:0;box-shadow:inset 0 0 0 1px rgba(255,255,2
 #diagRes { margin: 8px 0 0; overflow-wrap: anywhere; }
 
 /* MCP 服务器（原型里没有这一块，沿用 x-agc 的卡片、x-sw、x-sb、x-seg、x-res） */
-.x-mcpl { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+.x-mcpl { list-style: none; margin: 0 0 8px; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .x-mcpl[hidden], .x-mcpf[hidden], #mcpStdio[hidden], #mcpHttp[hidden] { display: none; }
-.x-mcpc { display: flex; align-items: flex-start; gap: 10px; padding: 10px 10px 10px 12px; border-radius: 12px; background: rgba(10, 8, 32, 0.4); box-shadow: rgba(255, 255, 255, 0.18) 0px 0px 0px 1px inset; }
+.x-mcpc { min-width: 0; display: flex; align-items: flex-start; gap: 10px; padding: 10px 10px 10px 12px; border-radius: 12px; background: rgba(10, 8, 32, 0.4); box-shadow: rgba(255, 255, 255, 0.18) 0px 0px 0px 1px inset; }
 .x-mcpi { flex: none; width: 20px; height: 20px; margin-top: 4px; color: rgba(255, 255, 255, 0.85); }
 .x-mcpb { flex: 1 1 0%; min-width: 0; }
 .x-mcpn { display: flex; align-items: center; gap: 8px; margin: 0; }
@@ -543,7 +543,9 @@ body.win .x-win.x-setw{border-radius:0;box-shadow:inset 0 0 0 1px rgba(255,255,2
 .x-mcpx[data-sure="1"] { background: rgba(160, 50, 70, 0.55); box-shadow: inset 0 0 0 1px rgba(255, 140, 150, 0.35); }
 .x-mcpe { margin: 0 0 8px; }
 .x-mcpf { margin: 0 0 8px; padding: 12px; border-radius: 12px; background: rgba(10, 8, 32, 0.3); box-shadow: rgba(255, 255, 255, 0.14) 0px 0px 0px 1px inset; }
+.x-mcpf .x-field { display: block; }
 .x-mcpf textarea.x-in { min-height: 0; resize: vertical; font: var(--type-small); }
 .x-mcpf .x-wf { flex-wrap: wrap; }
 .x-mcpf .x-wf .x-pri { margin-left: 0; }
-.x-mcpf .x-res { order: 5; flex-basis: 100%; }
+.x-mcpf .x-res { order: -1; flex-basis: 100%; }
+.x-mcpf .x-res:empty { display: none; }

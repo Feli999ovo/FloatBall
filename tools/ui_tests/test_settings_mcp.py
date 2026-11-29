@@ -39,6 +39,8 @@ async def fits(sp, sel):
                 }
             }
             if (document.documentElement.scrollWidth > innerWidth) bad.push('窗口横向滚动');
+            const pane = document.querySelector('#paneAgents');
+            if (pane.scrollWidth > pane.clientWidth + 1) bad.push('Agents 页横向溢出');
             return bad;
         }""",
         sel,
@@ -57,6 +59,7 @@ async def test_mcp_add_test_edit_toggle_delete(b, base_url):
         await sp.click("#mcpAdd"); await sp.wait_for_timeout(100)
         check(await sp.is_visible("#mcpForm") and not await sp.is_visible("#mcpList") and not await sp.is_visible("#mcpAdd"), "添加时表单替换列表")
         check(await sp.is_visible("#mcpCmd") and not await sp.is_visible("#mcpUrl"), "默认是本地命令")
+        check(await sp.get_attribute("#mcpTr [data-v=stdio]", "aria-checked") == "true" and await sp.evaluate("getComputedStyle(document.querySelector('#mcpTr [data-v=stdio]')).backgroundColor") != "rgba(0, 0, 0, 0)", "选中的连接方式有底色")
         await sp.fill("#mcpName", "笔记")
         await sp.fill("#mcpCmd", "npx")
         await sp.click("#mcpSave"); await sp.wait_for_timeout(100)
@@ -70,8 +73,13 @@ async def test_mcp_add_test_edit_toggle_delete(b, base_url):
         t = (await mock())["mcpTests"][-1]
         check(t["old"] is None and t["server"]["env"]["TOKEN"] == "s3cret-value" and t["server"]["read_only"], "测试连接用表单里的内容（新增时 old 为空）")
         check(not await fits(sp, "#mcpForm"), f"表单没有溢出 {await fits(sp, '#mcpForm')}")
+        gaps = await sp.evaluate("""() => [...document.querySelectorAll('#mcpForm .x-field, #mcpForm .x-note')].filter(e => e.offsetParent)
+            .map(e => e.getBoundingClientRect()).reduce((bad, r, i, a) => i && r.top < a[i - 1].bottom - 0.5 ? bad + 1 : bad, 0)""")
+        check(gaps == 0, f"表单里的字段和说明不重叠 {gaps}")
         box = await sp.locator("#mcpBox").bounding_box()
         await sp.screenshot(path=f"{OUT}/40_settings_mcp_form.png", clip={"x": 0, "y": max(0, box["y"] - 8), "width": 480, "height": min(600, box["height"] + 16)})
+        await sp.evaluate("document.querySelector('#mcpSave').scrollIntoView({block: 'end'})")
+        await sp.screenshot(path=f"{OUT}/40b_settings_mcp_form_test.png")
         await sp.click("#mcpSave"); await sp.wait_for_timeout(200)
         m = await mock()
         s = m["cfg"]["mcp"][0]

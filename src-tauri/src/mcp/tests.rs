@@ -1,5 +1,5 @@
 //! MCP 客户端的测试。假服务器就是这个测试程序自己：用 current_exe 带参数只跑被忽略的 [`fake_server`]，
-//! 它在 stdin / stdout 上说 JSON-RPC（每行一条）。libtest 开头打印的「running 1 test」不是 JSON，rmcp 会跳过。
+//! 它在 stdin / stdout 上说 JSON-RPC（每行一条）。libtest 开头打印的「running 1 test」等几行不是 JSON，rmcp 会跳过。
 use super::*;
 use serde_json::json;
 use std::io::{BufRead, Write};
@@ -65,6 +65,8 @@ fn fake_server() {
         std::fs::write(p, std::process::id().to_string()).unwrap();
     }
     let out = Arc::new(Mutex::new(std::io::stdout()));
+    // libtest 已经打印了「test mcp::tests::fake_server ... 」没换行：先换行，后面每行都是干净的 JSON
+    writeln!(out.lock().unwrap()).unwrap();
     let send = {
         let out = out.clone();
         move |v: Value| {
