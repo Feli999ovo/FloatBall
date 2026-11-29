@@ -5,7 +5,7 @@ pub struct RealWorld {
     pub memory: Option<Box<dyn MemoryStore>>,
 }
 
-/// 网页 → 纯文字：去掉 script/style 和标签，合并空白，最多 8000 字
+/// 网页 → 纯文字：去掉 script/style 和标签，合并空白，最多 TEXT_LIMIT（8000）字
 pub fn html_text(html: &str) -> String {
     let mut s = html.to_string();
     for tag in ["script", "style", "noscript", "svg"] {
@@ -39,7 +39,7 @@ pub fn html_text(html: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&#39;", "'");
     let text = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    short(&text, 8000)
+    short(&text, tools::TEXT_LIMIT)
 }
 
 /// DuckDuckGo 的 HTML 版结果页 → 「标题 / 链接 / 摘要」

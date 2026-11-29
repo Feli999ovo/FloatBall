@@ -32,7 +32,7 @@ pub mod guard;
 use tools::folder;
 #[cfg(test)]
 use tools::registry;
-use tools::{arg, host, plan_tool, short};
+use tools::{arg, host, short};
 
 mod exec;
 
@@ -111,6 +111,8 @@ pub struct Task {
     last_delegate: Mutex<Option<DelegateSummary>>,
     /// 这次提问的本地内容边界：允许读的文件、自己的数据目录、读过本地内容没有（主控和子 Agent 共用）
     pub boundary: Mutex<guard::Boundary>,
+    /// MCP 服务器（工具在每次请求模型前按当前连接列出）
+    mcp: Mutex<Option<Arc<crate::mcp::Manager>>>,
 }
 
 impl Task {
@@ -153,7 +155,17 @@ impl Task {
             catalog: Mutex::new(None),
             last_delegate: Mutex::new(None),
             boundary: Mutex::new(guard::Boundary::default()),
+            mcp: Mutex::new(None),
         })
+    }
+
+    /// 接上 MCP 服务器：它们的工具和内置工具一起列给模型，走同一套审批
+    pub fn use_mcp(&self, m: Arc<crate::mcp::Manager>) {
+        *self.mcp.lock().unwrap() = Some(m);
+    }
+
+    pub(crate) fn mcp(&self) -> Option<Arc<crate::mcp::Manager>> {
+        self.mcp.lock().unwrap().clone()
     }
 
     /// 这个 Agent 用哪个模型：自动省钱时优先用本地免费的，其次自己选的，再次默认
@@ -191,7 +203,8 @@ impl Task {
                     if m.name.is_empty() { &m.model } else { &m.name }
                 ));
             }
-            let mut tools = self.tools_for(agent, &m, lead);
+            // 不认 tools 的服务 / 模型：去掉工具再问
+            let mut no_tools = false;
             let mut prompt = self.cfg.agent_prompt(agent);
             if let Some(store) = self.world.memory_store() {
                 let facts = store.recent(&agent.id);
@@ -213,6 +226,12 @@ impl Task {
             loop {
                 self.budget().await?;
                 self.steps.fetch_add(1, Ordering::Relaxed);
+                // 每一步重新列：MCP 服务器的工具列表可能变了（notifications/tools/list_changed）
+                let tools = if no_tools {
+                    vec![]
+                } else {
+                    self.tools_for(agent, &m, lead)
+                };
                 let mut extra = json!({});
                 if !tools.is_empty() {
                     extra["tools"] = json!(tools);
@@ -236,7 +255,7 @@ impl Task {
                     Err(e)
                         if !tools.is_empty() && (e.contains("tool") || e.contains("function")) =>
                     {
-                        tools.clear();
+                        no_tools = true;
                         continue;
                     }
                     r => r?,

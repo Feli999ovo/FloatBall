@@ -5,6 +5,7 @@ use super::*;
 mod browser;
 mod email;
 mod files;
+mod mcp;
 mod memory;
 mod skill;
 mod team;
@@ -25,6 +26,11 @@ static REGISTRY: &[&dyn Tool] = &[
     &team::Delegate,
 ];
 
+/// 工具结果（网页正文、MCP 工具的文字）最多给模型这么多字
+pub(super) const TEXT_LIMIT: usize = 8000;
+
+pub(super) use mcp::McpTool;
+
 /// 交给别的 Agent：run 循环里并行调度（受「最多同时子 Agent」限制）
 pub(super) const DELEGATE: &str = "delegate";
 
@@ -36,9 +42,19 @@ pub(super) fn find(name: &str) -> Option<&'static dyn Tool> {
     REGISTRY.iter().copied().find(|t| t.name() == name)
 }
 
-/// 只规划模式下能用的工具
-pub(super) fn plan_tool(name: &str) -> bool {
-    find(name).is_some_and(|t| t.plan_safe())
+/// 找到的工具：内置的（静态表）或运行时登记的 MCP 工具
+pub(super) enum Found {
+    Builtin(&'static dyn Tool),
+    Mcp(McpTool),
+}
+
+impl Found {
+    pub(super) fn get(&self) -> &dyn Tool {
+        match self {
+            Found::Builtin(t) => *t,
+            Found::Mcp(t) => t,
+        }
+    }
 }
 
 pub(super) fn obj(props: &[(&str, &str)]) -> Value {
@@ -105,11 +121,26 @@ impl Task {
         if m.tools == Some(false) {
             return vec![];
         }
+        let mcp: Vec<McpTool> = self
+            .mcp()
+            .map(|h| h.tools().into_iter().map(McpTool::new).collect())
+            .unwrap_or_default();
         registry()
             .iter()
+            .copied()
+            .chain(mcp.iter().map(|t| t as &dyn Tool))
             .filter(|t| t.offered(self, a, lead))
             .map(|t| json!({"type": "function", "function": {"name": t.name(), "description": t.description(self), "parameters": t.parameters()}}))
             .collect()
+    }
+
+    /// 按名字找工具：先内置，再 MCP（每次调用都按当前连接找，工具列表变了也跟得上）
+    pub(super) fn find_tool(&self, name: &str) -> Option<Found> {
+        find(name).map(Found::Builtin).or_else(|| {
+            self.mcp()
+                .and_then(|h| h.find(name))
+                .map(|d| Found::Mcp(McpTool::new(d)))
+        })
     }
 }
 

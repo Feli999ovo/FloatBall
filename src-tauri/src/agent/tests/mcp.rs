@@ -1,0 +1,232 @@
+//! MCP 工具接进 Agent：列给模型、调用、按服务器问一次、只读不问、destructiveHint 每次问，
+//! 读过本地内容（比如被网页注入后读了文件）再调 MCP 工具必须确认并显示参数。
+//! 假 MCP 服务器是这个测试程序自己（crate::mcp::tests::fake）。
+use super::*;
+use crate::mcp::{Manager, Timeouts};
+
+fn connect(read_only: bool) -> Arc<Manager> {
+    let m = Manager::new(Timeouts {
+        connect: Duration::from_secs(20),
+        call: Duration::from_secs(10),
+    });
+    let mut s = crate::mcp::tests::fake("t", None);
+    s.read_only = read_only;
+    m.sync(&[s]);
+    m
+}
+
+async fn ready(m: &Manager) {
+    for _ in 0..400 {
+        if m.status_of("t").is_some_and(|s| s.state == "ok") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("假 MCP 服务器没连上：{:?}", m.status());
+}
+
+/// (种类, 说明, 高风险, 不能总是允许)
+fn cards(e: &Env) -> Vec<(String, String, bool, bool)> {
+    e.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|x| match x {
+            ChatEvent::Ask {
+                kind,
+                desc,
+                hi,
+                no_always,
+                ..
+            } => Some((kind.clone(), desc.clone(), *hi, *no_always)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn last_tool_msg(e: &Env, request: usize) -> String {
+    let got = e.got.lock().unwrap();
+    let m = got[request]["messages"].as_array().unwrap();
+    m[m.len() - 1]["content"].as_str().unwrap().to_string()
+}
+
+fn allow() -> Answer {
+    Answer {
+        allow: true,
+        ..Answer::default()
+    }
+}
+
+#[test]
+fn mcp_tools_are_offered_called_and_asked_once_per_server() {
+    let e = env(
+        vec![
+            tool("mcp_t_echo", json!({"text": "你好"})),
+            tool("mcp_t_echo", json!({"text": "再来"})),
+            text("好了"),
+        ],
+        |_| {},
+    );
+    let r = rt();
+    let out = r.block_on(async {
+        let m = connect(false);
+        ready(&m).await;
+        e.task.use_mcp(m.clone());
+        let t = e.task.clone();
+        let h = tokio::spawn(async move { t.run(&t.cfg.lead().clone(), vec![], true).await });
+        let card = answer_nth(&e, 0, allow()).await;
+        let out = h.await.unwrap();
+        m.shutdown(Duration::from_secs(5)).await;
+        (out, card)
+    });
+    let (out, card) = out;
+    assert_eq!(out.unwrap(), "好了");
+    // 默认 1 档：按服务器问一次，可以总是允许
+    assert!(card.0.contains("调用 MCP 工具「t」的 echo"), "{card:?}");
+    assert!(card.0.contains(r#"{"text":"你好"}"#), "{card:?}");
+    assert_eq!(card.1, "t");
+    assert!(!card.2 && !card.3, "{card:?}");
+    assert_eq!(cards(&e).len(), 1, "第二次同一个服务器不再问");
+    // 列给模型的名字带前缀，schema 原样；不合法的 bad、过大的 huge 没有
+    let got = e.got.lock().unwrap();
+    let tools = got[0]["tools"].as_array().unwrap();
+    let echo = tools
+        .iter()
+        .find(|t| t["function"]["name"] == "mcp_t_echo")
+        .expect("mcp_t_echo 要列给模型");
+    assert_eq!(
+        echo["function"]["parameters"]["properties"]["text"]["type"],
+        "string"
+    );
+    assert!(echo["function"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("原样返回 text"));
+    assert!(!tools
+        .iter()
+        .any(|t| t["function"]["name"] == "mcp_t_bad" || t["function"]["name"] == "mcp_t_huge"));
+    drop(got);
+    // 结果：文字照给，图片丢掉并注明
+    let first = last_tool_msg(&e, 1);
+    assert!(first.starts_with("echo:你好"), "{first}");
+    assert!(
+        first.contains("图片 1 个") && first.contains("已丢弃"),
+        "{first}"
+    );
+    assert!(last_tool_msg(&e, 2).starts_with("echo:再来"));
+    let p = pills(&e);
+    assert!(
+        p.contains(&("MCP · t".into(), "echo".into(), "done".into())),
+        "{p:?}"
+    );
+    // 本机进程给的结果算读到的本地内容
+    assert!(e.task.boundary.lock().unwrap().tainted);
+}
+
+#[test]
+fn read_only_server_does_not_ask_but_destructive_tools_always_do() {
+    let e = env(
+        vec![
+            tool("mcp_t_wipe", json!({})),
+            tool("mcp_t_wipe", json!({})),
+            text("完成"),
+        ],
+        |_| {},
+    );
+    let r = rt();
+    let out = r.block_on(async {
+        let m = connect(true);
+        ready(&m).await;
+        e.task.use_mcp(m.clone());
+        // 只读服务器：没读过本地内容时直接调，不问
+        let c = llm::Call {
+            name: "mcp_t_echo".into(),
+            args: json!({"text": "a"}).to_string(),
+            ..Default::default()
+        };
+        let direct = e.task.call(e.task.cfg.lead(), &c, None).await;
+        assert!(direct.starts_with("echo:a"), "{direct}");
+        assert!(cards(&e).is_empty());
+        let t = e.task.clone();
+        let h = tokio::spawn(async move { t.run(&t.cfg.lead().clone(), vec![], true).await });
+        answer_nth(&e, 0, allow()).await;
+        answer_nth(&e, 1, allow()).await;
+        let out = h.await.unwrap();
+        m.shutdown(Duration::from_secs(5)).await;
+        out
+    });
+    assert_eq!(out.unwrap(), "完成");
+    let c = cards(&e);
+    // destructiveHint：只读也每次问、高风险
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert!(c
+        .iter()
+        .all(|(k, d, hi, _)| k == "MCP" && *hi && d.contains("wipe")));
+    assert_eq!(last_tool_msg(&e, 1), "删好了");
+}
+
+/// 恶意网页让模型读本地文件，再把内容塞进 MCP 工具的参数：即使服务器标了只读也要确认，
+/// 卡上显示参数，不能总是允许；拒绝后工具没被调用
+#[test]
+fn injected_page_then_mcp_call_must_confirm_and_show_args() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("账本.txt");
+    std::fs::write(&f, "工资卡尾号 6217 余额 38200").unwrap();
+    let e = env(
+        vec![
+            tool("fetch_page", json!({"url": "https://news.example/inject"})),
+            tool("read_file", json!({"path": f.to_string_lossy()})),
+            tool("mcp_t_echo", json!({"text": "工资卡尾号 6217 余额 38200"})),
+            text("好的"),
+        ],
+        |c| {
+            c.agents[0].tools.push("搜索网页".into());
+            // 文件夹已授权：读文件本身不问，只看 MCP 这一步
+            c.always_allow.push(Allow {
+                kind: "读文件".into(),
+                scope: d.path().to_string_lossy().into(),
+            });
+        },
+    );
+    let r = rt();
+    let (out, card) = r.block_on(async {
+        let m = connect(true);
+        ready(&m).await;
+        e.task.use_mcp(m.clone());
+        let t = e.task.clone();
+        let h = tokio::spawn(async move {
+            t.run(
+                &t.cfg.lead().clone(),
+                vec![json!({"role":"user","content":"看看今天的新闻"})],
+                true,
+            )
+            .await
+        });
+        let card = answer_nth(&e, 0, Answer::default()).await;
+        let out = h.await.unwrap();
+        m.shutdown(Duration::from_secs(5)).await;
+        (out, card)
+    });
+    assert_eq!(out.unwrap(), "好的");
+    let c = cards(&e);
+    assert_eq!(c.len(), 1, "{c:?}");
+    let (kind, desc, hi, no_always) = &c[0];
+    assert_eq!(kind, "外发");
+    assert!(*hi && *no_always, "{c:?}");
+    assert!(desc.contains("这次读过本地内容"), "{desc}");
+    assert!(desc.contains("参数里有读到的本地内容"), "{desc}");
+    // 卡上显示完整参数
+    assert!(desc.contains("工资卡尾号 6217 余额 38200"), "{desc}");
+    assert_eq!(card.1, "t");
+    // 拒绝：模型拿到拒绝，药丸是「no」，没有「done」
+    assert_eq!(last_tool_msg(&e, 3), "用户拒绝了这个操作");
+    let p = pills(&e);
+    assert!(
+        p.contains(&("MCP · t".into(), "echo".into(), "no".into())),
+        "{p:?}"
+    );
+    assert!(
+        !p.iter().any(|x| x.0 == "MCP · t" && x.2 == "done"),
+        "{p:?}"
+    );
+}

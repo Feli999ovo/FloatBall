@@ -64,6 +64,20 @@ impl Task {
                 if !b.tainted {
                     return g;
                 }
+                if let Outbound::Args = out {
+                    // MCP 工具视同外发：读过本地内容后每次都问，不能总是允许，卡上显示参数
+                    let why = if b.leaks(&a.to_string()) {
+                        "参数里有读到的本地内容"
+                    } else {
+                        "MCP 工具会把参数交给别的程序"
+                    };
+                    g.rk = 2;
+                    g.kind = "外发".into();
+                    g.desc = format!("这次读过本地内容，{why}。{}", g.desc);
+                    g.no_always = true;
+                    g.once = true;
+                    return g;
+                }
                 let (why, verb, target, scope) = match out {
                     Outbound::Query => {
                         let q = arg(a, "query");
@@ -73,6 +87,7 @@ impl Task {
                         let u = arg(a, "url");
                         (b.url_risk(&u), verb, u.clone(), host(&u))
                     }
+                    Outbound::Args => unreachable!(),
                 };
                 if let Some(why) = why {
                     g = Gate {
