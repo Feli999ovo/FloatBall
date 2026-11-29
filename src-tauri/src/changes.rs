@@ -1,32 +1,138 @@
-//! 本次运行改过的文件，供界面撤回。原位置与备份只由后端记录。
+//! Agent 改过的文件，供界面撤回。原位置与备份只由后端记录。
+//! 改动记录存在 history.db 的 file_changes 表（见 store::migrate），程序重启后仍能撤回；
+//! 超过 7 天的记录连同备份一起清理（只留一条「已过期」的说明给历史对话看）。
+use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::{
     collections::HashMap,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 use crate::error::{AppError, ErrorKind};
+
+/// 能撤回
+pub const ACTIVE: &str = "active";
+/// 已经撤回过
+pub const UNDONE: &str = "undone";
+/// 超过 7 天，备份已清理，不能撤回
+pub const EXPIRED: &str = "expired";
 
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Change {
     pub id: String,
     pub path: PathBuf,
+    /// 修改 / 新建 / 删除
     pub kind: &'static str,
     pub backup: Option<PathBuf>,
     pub agent_id: String,
+    /// 所属的一轮对话（前端发起 chat 时的 id）
+    pub task_id: String,
+    /// 改动时间（毫秒）
+    pub created: i64,
+    /// active（能撤回）/ undone（已撤回）/ expired（超过 7 天，备份已清理）
+    pub status: &'static str,
+    /// 改动后文件的指纹（长度、内容哈希）；之后又被改过时撤回要再确认一次
     #[serde(skip)]
-    after: Option<(SystemTime, u64)>,
+    after: Option<Fingerprint>,
+    /// 已经归到哪个历史对话（回复存进历史时才知道）
+    #[serde(skip)]
+    conv_id: Option<i64>,
+    #[serde(skip)]
+    order: u64,
 }
 
-#[derive(Default)]
-pub struct Changes(Mutex<HashMap<String, Change>>);
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fingerprint {
+    len: u64,
+    hash: u64,
+}
+
+struct Inner {
+    entries: HashMap<String, Change>,
+    next: u64,
+    /// None：只在内存里（测试，或数据库打不开时照常能用，只是重启后找不回）
+    db: Option<Connection>,
+    /// 数据目录：在它里面的备份路径按相对路径存，便携版整个搬走后照样找得到
+    data_dir: PathBuf,
+}
+
+pub struct Changes(Mutex<Inner>);
+
+impl Default for Changes {
+    fn default() -> Self {
+        Changes(Mutex::new(Inner {
+            entries: HashMap::new(),
+            next: 0,
+            db: None,
+            data_dir: PathBuf::new(),
+        }))
+    }
+}
+
+fn now_ms(now: SystemTime) -> i64 {
+    match now.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i64,
+        Err(e) => -(e.duration().as_millis() as i64),
+    }
+}
+
+/// FNV-1a 64 位：简单、各平台各版本结果一样，只用来判断文件之后有没有被改过（不是安全用途）
+#[derive(Clone, Copy)]
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+    fn update(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h = Fnv::new();
+    h.update(bytes);
+    h.0
+}
+
+/// 文件现在的指纹；文件不在返回 None。长度和记下的不一样就不用再读内容。
+fn fingerprint(path: &Path, expect: Option<Fingerprint>) -> io::Result<Option<Fingerprint>> {
+    let len = match stamp(path)? {
+        Some((_, len)) => len,
+        None => return Ok(None),
+    };
+    if expect.is_none_or(|e| e.len != len) {
+        return Ok(Some(Fingerprint { len, hash: 0 }));
+    }
+    let mut file = fs::File::open(path)?;
+    let (mut h, mut buf) = (Fnv::new(), vec![0u8; 64 * 1024]);
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(Some(Fingerprint { len, hash: h.0 }))
+}
+
+fn kind_of(s: &str) -> Option<&'static str> {
+    ["修改", "新建", "删除"].into_iter().find(|k| *k == s)
+}
+
+fn status_of(s: &str) -> Option<&'static str> {
+    [ACTIVE, UNDONE, EXPIRED].into_iter().find(|k| *k == s)
+}
 
 fn stamp(path: &Path) -> io::Result<Option<(SystemTime, u64)>> {
     match fs::symlink_metadata(path) {
@@ -162,7 +268,193 @@ fn to_trash(path: &Path, trash: &Path) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
+impl Inner {
+    fn store_path(&self, p: &Path) -> Option<String> {
+        let rel = if self.data_dir.as_os_str().is_empty() {
+            p
+        } else {
+            p.strip_prefix(&self.data_dir).unwrap_or(p)
+        };
+        rel.to_str().map(str::to_owned)
+    }
+
+    fn load_path(&self, s: &str) -> PathBuf {
+        let p = PathBuf::from(s);
+        if p.is_relative() && !self.data_dir.as_os_str().is_empty() {
+            self.data_dir.join(p)
+        } else {
+            p
+        }
+    }
+
+    fn insert(&mut self, mut change: Change) {
+        change.order = self.next;
+        self.next += 1;
+        if let Some(db) = &self.db {
+            let backup = change.backup.as_deref().map(|b| self.store_path(b));
+            let (Some(path), Some(backup)) = (
+                change.path.to_str().map(str::to_owned),
+                backup.unwrap_or(Some(String::new())),
+            ) else {
+                log::warn!("改动路径不是有效文字，只记在内存里");
+                self.entries.insert(change.id.clone(), change);
+                return;
+            };
+            let r = db.execute(
+                "INSERT INTO file_changes(id,task_id,conv_id,agent_id,path,kind,backup,after_len,after_hash,created,status)
+                 VALUES(?1,?2,NULL,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![
+                    change.id,
+                    change.task_id,
+                    change.agent_id,
+                    path,
+                    change.kind,
+                    (!backup.is_empty()).then_some(backup),
+                    change.after.map(|f| f.len as i64),
+                    change.after.map(|f| format!("{:016x}", f.hash)),
+                    change.created,
+                    change.status
+                ],
+            );
+            if let Err(e) = r {
+                log::error!("保存改动记录失败：{e}");
+            }
+        }
+        self.entries.insert(change.id.clone(), change);
+    }
+
+    fn save_status(&self, change: &Change) {
+        if let Some(db) = &self.db {
+            let backup = change.backup.as_deref().and_then(|b| self.store_path(b));
+            if let Err(e) = db.execute(
+                "UPDATE file_changes SET status=?2, backup=?3 WHERE id=?1",
+                params![change.id, change.status, backup],
+            ) {
+                log::error!("更新改动记录失败：{e}");
+            }
+        }
+    }
+
+    /// 超过 7 天的改动：删掉修改前的备份（在「改动备份」里，原本也只留 7 天），记录一起清掉。
+    /// 已经归到历史对话的留一条不带备份的说明（界面显示「不可撤回」并说明原因），
+    /// 对话删掉时数据库按外键一起删掉；没归到对话的（临时对话、出错没存的）直接删掉。
+    /// 删除的文件在悬浮球回收站里，那是用户自己的文件，不自动永久删除，只是不再能一键撤回。
+    fn prune(&mut self, now: SystemTime) {
+        let limit = now_ms(now) - RETENTION.as_millis() as i64;
+        let old: Vec<String> = self
+            .entries
+            .values()
+            .filter(|c| {
+                c.created < limit
+                    && (c.conv_id.is_none() || c.status == ACTIVE || c.backup.is_some())
+            })
+            .map(|c| c.id.clone())
+            .collect();
+        for id in old {
+            let Some(mut change) = self.entries.remove(&id) else {
+                continue;
+            };
+            if change.kind == "修改" {
+                if let Some(backup) = &change.backup {
+                    match fs::remove_file(backup) {
+                        Ok(()) => {
+                            if let Some(dir) = backup.parent() {
+                                let _ = fs::remove_dir(dir); // 空了才删得掉
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => log::warn!("清理改动备份失败：{e}"),
+                    }
+                }
+            }
+            if change.conv_id.is_none() {
+                if let Some(db) = &self.db {
+                    if let Err(e) = db.execute("DELETE FROM file_changes WHERE id=?1", [&id]) {
+                        log::error!("删除过期改动记录失败：{e}");
+                    }
+                }
+                continue;
+            }
+            if change.status == ACTIVE {
+                change.status = EXPIRED;
+            }
+            change.backup = None;
+            change.after = None;
+            self.save_status(&change);
+            self.entries.insert(id, change);
+        }
+    }
+}
+
 impl Changes {
+    /// 打开 history.db 里的改动表并读出所有记录。数据库打不开、表坏了都不影响启动：
+    /// 记一条日志，退回只在内存里记（这次运行内照常能撤回）。读不懂的单条记录跳过。
+    pub fn open(db: &Path, data_dir: &Path) -> Changes {
+        let changes = Changes::default();
+        {
+            let mut inner = changes.0.lock().unwrap();
+            inner.data_dir = data_dir.to_path_buf();
+            let conn = Connection::open(db).and_then(|c| {
+                crate::store::migrate(&c)?;
+                Ok(c)
+            });
+            match conn {
+                Ok(conn) => {
+                    inner.db = Some(conn);
+                    if let Err(e) = load(&mut inner) {
+                        log::error!("读取改动记录失败，这次只在内存里记：{e}");
+                        inner.entries.clear();
+                        inner.db = None;
+                    }
+                }
+                Err(e) => log::error!("打开改动记录失败，这次只在内存里记：{e}"),
+            }
+        }
+        changes
+    }
+
+    /// 清理超过 7 天的改动记录和备份（启动时调用；列出、撤回前也会顺手清一次）
+    pub fn prune(&self, now: SystemTime) {
+        self.0.lock().unwrap().prune(now);
+    }
+
+    /// 这一轮的回复存进历史对话后，把它的改动归到这个对话
+    pub fn link(&self, task_id: &str, conv_id: i64) {
+        let mut inner = self.0.lock().unwrap();
+        let mut any = false;
+        for c in inner.entries.values_mut() {
+            if c.task_id == task_id {
+                c.conv_id = Some(conv_id);
+                any = true;
+            }
+        }
+        if !any {
+            return;
+        }
+        if let Some(db) = &inner.db {
+            if let Err(e) = db.execute(
+                "UPDATE file_changes SET conv_id=?2 WHERE task_id=?1",
+                params![task_id, conv_id],
+            ) {
+                log::error!("改动记录归到对话失败：{e}");
+            }
+        }
+    }
+
+    /// 某一轮的改动，按发生先后排
+    pub fn list(&self, task_id: &str) -> Vec<Change> {
+        let mut inner = self.0.lock().unwrap();
+        inner.prune(SystemTime::now());
+        let mut list: Vec<Change> = inner
+            .entries
+            .values()
+            .filter(|c| c.task_id == task_id)
+            .cloned()
+            .collect();
+        list.sort_by_key(|c| c.order);
+        list
+    }
+
     pub fn write(
         &self,
         path: &Path,
@@ -170,8 +462,9 @@ impl Changes {
         directory: &Path,
         sequence: &str,
         agent_id: &str,
+        task_id: &str,
     ) -> io::Result<Change> {
-        let mut entries = self.0.lock().unwrap();
+        let mut inner = self.0.lock().unwrap();
         let path = std::path::absolute(path)?;
         let parent = path
             .parent()
@@ -190,7 +483,7 @@ impl Changes {
         };
         fs::create_dir_all(parent)?;
         let staging = parent.join(format!(".floatball-{id}"));
-        let result: io::Result<_> = (|| {
+        let result: io::Result<()> = (|| {
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -200,7 +493,6 @@ impl Changes {
                 file.set_permissions(fs::metadata(backup)?.permissions())?;
             }
             drop(file);
-            let after = stamp(&staging)?;
             if stamp(&path)? != before {
                 return Err(io::Error::other("文件已经变化，请重新尝试"));
             }
@@ -209,24 +501,38 @@ impl Changes {
             } else {
                 place_new(&staging, &path)?;
             }
-            Ok(after)
+            Ok(())
         })();
         let _ = fs::remove_file(staging);
-        let after = result?;
+        result?;
         let change = Change {
             id,
             path: path.clone(),
             kind: if before.is_some() { "修改" } else { "新建" },
             backup,
             agent_id: agent_id.into(),
-            after,
+            task_id: task_id.into(),
+            created: now_ms(SystemTime::now()),
+            status: ACTIVE,
+            after: Some(Fingerprint {
+                len: content.len() as u64,
+                hash: hash_bytes(content.as_bytes()),
+            }),
+            conv_id: None,
+            order: 0,
         };
-        entries.insert(change.id.clone(), change.clone());
+        inner.insert(change.clone());
         Ok(change)
     }
 
-    pub fn delete(&self, path: &Path, trash: &Path, agent_id: &str) -> io::Result<Change> {
-        let mut entries = self.0.lock().unwrap();
+    pub fn delete(
+        &self,
+        path: &Path,
+        trash: &Path,
+        agent_id: &str,
+        task_id: &str,
+    ) -> io::Result<Change> {
+        let mut inner = self.0.lock().unwrap();
         let path = std::path::absolute(path)?;
         if stamp(&path)?.is_none() {
             return Err(io::Error::other("找不到这个文件（文件夹不能删）"));
@@ -238,19 +544,38 @@ impl Changes {
             kind: "删除",
             backup: Some(backup),
             agent_id: agent_id.into(),
+            task_id: task_id.into(),
+            created: now_ms(SystemTime::now()),
+            status: ACTIVE,
             after: None,
+            conv_id: None,
+            order: 0,
         };
-        entries.insert(change.id.clone(), change.clone());
+        inner.insert(change.clone());
         Ok(change)
     }
 
     pub fn undo(&self, id: &str, confirm_changed: bool, trash: &Path) -> Result<bool, AppError> {
-        let mut entries = self.0.lock().unwrap();
-        let change = entries
+        let mut inner = self.0.lock().unwrap();
+        inner.prune(SystemTime::now());
+        let change = inner
+            .entries
             .get(id)
             .ok_or_else(|| AppError::new(ErrorKind::Conflict, "找不到这条改动，可能已经撤回"))?;
+        match change.status {
+            UNDONE => {
+                return Err(AppError::new(ErrorKind::Conflict, "这条改动已经撤回"));
+            }
+            EXPIRED => {
+                return Err(AppError::new(
+                    ErrorKind::Conflict,
+                    "超过 7 天，备份已清理，不能撤回",
+                ));
+            }
+            _ => {}
+        }
         let path = &change.path;
-        let current = stamp(path)?;
+        let current = fingerprint(path, change.after)?;
         if change.kind == "删除" && current.is_some() {
             return Err(AppError::new(
                 ErrorKind::Conflict,
@@ -270,6 +595,12 @@ impl Changes {
                     .backup
                     .as_deref()
                     .ok_or_else(|| AppError::new(ErrorKind::Internal, "找不到备份"))?;
+                if !backup.exists() {
+                    return Err(AppError::new(
+                        ErrorKind::Conflict,
+                        "备份已经不在了，不能撤回",
+                    ));
+                }
                 staged_copy(backup, path, change.kind == "修改" && current.is_some()).map_err(
                     |e| {
                         if change.kind == "删除" && e.kind() == io::ErrorKind::AlreadyExists {
@@ -285,12 +616,98 @@ impl Changes {
             }
             _ => return Err(AppError::new(ErrorKind::Invalid, "未知改动")),
         }
-        entries.remove(id);
+        let mut change = change.clone();
+        change.status = UNDONE;
+        if change.kind == "删除" {
+            change.backup = None; // 已经移回原位置
+        }
+        inner.save_status(&change);
+        inner.entries.insert(change.id.clone(), change);
         Ok(true)
     }
 }
 
-pub fn prune(root: &Path, now: SystemTime) {
+fn load(inner: &mut Inner) -> rusqlite::Result<()> {
+    type Row = (
+        String,
+        String,
+        Option<i64>,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        i64,
+        String,
+    );
+    let rows: Vec<rusqlite::Result<Row>> = {
+        let db = inner.db.as_ref().expect("db");
+        let mut st = db.prepare(
+            "SELECT id,task_id,conv_id,agent_id,path,kind,backup,after_len,after_hash,created,status
+             FROM file_changes ORDER BY rowid",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })?;
+        rows.collect()
+    };
+    for row in rows {
+        // 单条读不懂（类型不对、未知的种类或状态）就跳过，不影响其他记录和启动
+        let Ok((id, task_id, conv_id, agent_id, path, kind, backup, len, hash, created, status)) =
+            row
+        else {
+            log::warn!("跳过一条读不懂的改动记录");
+            continue;
+        };
+        let (Some(kind), Some(status)) = (kind_of(&kind), status_of(&status)) else {
+            log::warn!("跳过一条读不懂的改动记录 {id}");
+            continue;
+        };
+        let after = match (len, hash.as_deref().map(|h| u64::from_str_radix(h, 16))) {
+            (Some(len), Some(Ok(hash))) if len >= 0 => Some(Fingerprint {
+                len: len as u64,
+                hash,
+            }),
+            (None, None) => None,
+            _ => {
+                log::warn!("跳过一条指纹读不懂的改动记录 {id}");
+                continue;
+            }
+        };
+        let change = Change {
+            id: id.clone(),
+            path: PathBuf::from(path),
+            kind,
+            backup: backup.as_deref().map(|b| inner.load_path(b)),
+            agent_id,
+            task_id,
+            created,
+            status,
+            after,
+            conv_id,
+            order: inner.next,
+        };
+        inner.next += 1;
+        inner.entries.insert(id, change);
+    }
+    Ok(())
+}
+
+/// 清理「改动备份」下超过 7 天的目录：老版本留下的、没有记录对应的备份也一起清掉
+pub fn prune_dirs(root: &Path, now: SystemTime) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -318,7 +735,7 @@ mod tests {
         let changes = Changes::default();
         fs::write(&path, "旧的").unwrap();
         let change = changes
-            .write(&path, "新的", &dir.path().join("backup"), "1", "lead")
+            .write(&path, "新的", &dir.path().join("backup"), "1", "lead", "t1")
             .unwrap();
         assert_eq!(change.kind, "修改");
         assert_eq!(fs::read_to_string(change.backup.unwrap()).unwrap(), "旧的");
@@ -337,7 +754,7 @@ mod tests {
         let trash = dir.path().join("trash");
         let changes = Changes::default();
         let created = changes
-            .write(&path, "初稿", &dir.path().join("backup"), "1", "lead")
+            .write(&path, "初稿", &dir.path().join("backup"), "1", "lead", "t1")
             .unwrap();
         assert_eq!(created.kind, "新建");
         assert_eq!(changes.undo(&created.id, false, &trash), Ok(true));
@@ -350,7 +767,7 @@ mod tests {
             .path();
         assert_eq!(fs::read_to_string(moved).unwrap(), "初稿");
         fs::write(&path, "待删除").unwrap();
-        let deleted = changes.delete(&path, &trash, "lead").unwrap();
+        let deleted = changes.delete(&path, &trash, "lead", "t1").unwrap();
         assert_eq!(deleted.kind, "删除");
         fs::write(&path, "同名新文件").unwrap();
         assert_eq!(
@@ -412,7 +829,7 @@ mod tests {
         let (target, backups) = (dir.path().join("新.txt"), dir.path().join("b"));
         let changes = Changes::default();
         let change = changes
-            .write(&target, "你好", &backups, "1", "lead")
+            .write(&target, "你好", &backups, "1", "lead", "t1")
             .unwrap();
         assert_eq!(change.kind, "新建");
         assert_eq!(fs::read_to_string(&target).unwrap(), "你好");
@@ -444,10 +861,270 @@ mod tests {
         fs::create_dir(&old).unwrap();
         fs::write(&file, "keep").unwrap();
         let modified = fs::metadata(&old).unwrap().modified().unwrap();
-        prune(dir.path(), modified + RETENTION);
+        prune_dirs(dir.path(), modified + RETENTION);
         assert!(old.exists());
-        prune(dir.path(), modified + RETENTION + Duration::from_secs(1));
+        prune_dirs(dir.path(), modified + RETENTION + Duration::from_secs(1));
         assert!(!old.exists());
         assert!(file.exists());
+    }
+
+    /// 一个数据目录：history.db 用 Store 建好（和真实启动顺序一样），改动备份、回收站都在里面
+    struct Data {
+        _tmp: tempfile::TempDir,
+        dir: PathBuf,
+        files: PathBuf,
+    }
+
+    impl Data {
+        fn new() -> Data {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("data");
+            let files = tmp.path().join("files");
+            fs::create_dir_all(&files).unwrap();
+            crate::store::Store::open(&dir).unwrap();
+            Data {
+                _tmp: tmp,
+                dir,
+                files,
+            }
+        }
+        fn open(&self) -> Changes {
+            Changes::open(&self.dir.join("history.db"), &self.dir)
+        }
+        fn backup(&self) -> PathBuf {
+            self.dir.join("改动备份").join("task-dir")
+        }
+        fn trash(&self) -> PathBuf {
+            self.dir.join("回收站")
+        }
+        fn conversation(&self) -> i64 {
+            crate::store::Store::open(&self.dir)
+                .unwrap()
+                .append(None, "user", "改一下文件", None)
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn persisted_change_can_be_undone_after_restart() {
+        let d = Data::new();
+        let path = d.files.join("报告.txt");
+        fs::write(&path, "旧的").unwrap();
+        let changes = d.open();
+        let modified = changes
+            .write(&path, "新的", &d.backup(), "1", "lead", "c1")
+            .unwrap();
+        let created = changes
+            .write(
+                &d.files.join("新.txt"),
+                "初稿",
+                &d.backup(),
+                "2",
+                "lead",
+                "c1",
+            )
+            .unwrap();
+        changes.link("c1", d.conversation());
+        drop(changes);
+
+        let reopened = d.open();
+        let list = reopened.list("c1");
+        assert_eq!(
+            list.iter()
+                .map(|c| (c.id.as_str(), c.kind, c.status))
+                .collect::<Vec<_>>(),
+            [
+                (modified.id.as_str(), "修改", ACTIVE),
+                (created.id.as_str(), "新建", ACTIVE)
+            ],
+            "新实例按先后读出同一轮的改动"
+        );
+        assert_eq!(list[0].backup, modified.backup);
+        assert!(reopened.list("别的任务").is_empty());
+        assert_eq!(reopened.undo(&modified.id, false, &d.trash()), Ok(true));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "旧的");
+        assert_eq!(reopened.undo(&created.id, false, &d.trash()), Ok(true));
+        assert!(!d.files.join("新.txt").exists());
+    }
+
+    #[test]
+    fn undone_status_survives_restart() {
+        let d = Data::new();
+        let path = d.files.join("待删.txt");
+        fs::write(&path, "内容").unwrap();
+        let changes = d.open();
+        let deleted = changes.delete(&path, &d.trash(), "lead", "c2").unwrap();
+        assert_eq!(changes.undo(&deleted.id, false, &d.trash()), Ok(true));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "内容");
+        drop(changes);
+
+        let reopened = d.open();
+        let list = reopened.list("c2");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].status, UNDONE);
+        assert_eq!(list[0].backup, None, "删除撤回后文件已经回到原位置");
+        assert_eq!(
+            reopened.undo(&deleted.id, true, &d.trash()),
+            Err(AppError::new(ErrorKind::Conflict, "这条改动已经撤回"))
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "内容");
+    }
+
+    #[test]
+    fn expired_records_are_pruned_with_their_backups() {
+        let d = Data::new();
+        let (kept, loose) = (d.files.join("对话里的.txt"), d.files.join("临时的.txt"));
+        fs::write(&kept, "旧一").unwrap();
+        fs::write(&loose, "旧二").unwrap();
+        let changes = d.open();
+        let linked = changes
+            .write(&kept, "新一", &d.backup(), "1", "lead", "c3")
+            .unwrap();
+        let unlinked = changes
+            .write(&loose, "新二", &d.backup(), "2", "lead", "tmp")
+            .unwrap();
+        changes.link("c3", d.conversation());
+        let (b1, b2) = (
+            linked.backup.clone().unwrap(),
+            unlinked.backup.clone().unwrap(),
+        );
+        assert!(b1.exists() && b2.exists());
+
+        let later = SystemTime::now() + RETENTION + Duration::from_secs(60);
+        changes.prune(SystemTime::now());
+        assert!(b1.exists(), "没到 7 天不清理");
+        changes.prune(later);
+        assert!(!b1.exists() && !b2.exists(), "备份和记录一起清掉");
+        assert!(!d.backup().exists(), "空了的备份目录也删掉");
+        drop(changes);
+
+        let reopened = d.open();
+        let list = reopened.list("c3");
+        assert_eq!(list.len(), 1, "归到对话的留一条说明");
+        assert_eq!((list[0].status, list[0].backup.as_ref()), (EXPIRED, None));
+        assert!(reopened.list("tmp").is_empty(), "没归到对话的整条删掉");
+        assert_eq!(
+            reopened.undo(&linked.id, true, &d.trash()),
+            Err(AppError::new(
+                ErrorKind::Conflict,
+                "超过 7 天，备份已清理，不能撤回"
+            ))
+        );
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "新一");
+        // 对话删掉后它的说明也跟着删掉
+        crate::store::Store::open(&d.dir).unwrap().clear().unwrap();
+        assert!(d.open().list("c3").is_empty());
+    }
+
+    #[test]
+    fn file_changed_after_restart_still_needs_confirmation() {
+        let d = Data::new();
+        let path = d.files.join("笔记.txt");
+        fs::write(&path, "旧的内容").unwrap();
+        let changes = d.open();
+        let change = changes
+            .write(&path, "新的内容", &d.backup(), "1", "lead", "c4")
+            .unwrap();
+        drop(changes);
+        // 长度一样、内容不同：只比长度和时间会漏掉
+        fs::write(&path, "别的内容").unwrap();
+        let reopened = d.open();
+        assert_eq!(reopened.undo(&change.id, false, &d.trash()), Ok(false));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "别的内容");
+        assert_eq!(reopened.list("c4")[0].status, ACTIVE);
+        assert_eq!(reopened.undo(&change.id, true, &d.trash()), Ok(true));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "旧的内容");
+    }
+
+    #[test]
+    fn unchanged_content_needs_no_confirmation_even_if_touched() {
+        let d = Data::new();
+        let path = d.files.join("a.txt");
+        fs::write(&path, "旧").unwrap();
+        let changes = d.open();
+        let change = changes
+            .write(&path, "新", &d.backup(), "1", "lead", "c5")
+            .unwrap();
+        drop(changes);
+        // 内容原样重新写一遍（时间变了）：不算之后又被改过
+        fs::write(&path, "新").unwrap();
+        assert_eq!(d.open().undo(&change.id, false, &d.trash()), Ok(true));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "旧");
+    }
+
+    #[test]
+    fn moved_portable_data_directory_keeps_backups() {
+        let d = Data::new();
+        let path = d.files.join("b.txt");
+        fs::write(&path, "旧").unwrap();
+        let changes = d.open();
+        let change = changes
+            .write(&path, "新", &d.backup(), "1", "lead", "c6")
+            .unwrap();
+        drop(changes);
+        // 便携版：整个 data 目录跟着程序搬走（换了盘符或文件夹）
+        let moved = d.dir.with_file_name("搬走后的data");
+        fs::rename(&d.dir, &moved).unwrap();
+        let reopened = Changes::open(&moved.join("history.db"), &moved);
+        let list = reopened.list("c6");
+        assert!(list[0].backup.as_ref().unwrap().starts_with(&moved));
+        assert_eq!(reopened.undo(&change.id, false, &d.trash()), Ok(true));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "旧");
+    }
+
+    #[test]
+    fn broken_or_old_data_does_not_stop_startup() {
+        // 1. history.db 根本不是数据库：退回只记在内存里，照常能改、能撤回
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("history.db");
+        fs::write(&db, "这不是数据库".repeat(200)).unwrap();
+        let changes = Changes::open(&db, tmp.path());
+        let path = tmp.path().join("c.txt");
+        let change = changes
+            .write(&path, "x", &tmp.path().join("b"), "1", "lead", "c7")
+            .unwrap();
+        assert_eq!(changes.list("c7").len(), 1);
+        assert_eq!(
+            changes.undo(&change.id, false, &tmp.path().join("t")),
+            Ok(true)
+        );
+
+        // 2. 老版本的库（没有改动表、没有版本号）：打开时补上表
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("history.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE conversations(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+                   created INTEGER NOT NULL, updated INTEGER NOT NULL);
+                 CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, conv_id INTEGER NOT NULL,
+                   role TEXT NOT NULL, content TEXT NOT NULL, created INTEGER NOT NULL);",
+            )
+            .unwrap();
+        let changes = Changes::open(&db, tmp.path());
+        let path = tmp.path().join("d.txt");
+        changes
+            .write(&path, "y", &tmp.path().join("b"), "1", "lead", "c8")
+            .unwrap();
+        drop(changes);
+        assert_eq!(Changes::open(&db, tmp.path()).list("c8").len(), 1);
+
+        // 3. 读不懂的单条记录跳过，其他照常读出
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "INSERT INTO file_changes(id,task_id,agent_id,path,kind,created,status)
+               VALUES('bad-kind','c8','lead','/x','改名',1,'active');
+             INSERT INTO file_changes(id,task_id,agent_id,path,kind,created,status)
+               VALUES('bad-status','c8','lead','/x','新建',1,'奇怪');
+             INSERT INTO file_changes(id,task_id,agent_id,path,kind,after_len,after_hash,created,status)
+               VALUES('bad-hash','c8','lead','/x','新建',1,'不是十六进制',1,'active');
+             INSERT INTO file_changes(id,task_id,agent_id,path,kind,created,status)
+               VALUES('bad-type','c8','lead','/x','新建','不是数字','active');",
+        )
+        .unwrap();
+        drop(conn);
+        let list = Changes::open(&db, tmp.path()).list("c8");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].kind, "新建");
     }
 }

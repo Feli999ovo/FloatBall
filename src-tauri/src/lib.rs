@@ -36,6 +36,7 @@ macro_rules! floatball_commands {
             commands::routine::routine_next,
             commands::routine::routine_done,
             commands::changes::undo_change,
+            commands::changes::list_changes,
             commands::chat::answer_ask,
             commands::chat::save_perm,
             commands::config::list_models,
@@ -356,7 +357,6 @@ pub fn run() {
             log::info!("数据目录 {}", data_dir.display());
             let cfg = Config::load(&cfg_dir);
             log::info!("配置目录 {}，划词 {}", cfg_dir.display(), cfg.sel.on);
-            changes::prune(&data_dir.join("改动备份"), std::time::SystemTime::now());
             let mcp = mcp::Manager::new(mcp::Timeouts::default());
             {
                 let h = app.handle().clone();
@@ -369,6 +369,10 @@ pub fn run() {
             let store = store::Store::open(&data_dir)
                 .map_err(|e| log::error!("history db: {e}"))
                 .ok();
+            // 改动清单存在同一个 history.db 里（Store 打开时已经迁移好表结构）；打不开也照常启动
+            let changes = changes::Changes::open(&data_dir.join("history.db"), &data_dir);
+            changes.prune(std::time::SystemTime::now());
+            changes::prune_dirs(&data_dir.join("改动备份"), std::time::SystemTime::now());
             app.manage(AppState {
                 cfg: Mutex::new(cfg.clone()),
                 cfg_dir,
@@ -378,7 +382,7 @@ pub fn run() {
                 store: Mutex::new(store),
                 chats: Mutex::new(HashMap::new()),
                 asks: Arc::new(agent::Asks::default()),
-                changes: Arc::new(changes::Changes::default()),
+                changes: Arc::new(changes),
                 shortcuts: Mutex::new(vec![]),
                 menu_window: Mutex::new(None),
                 current_window: Mutex::new(None),

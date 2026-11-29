@@ -84,8 +84,16 @@ pub fn history_append(
     conv_id: Option<i64>,
     role: String,
     content: String,
+    task: Option<String>,
 ) -> Result<i64, String> {
-    with_store(&state, |s| s.append(conv_id, &role, &content))
+    let id = with_store(&state, |s| {
+        s.append(conv_id, &role, &content, task.as_deref())
+    })?;
+    // 这一轮改过的文件归到这个对话：重启后打开历史对话还能撤回；删掉对话时一起删掉
+    if let Some(task) = &task {
+        state.changes.link(task, id);
+    }
+    Ok(id)
 }
 
 #[tauri::command]

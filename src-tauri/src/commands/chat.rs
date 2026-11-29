@@ -117,6 +117,7 @@ pub fn chat(
             .push(agent::guard::canon(d).unwrap_or_else(|_| d.clone()));
     }
     boundary.granted = std::mem::take(&mut *state.dropped.lock().unwrap());
+    let task_id = id.clone();
     let task = tauri::async_runtime::spawn(async move {
         let pre_allow = if review {
             vec![]
@@ -134,6 +135,7 @@ pub fn chat(
             changes.clone(),
             backup.clone(),
         );
+        let _ = t.task_id.set(task_id.clone());
         *t.catalog.lock().unwrap() = Some(catalog.clone());
         t.use_mcp(mcp.clone());
         *t.boundary.lock().unwrap() = boundary;
@@ -157,6 +159,7 @@ pub fn chat(
             let t2 = agent::Task::new(
                 cfg, world, asks, trash, emit, plan, pre_allow, changes, backup,
             );
+            let _ = t2.task_id.set(task_id);
             *t2.catalog.lock().unwrap() = Some(catalog);
             t2.use_mcp(mcp);
             // 备用模型接着同一次提问：读过的本地内容、拖进来的文件照旧算

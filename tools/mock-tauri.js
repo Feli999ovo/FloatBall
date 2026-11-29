@@ -551,7 +551,7 @@
           c = { id: st.nextId++, title: a.content.slice(0, 24), updated: Date.now(), msgs: [] };
           st.convs.unshift(c);
         }
-        c.msgs.push({ role: a.role, content: a.content });
+        c.msgs.push({ role: a.role, content: a.content, task: a.task ?? null });
         c.updated = Date.now();
         return c.id;
       }
@@ -583,10 +583,14 @@
         (st.memories ||= {})[a.agent] = a.id == null ? [] : (st.memories[a.agent] || []).filter((m) => m.id !== a.id);
         window.__emit("memory:changed", a.agent);
         return null;
+      case "list_changes":
+        return (st.changesByTask?.[a.task] || []).map((c) => ({ ...c }));
       case "undo_change":
         (st.undoResults ||= []).push(a);
         if (a.id === "modify" && !a.confirmChanged) return false;
         if (a.id === "delete") throw { kind: "conflict", message: "原位置已经有同名文件，没有撤回" };
+        for (const list of Object.values(st.changesByTask || {}))
+          for (const c of list) if (c.id === a.id) c.status = "undone";
         return true;
       case "cancel_chat":
         st.cancelled = a.id;
@@ -738,8 +742,21 @@
             tool("r2", "读取文件", "D:/本周/周报.txt", "done");
             if (st.receiptProbe === "stop") return;
             if (st.receiptProbe === "changes") {
-              const change = (id, kind, path, backup) =>
-                out({ type: "change", change: { id, kind, path, backup, agent_id: "lead" } });
+              // 和后端一样：改动同时记到这一轮（task = chat 的 id）名下，重启后 list_changes 还能取到
+              const change = (id, kind, path, backup) => {
+                const record = {
+                  id,
+                  kind,
+                  path,
+                  backup,
+                  agent_id: "lead",
+                  task_id: a.id,
+                  created: Date.now(),
+                  status: "active",
+                };
+                ((st.changesByTask ||= {})[a.id] ||= []).push(record);
+                out({ type: "change", change: { ...record } });
+              };
               change("new", "新建", "D:/本周/总结.txt", null);
               change("modify", "修改", "D:/本周/汇总.txt", "D:/数据/改动备份/汇总.txt");
               change("delete", "删除", "D:/旧版/失效.txt", "D:/数据/回收站/失效.txt");
