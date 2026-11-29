@@ -40,9 +40,11 @@ pub async fn update_install(app: AppHandle, window: WebviewWindow) -> Result<(),
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn save_update_prefs(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
     update_check: bool,
 ) -> Result<(), String> {
+    settings_only(&window)?;
     let mut next = state.cfg.lock().unwrap().clone();
     next.update_check = update_check;
     commit(&app, &state, next)

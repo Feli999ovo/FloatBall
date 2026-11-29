@@ -58,6 +58,7 @@ async def test_update_none_and_toggle(b, base_url):
     try:
         await sp.click("#updCheck"); await sp.wait_for_timeout(150)
         check(not await sp.is_visible("#updNew") and "已是最新版本" in await sp.inner_text("#updRes"), "没有新版本时只显示已是最新")
+        await sp.screenshot(path=f"{OUT}/29_settings_general_latest.png")
         await sp.click("#updAuto"); await sp.wait_for_timeout(100)
         m = await sp.evaluate("__mock")
         check(await sp.get_attribute("#updAuto", "aria-checked") == "false" and m["cfg"]["update_check"] is False, "关掉自动检查更新并保存")
@@ -76,7 +77,11 @@ async def test_update_check_fails_quietly(b, base_url):
         res = await sp.inner_text("#updRes")
         check("检查失败" in res and "bad" in (await sp.get_attribute("#updRes", "class") or ""), f"手动检查失败时那一行小字说明 {res!r}")
         check(not await sp.is_visible("#toast.on"), "检查失败不弹提示条")
+        await sp.screenshot(path=f"{OUT}/30_settings_general_failed.png")
         check(not await sp.is_disabled("#updCheck"), "失败后可以再查")
+        await sp.click("#updAuto"); await sp.click("#updCheck"); await sp.wait_for_timeout(150)
+        res = await sp.inner_text("#updRes")
+        check("检查失败" in res and "自动再试" not in res, f"关了自动检查时不说「稍后会自动再试」{res!r}")
         check(not errs, f"没有脚本错误 {errs}")
     finally:
         await ctx.close()

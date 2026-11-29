@@ -18,7 +18,8 @@ export function renderUpdate(next) {
   const line = {
     checking: "正在检查…",
     latest: `已是最新版本${i.current ? ` ${i.current}` : ""}`,
-    failed: "检查失败，可能没联网。稍后会自动再试",
+    // 关了自动检查就不会再自己试，不说「稍后会自动再试」
+    failed: sw("updAuto") ? "检查失败，可能没联网。稍后会自动再试" : "检查失败，可能没联网",
     installing: i.progress == null ? "正在下载新版本…" : `正在下载新版本 ${i.progress}%`,
   }[i.state];
   res.textContent = line || cur;
