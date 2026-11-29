@@ -127,7 +127,7 @@ MCP 服务器上的工具不进 `REGISTRY`：`agent/tools/mcp.rs` 的 `McpTool` 
 扫描阶段只检查本机 PATH，不运行扫描到的 CLI。执行交接时，悬浮球将交接说明写入所选项目目录的 `.floatball/handoff.md`；关闭项目内保存时，则写入应用数据目录。随后在选定终端和项目目录打开所选 CLI。CLI 会读取交接说明及其中用户指定的上下文。交接内容不会发给悬浮球服务器（悬浮球没有服务器）；所选 CLI 是否向其服务端发送内容，取决于该工具及其配置。
 ## 验证情况
 
-每个 PR 和版本标签都在 GitHub Actions 上跑全套检查（`.github/workflows/build.yml`）：
+每个 PR、推到 main 的提交和版本标签都在 GitHub Actions 上跑全套检查（`.github/workflows/build.yml`）。只有 `v*` 标签会生成 Release 草稿，推到 main 不发布：
 
 - **代码检查**：`cargo fmt --check`、`cargo clippy -D warnings`（Windows 和 macOS），前端 `biome ci`。
 - **Rust 测试**：Windows 和 macOS 各跑一遍 `cargo test --locked`。
@@ -141,3 +141,7 @@ MCP 服务器上的工具不进 `REGISTRY`：`agent/tools/mcp.rs` 的 `McpTool` 
 **还没有自动化、需要真机手动确认的**：macOS 上的系统授权（屏幕录制、辅助功能、麦克风）；高分屏和多显示器；真实模型接口（界面测试和 Agent 测试用的都是模拟接口）；FAT32 / exFAT 的 U 盘。Windows CI 的桌面是 1024×768、100% 缩放。
 
 遇到报错，把终端里的输出和日志 `floatball.log` 发给维护者（Windows 在 `安装目录\data\logs\`；Mac 在 `~/Library/Logs/com.floatball.desktop/`，启动时终端也会打印完整路径）；前端的报错也会以「[前端]」开头写进日志。
+
+## 计划与进度
+
+计划与进度看 GitHub [Milestone](https://github.com/Feli999ovo/FloatBall/milestones)：每个版本一个 Milestone，要做的事是挂在上面的 issue 和 PR。完成度以真机验收清单的通过率衡量，Windows 和 macOS 分开统计（macOS 清单见 [`macos-acceptance.md`](macos-acceptance.md)），不以 CI 通过或合并的 PR 数代替。

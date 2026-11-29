@@ -4,7 +4,13 @@ on:
   pull_request:
   workflow_dispatch:        # 在 Actions 页面手动点「Run workflow」
   push:
+    branches: [main]        # 合进 main 后再跑一遍全套检查（不发布：Release 草稿只在 v* 标签时生成）
     tags: ['v*']            # 或者推一个 v0.1.0 这样的标签
+
+# 同一分支 / PR 有新提交时取消旧的运行；版本标签的运行不取消
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   test-ui:
