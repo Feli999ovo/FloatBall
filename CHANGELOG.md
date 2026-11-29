@@ -14,6 +14,9 @@
 - 配置文件升到 v2，新增「自动检查更新」（旧配置迁移后默认打开）。
 - 新增 [macOS 真机验收清单](docs/macos-acceptance.md)。
 
+### 内部
+- 稳定内核，行为不变：工具统一成 `Tool` trait 和一张注册表，风险判定和审批集中到一个函数；设置按领域拆成 `config/`，每个版本一个迁移函数并加快照测试；模型流式协议只留一套解析，服务商差异做成数据表并加回放测试；界面测试的假后端和接口声明双向核对。见 [docs/decisions/tool-kernel-and-config-migration.md](docs/decisions/tool-kernel-and-config-migration.md)。
+
 ## 0.2.0 预览版（2026-11-24）
 
 ### 随手问
