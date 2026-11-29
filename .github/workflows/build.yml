@@ -87,16 +87,22 @@ jobs:
           diff -u src/ipc.d.ts "$RUNNER_TEMP/floatball-ipc.d.ts"
           node tools/check-ipc.mjs
 
-      # 自动更新的签名私钥从仓库 secrets 读（见 docs/decisions/updater.md）。没配时照常构建，只是不产出更新包和 .sig
+      # 自动更新的签名私钥从仓库 secrets 读（见 docs/decisions/updater.md）。
+      # PR 和手动运行：没配时照常构建，只是不产出更新包和 .sig（提示一下，不让 CI 变红）。
+      # 推 v* 标签发版：没配就直接失败，免得发出一个装上后再也收不到更新的版本。
       - name: 有签名私钥时打开更新包
         id: updater
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          IS_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "args=--config ${{ github.workspace }}/src-tauri/tauri.updater.conf.json" >> "$GITHUB_OUTPUT"
             echo "已配置签名私钥：这次产出更新包和 .sig"
+          elif [ "$IS_RELEASE" = true ]; then
+            echo "::error title=缺少更新签名私钥 / Missing updater signing key::发版标签 $GITHUB_REF_NAME 需要仓库 secrets 里的 TAURI_SIGNING_PRIVATE_KEY（和 TAURI_SIGNING_PRIVATE_KEY_PASSWORD）。没有它就产不出更新包、.sig 和 latest.json，已装的用户收不到这个版本。请在 Settings → Secrets and variables → Actions 配好后重新推标签。 / Release tag $GITHUB_REF_NAME requires the TAURI_SIGNING_PRIVATE_KEY (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD) repository secret; without it no updater bundles, .sig files or latest.json are produced. Add it under Settings → Secrets and variables → Actions and push the tag again."
+            exit 1
           else
             echo "::notice::仓库没配 TAURI_SIGNING_PRIVATE_KEY：安装包照常构建，不产出更新包、.sig 和 latest.json"
           fi
@@ -206,6 +212,11 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; fi
           python3 tools/make_latest_json.py --dist dist --repo "$GITHUB_REPOSITORY" --changelog CHANGELOG.md --tag "$tag" --out dist/latest.json
           if [ -f dist/latest.json ]; then jq '{version, platforms: (.platforms | keys)}' dist/latest.json; fi
+          # 发版时必须有 latest.json（构建那一步已经拦过没配私钥的情况，这里再兜一次底）
+          if [ -n "$tag" ] && [ ! -f dist/latest.json ]; then
+            echo "::error title=没有 latest.json / Missing latest.json::发版标签 $tag 没生成 latest.json（缺 .sig 签名文件）。请检查 TAURI_SIGNING_PRIVATE_KEY 是否配置正确。 / Release tag $tag produced no latest.json (missing .sig files); check the TAURI_SIGNING_PRIVATE_KEY secret."
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v7
         with:

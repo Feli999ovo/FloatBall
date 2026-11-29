@@ -2,9 +2,11 @@
 //!
 //! 里面有：最近的日志（最多 LOG_TAIL 字节）、去敏后的配置（只留结构和版本）、系统版本、程序版本、
 //! 显示器数和缩放、扫描到的命令行工具名单。去敏是纯函数（redact_config / scrub_text），有单测。
+//! 路径里的用户主目录（带着用户名）一律换成 ~（scrub_home）。
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// 日志最多带最近这么多（applog 超过 1 MB 会从头重写，所以通常是整份）
 pub const LOG_TAIL: usize = 2 << 20;
@@ -33,6 +35,119 @@ const KEEP_TEXT: [&str; 14] = [
     "engine", "stt", "kind", "model",
 ];
 
+/// 本机的用户主目录（HOME、USERPROFILE、HOMEDRIVE+HOMEPATH），去重。
+/// 只有根目录一级的（比如「/」「C:\」）不算，免得把整段路径都换掉
+fn home_dirs() -> &'static [String] {
+    static HOMES: OnceLock<Vec<String>> = OnceLock::new();
+    HOMES.get_or_init(|| {
+        let mut v: Vec<String> = vec![];
+        let mut add = |h: String| {
+            let h = h.trim().trim_end_matches(['/', '\\']).to_string();
+            let parts = h
+                .trim_start_matches(r"\\?\")
+                .split(['/', '\\'])
+                .filter(|p| !p.is_empty())
+                .count();
+            if parts >= 2 && !v.iter().any(|x| x.eq_ignore_ascii_case(&h)) {
+                v.push(h);
+            }
+        };
+        for k in ["HOME", "USERPROFILE"] {
+            if let Ok(h) = std::env::var(k) {
+                add(h);
+            }
+        }
+        if let (Ok(d), Ok(p)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+            add(format!("{d}{p}"));
+        }
+        v
+    })
+}
+
+/// 一个主目录 → 匹配它各种写法的正则：\ 和 / 混用、日志里转义成 \\ 的、\\?\ 前缀、大小写不同
+fn home_regex(home: &str) -> Option<regex::Regex> {
+    let parts: Vec<&str> = home
+        .trim_start_matches(r"\\?\")
+        .split(['/', '\\'])
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let body = parts
+        .iter()
+        .map(|p| regex::escape(p))
+        .collect::<Vec<_>>()
+        .join(r"[\\/]+");
+    // Unix 路径以 / 开头；Windows 路径以盘符开头，前面可能有 \\?\
+    let lead = if parts[0].ends_with(':') {
+        r"(?:[\\/]{2,}\?[\\/]+)?"
+    } else {
+        r"[\\/]+"
+    };
+    // 用户名后面必须到头（分隔符、空格、引号……），/home/j 不能把 /home/jack 换掉
+    let end = if parts.last()?.chars().last()?.is_alphanumeric() {
+        r"\b"
+    } else {
+        ""
+    };
+    regex::RegexBuilder::new(&format!("{lead}{body}{end}"))
+        .case_insensitive(true)
+        .build()
+        .ok()
+}
+
+/// 不知道是谁的主目录时的通用写法：Windows（含 \\?\ 前缀，大小写不敏感）、macOS、Linux
+fn generic_home_regexes() -> &'static [regex::Regex] {
+    static RES: OnceLock<Vec<regex::Regex>> = OnceLock::new();
+    RES.get_or_init(|| {
+        // 用户名里不会有的字符：分隔符、空白、引号和 Windows 不许用的符号
+        let name = r#"[^\\/\s"'<>|:*?`,;()\[\]{}]+"#;
+        [
+            format!(r"(?i)(?:[\\/]{{2,}}\?[\\/]+)?\b[a-z]:[\\/]+users[\\/]+{name}"),
+            format!(r"/Users/{name}"),
+            format!(r"/home/{name}"),
+        ]
+        .iter()
+        .filter_map(|p| regex::Regex::new(p).ok())
+        .collect()
+    })
+}
+
+/// 把文字里的用户主目录换成 ~：先按本机实际的主目录精确换，再用通用写法兜底。纯函数（除了读一次环境变量）
+pub fn scrub_home(s: &str) -> String {
+    scrub_home_with(s, home_dirs())
+}
+
+fn scrub_home_with(s: &str, homes: &[String]) -> String {
+    let mut out = s.to_string();
+    // 长的先换：C:\Users\j\work 这种主目录在 C:\Users\j 之前
+    let mut homes: Vec<&String> = homes.iter().collect();
+    homes.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    for h in homes {
+        if let Some(re) = home_regex(h) {
+            out = re.replace_all(&out, "~").into_owned();
+        }
+    }
+    for re in generic_home_regexes() {
+        out = re.replace_all(&out, "~").into_owned();
+    }
+    out
+}
+
+/// 像不像一个绝对路径（/…、~/…、C:\…、\\…）
+fn looks_like_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.starts_with('/')
+        || s.starts_with("~/")
+        || s.starts_with("~\\")
+        || s.starts_with(r"\\")
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/'))
+}
+
 fn is_secret_name(k: &str) -> bool {
     let k = k.to_ascii_lowercase();
     SECRET_WORDS.iter().any(|w| k.contains(w))
@@ -50,6 +165,15 @@ fn shape(s: &str) -> Value {
     }
     if let Some(origin) = url_origin(s) {
         return Value::String(origin);
+    }
+    if looks_like_path(s) {
+        // 文件夹名是用户写的，只说在不在主目录下和长度
+        let n = s.chars().count();
+        return Value::String(if scrub_home(s).starts_with('~') {
+            format!("[路径 ~/… {n} 字]")
+        } else {
+            format!("[路径 {n} 字]")
+        });
     }
     Value::String(format!("[文本 {} 字]", s.chars().count()))
 }
@@ -75,8 +199,22 @@ fn url_origin(s: &str) -> Option<String> {
 
 /// 去敏后的配置：开关、数字、结构和版本原样保留；Key / Token / 密码、自定义请求头的值、代理里的一切都去掉；
 /// 用户写的文字（提示词、名字、文件夹、命令）只留长度。纯函数。
+/// 最后再把键名和留下的值里的用户主目录换成 ~（比如以路径为键的表、handoff.dirs）。纯函数。
 pub fn redact_config(v: &Value) -> Value {
-    redact(v, None, false)
+    home_out(redact(v, None, false))
+}
+
+fn home_out(v: Value) -> Value {
+    match v {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, x)| (scrub_home(&k), home_out(x)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.into_iter().map(home_out).collect()),
+        Value::String(s) => Value::String(scrub_home(&s)),
+        other => other,
+    }
 }
 
 fn redact(v: &Value, name: Option<&str>, wipe: bool) -> Value {
@@ -125,8 +263,10 @@ fn is_token_char(c: char) -> bool {
 }
 
 /// 日志等自由文本里去掉像密钥的东西：sk-… 形式的 Key、Bearer 后面的令牌、
-/// key= / token= / password= 之类参数的值、网址里的账号密码。纯函数。
+/// key= / token= / password= 之类参数的值、网址里的账号密码；路径里的用户主目录换成 ~。纯函数。
 pub fn scrub_text(s: &str) -> String {
+    let s = scrub_home(s);
+    let s = s.as_str();
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
     let lower: Vec<char> = chars.iter().map(|c| c.to_ascii_lowercase()).collect();
@@ -320,7 +460,7 @@ pub fn entries(
         "悬浮球诊断包。\n\n\
          info.json：程序版本、系统版本、显示器数和缩放、扫描到的命令行工具。\n\
          config.redacted.json：设置的结构和版本。Key、Token、密码、请求头和代理的值已去掉，你写的文字只留字数。\n\
-         logs/：最近的程序日志（不记对话内容），像 Key 的字符串已去掉。\n\n\
+         logs/：最近的程序日志（不记对话内容），像 Key 的字符串已去掉，路径里的用户名换成了 ~。\n\n\
          这个文件只保存在你的电脑上，程序不会自动上传。\n"
             .as_bytes()
             .to_vec(),
@@ -588,5 +728,101 @@ mod tests {
         assert!(String::from_utf8(e[1].1.clone())
             .unwrap()
             .contains("没有 config.json"));
+    }
+    #[test]
+    fn scrub_home_replaces_actual_home_in_every_spelling() {
+        let homes = vec![r"C:\Users\Zhang San".to_string()];
+        let cases = [
+            (
+                r"读 C:\Users\Zhang San\AppData\Roaming\floatball\config.json",
+                r"读 ~\AppData\Roaming\floatball\config.json",
+            ),
+            ("读 C:/Users/Zhang San/Desktop", "读 ~/Desktop"),
+            (
+                r"打开 \\?\C:\Users\Zhang San\Documents",
+                r"打开 ~\Documents",
+            ),
+            (r"小写 c:\users\zhang san\x", r"小写 ~\x"),
+            // 日志里 Debug 打印的路径，反斜杠是两个
+            (r#"path: "C:\\Users\\Zhang San\\x""#, r#"path: "~\\x""#),
+        ];
+        for (input, want) in cases {
+            assert_eq!(scrub_home_with(input, &homes), want, "{input}");
+        }
+        // 主目录是 /home/j 时，/home/jack 不是它（但通用规则照样把 jack 换掉）
+        let homes = vec!["/home/j".to_string()];
+        assert_eq!(
+            scrub_home_with("/home/j/a 和 /home/jack/b", &homes),
+            "~/a 和 ~/b"
+        );
+    }
+
+    #[test]
+    fn scrub_home_falls_back_to_generic_patterns() {
+        let none: Vec<String> = vec![];
+        let cases = [
+            (
+                r"C:\Users\alice\AppData\Local\悬浮球\logs",
+                r"~\AppData\Local\悬浮球\logs",
+            ),
+            ("D:/USERS/Bob/proj", "~/proj"),
+            (r"\\?\C:\Users\carol\x.txt", r"~\x.txt"),
+            ("/Users/dave/Library/Logs/悬浮球", "~/Library/Logs/悬浮球"),
+            ("cwd=/home/erin/code", "cwd=~/code"),
+            (r#"["/Users/张三/秘密项目"]"#, r#"["~/秘密项目"]"#),
+            ("/home/frank", "~"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(scrub_home_with(input, &none), want, "{input}");
+        }
+        // 不是主目录的路径不动
+        for keep in [
+            "/usr/local/bin/claude",
+            "/opt/homebrew/bin",
+            r"C:\Program Files\Git",
+            "https://example.com/v1",
+        ] {
+            assert_eq!(scrub_home_with(keep, &none), keep);
+        }
+    }
+
+    #[test]
+    fn scrub_text_removes_user_names_from_paths() {
+        let log =
+            "1 [INFO] [-] 配置在 C:\\Users\\alice\\AppData\\Roaming\\floatball\\config.json\n\
+                   2 [INFO] [-] 交接目录 /Users/bob/work，日志 /home/carol/.local/share/floatball\n\
+                   3 [WARN] [-] 打不开 \\\\?\\C:\\Users\\dave\\x\n";
+        let out = scrub_text(log);
+        for name in ["alice", "bob", "carol", "dave"] {
+            assert!(!out.contains(name), "日志里还有用户名 {name}：{out}");
+        }
+        assert!(
+            out.contains(r"~\AppData\Roaming\floatball\config.json"),
+            "{out}"
+        );
+        assert!(out.contains("~/work"), "{out}");
+    }
+
+    #[test]
+    fn redacted_config_has_no_user_names_in_paths() {
+        let cfg = json!({
+            "handoff": {
+                "dirs": [r"C:\Users\alice\项目", "/Users/bob/秘密项目", "/home/carol/code", r"\\?\C:\Users\dave\x", "/opt/shared"],
+                "term": r"C:\Users\erin\AppData\Local\wt.exe",
+            },
+            "folders": { "/Users/frank/notes": true, r"C:\Users\gina\docs": 1 },
+            "data_dir": "/home/hank/.local/share/floatball",
+        });
+        let out = redact_config(&cfg);
+        let text = serde_json::to_string(&out).unwrap();
+        for name in [
+            "alice", "bob", "carol", "dave", "erin", "frank", "gina", "hank", "项目",
+        ] {
+            assert!(!text.contains(name), "导出里还有 {name}：{text}");
+        }
+        assert_eq!(out["handoff"]["dirs"][0], "[路径 ~/… 17 字]");
+        assert_eq!(out["handoff"]["dirs"][4], "[路径 11 字]");
+        assert!(out["folders"].get("~/notes").is_some(), "{text}");
+        assert_eq!(out["folders"][r"~\docs"], 1);
     }
 }
