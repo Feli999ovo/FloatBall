@@ -28,9 +28,22 @@ const SECRET_WORDS: [&str; 12] = [
 ];
 
 /// 这些字段的值是程序里的选项（不是用户写的话），留着方便排查
-const KEEP_TEXT: [&str; 14] = [
-    "provider", "logo", "caps_src", "screen", "eye", "tint", "mode", "tr", "lang", "after",
-    "engine", "stt", "kind", "model",
+const KEEP_TEXT: [&str; 15] = [
+    "provider",
+    "logo",
+    "caps_src",
+    "screen",
+    "eye",
+    "tint",
+    "mode",
+    "tr",
+    "lang",
+    "after",
+    "engine",
+    "stt",
+    "kind",
+    "model",
+    "transport",
 ];
 
 fn is_secret_name(k: &str) -> bool {
@@ -73,7 +86,7 @@ fn url_origin(s: &str) -> Option<String> {
     ))
 }
 
-/// 去敏后的配置：开关、数字、结构和版本原样保留；Key / Token / 密码、自定义请求头的值、代理里的一切都去掉；
+/// 去敏后的配置：开关、数字、结构和版本原样保留；Key / Token / 密码、自定义请求头的值、环境变量的值、代理里的一切都去掉；
 /// 用户写的文字（提示词、名字、文件夹、命令）只留长度。纯函数。
 pub fn redact_config(v: &Value) -> Value {
     redact(v, None, false)
@@ -85,8 +98,12 @@ fn redact(v: &Value, name: Option<&str>, wipe: bool) -> Value {
             let mut out = Map::new();
             for (k, x) in map {
                 let lower = k.to_ascii_lowercase();
-                // 请求头、代理：键名留着（看得出配了哪些），值全部去掉
-                let wipe_inside = wipe || lower.contains("header") || lower.contains("proxy");
+                // 请求头、代理、环境变量（MCP 服务器的 env）：键名留着（看得出配了哪些），值全部去掉
+                let wipe_inside = wipe
+                    || lower.contains("header")
+                    || lower.contains("proxy")
+                    || lower == "env"
+                    || lower.contains("environment");
                 // 「tokens」是预算里的 token 数，不是令牌
                 let count = x.is_number() && lower.ends_with("tokens");
                 let y = if is_secret_name(k) && !x.is_boolean() && !x.is_null() && !count {
@@ -319,7 +336,7 @@ pub fn entries(
         "README.txt".to_string(),
         "悬浮球诊断包。\n\n\
          info.json：程序版本、系统版本、显示器数和缩放、扫描到的命令行工具。\n\
-         config.redacted.json：设置的结构和版本。Key、Token、密码、请求头和代理的值已去掉，你写的文字只留字数。\n\
+         config.redacted.json：设置的结构和版本。Key、Token、密码、请求头、环境变量和代理的值已去掉，你写的文字只留字数。\n\
          logs/：最近的程序日志（不记对话内容），像 Key 的字符串已去掉。\n\n\
          这个文件只保存在你的电脑上，程序不会自动上传。\n"
             .as_bytes()
@@ -561,6 +578,45 @@ mod tests {
         assert_eq!(info["monitors"][0]["scale"], 2.0);
         assert_eq!(info["cli_tools"][1], "Codex");
         assert_eq!(info["app_version"], "0.2.0");
+    }
+
+    /// MCP 服务器：环境变量和请求头的值是密钥，名字留着；命令、参数、网址路径按用户文字处理
+    #[test]
+    fn mcp_env_and_headers_are_redacted() {
+        let c = json!({
+            "version": 3,
+            "mcp": [
+                {"name": "github", "transport": "stdio", "command": "npx",
+                 "args": ["-y", "@modelcontextprotocol/server-github", "--token=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"],
+                 "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345", "LOG_LEVEL": "debug-verbose-mode", "PORT": 8123},
+                 "url": "", "headers": {}, "enabled": true, "read_only": true},
+                {"name": "tracker", "transport": "http", "command": "", "args": [], "env": {},
+                 "url": "https://mcp.example.com/mcp/tok_9f8e7d6c5b4a?key=sk-live-abcdefghijklmnop1234",
+                 "headers": {"Authorization": "Bearer-abc123xyz", "X-Team": "my-private-cookie"},
+                 "enabled": false, "read_only": false}
+            ]
+        });
+        let out = redact_config(&c);
+        let text = serde_json::to_string(&out).unwrap();
+        for s in SECRETS
+            .iter()
+            .chain(&["debug-verbose-mode", "8123", "server-github"])
+        {
+            assert!(!text.contains(s), "导出里还有 {s}：{text}");
+        }
+        let env = &out["mcp"][0]["env"];
+        assert_eq!(env["GITHUB_PERSONAL_ACCESS_TOKEN"], REMOVED);
+        assert_eq!(env["LOG_LEVEL"], REMOVED);
+        assert_eq!(env["PORT"], REMOVED);
+        assert_eq!(out["mcp"][1]["headers"]["Authorization"], REMOVED);
+        assert_eq!(out["mcp"][1]["headers"]["X-Team"], REMOVED);
+        // 结构和开关留着，方便排查
+        assert_eq!(out["mcp"][0]["transport"], "stdio");
+        assert_eq!(out["mcp"][1]["transport"], "http");
+        assert_eq!(out["mcp"][0]["read_only"], true);
+        assert_eq!(out["mcp"][1]["enabled"], false);
+        assert_eq!(out["mcp"][1]["url"], "https://mcp.example.com/…");
+        assert_eq!(out["mcp"][0]["args"].as_array().unwrap().len(), 3);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use super::*;
 
 /// Version written to config.json after the legacy configuration has been migrated.
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 /// Upgrade the raw JSON one schema version at a time.
 ///
@@ -21,6 +21,7 @@ pub(super) fn migrate(mut raw: Value) -> Value {
         raw = match version {
             0 => migrate_v0_to_v1(raw),
             1 => migrate_v1_to_v2(raw),
+            2 => migrate_v2_to_v3(raw),
             _ => unreachable!("missing configuration migration for v{version}"),
         };
     }
@@ -79,6 +80,16 @@ fn migrate_v1_to_v2(mut raw: Value) -> Value {
         map.entry("update_check")
             .or_insert(Value::Bool(super::UPDATE_CHECK_DEFAULT));
         map.insert("version".into(), Value::from(2));
+    }
+    raw
+}
+
+/// v3 加了 MCP 服务器列表。旧文件里没有，按空列表；已经有的（手改过的文件）原样保留，
+/// 读入时按 McpServer 的默认值补齐缺的字段。
+fn migrate_v2_to_v3(mut raw: Value) -> Value {
+    if let Value::Object(map) = &mut raw {
+        map.entry("mcp").or_insert(Value::Array(vec![]));
+        map.insert("version".into(), Value::from(3));
     }
     raw
 }

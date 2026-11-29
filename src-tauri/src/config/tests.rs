@@ -552,7 +552,7 @@ fn v1_config_gets_update_check_on_by_default() {
     )
     .unwrap();
     let migrated = migrate(raw);
-    assert_eq!(migrated["version"], 2);
+    assert_eq!(migrated["version"], CONFIG_VERSION);
     assert_eq!(migrated["update_check"], true);
     // 别的字段原样保留
     assert_eq!(migrated["calm"], true);
@@ -571,7 +571,7 @@ fn v1_config_keeps_update_check_that_was_turned_off() {
     let raw: Value = serde_json::from_str(r#"{"version":1,"update_check":false}"#).unwrap();
     let migrated = migrate(raw);
     assert_eq!(migrated["update_check"], false);
-    assert_eq!(migrated["version"], 2);
+    assert_eq!(migrated["version"], CONFIG_VERSION);
 }
 
 #[test]
@@ -593,6 +593,63 @@ fn update_check_survives_save_and_load() {
     c.save(d.path()).unwrap();
     let back = Config::load(d.path());
     assert!(!back.update_check);
+}
+
+#[test]
+fn v2_config_gets_empty_mcp_list() {
+    let raw: Value = serde_json::from_str(r#"{"version":2,"update_check":false}"#).unwrap();
+    let migrated = migrate(raw);
+    assert_eq!(migrated["version"], 3);
+    assert_eq!(migrated["mcp"], serde_json::json!([]));
+    assert_eq!(migrated["update_check"], false);
+    // 手改过、已经带了 mcp 的 v2 文件：原样保留
+    let raw: Value =
+        serde_json::from_str(r#"{"version":2,"mcp":[{"name":"a","command":"x"}]}"#).unwrap();
+    assert_eq!(migrate(raw)["mcp"][0]["name"], "a");
+}
+
+#[test]
+fn mcp_servers_validate_rename_and_keep_secrets() {
+    let mut c = Config::default();
+    let s = |name: &str| McpServer {
+        name: name.into(),
+        command: "node".into(),
+        args: vec![" server.js ".into(), "".into()],
+        env: [("TOKEN".to_string(), "s3cret".to_string())].into(),
+        ..McpServer::default()
+    };
+    c.upsert_mcp(s("notes"), None).unwrap();
+    assert_eq!(c.mcp[0].args, ["server.js"]);
+    assert!(c
+        .upsert_mcp(s("NOTES"), None)
+        .unwrap_err()
+        .contains("已经有"));
+    assert!(c
+        .upsert_mcp(s("笔记"), None)
+        .unwrap_err()
+        .contains("英文字母"));
+    assert!(c.upsert_mcp(s(&"a".repeat(25)), None).is_err());
+    // 界面拿到的是去掉值的版本，原样发回来改名：值沿用
+    let mut back = c.mcp[0].masked();
+    assert_eq!(back.env["TOKEN"], "");
+    back.name = "notes2".into();
+    back.read_only = true;
+    c.upsert_mcp(back, Some("notes")).unwrap();
+    assert_eq!(c.mcp.len(), 1);
+    assert_eq!(c.mcp[0].name, "notes2");
+    assert_eq!(c.mcp[0].env["TOKEN"], "s3cret");
+    assert!(c.mcp[0].read_only);
+    // http：地址要是 http(s)，stdio 的字段清掉
+    let mut h = c.mcp[0].clone();
+    h.transport = MCP_HTTP.into();
+    h.url = "ftp://x".into();
+    assert!(c.upsert_mcp(h.clone(), Some("notes2")).is_err());
+    h.url = " https://mcp.example.com/mcp ".into();
+    c.upsert_mcp(h, Some("notes2")).unwrap();
+    assert_eq!(c.mcp[0].url, "https://mcp.example.com/mcp");
+    assert!(c.mcp[0].command.is_empty() && c.mcp[0].env.is_empty());
+    c.remove_mcp("NOTES2");
+    assert!(c.mcp.is_empty());
 }
 
 #[test]
