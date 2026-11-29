@@ -85,6 +85,8 @@ pub struct Task {
     pre_allow: Vec<String>,
     changes: Arc<crate::changes::Changes>,
     backup: PathBuf,
+    /// 这一轮对话的 id（前端发起 chat 时的 id），改动记录按它归组，重启后靠它找回
+    pub task_id: std::sync::OnceLock<String>,
     pub world: Arc<dyn World>,
     pub asks: Arc<Asks>,
     /// 删除的文件移到这里（悬浮球回收站），可以找回
@@ -135,6 +137,7 @@ impl Task {
             pre_allow,
             changes,
             backup,
+            task_id: std::sync::OnceLock::new(),
             world,
             asks,
             trash,

@@ -1,6 +1,6 @@
 import { addAiBubble, addUserBubble, Conv, liveById, newChat, scrollEnd, setConvId, showConv } from "./conversation.js";
 import { md } from "./markdown.js";
-import { setMeta } from "./receipt.js";
+import { renderChanges, setMeta } from "./receipt.js";
 import { $, invoke, S } from "./state.js";
 import { toast } from "./toast.js";
 import { showView } from "./views.js";
@@ -67,6 +67,7 @@ export async function openConv(c) {
   const conv = Conv(null, c.title);
   setConvId(conv, c.id);
   showConv(conv);
+  const receipts = [];
   for (const r of rows) {
     if (r.role === "user") {
       addUserBubble(r.content);
@@ -78,10 +79,19 @@ export async function openConv(c) {
       t.innerHTML = md(r.content);
       setMeta(el, "", { copy: r.content });
       S.msgs.push({ role: "assistant", content: r.content });
+      if (r.task) receipts.push([el, r.task]);
     }
   }
   showView("chat");
   scrollEnd();
+  // 这一轮改过文件：从后端取回改动清单（重启后仍在），收据里照样能撤回
+  for (const [el, task] of receipts) {
+    try {
+      renderChanges(el, await invoke("list_changes", { task }), conv);
+    } catch (e) {
+      toast(String(e));
+    }
+  }
 }
 
 export function initHistory() {

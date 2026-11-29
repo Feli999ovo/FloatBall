@@ -21,6 +21,9 @@ pub struct Msg {
     pub content: String,
     #[serde(default)]
     pub created: i64,
+    /// 产生这条回复的任务 id（前端发起 chat 时的 id）；这一轮改过文件才有，界面用它取改动清单
+    #[serde(default)]
+    pub task: Option<String>,
 }
 
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
@@ -55,17 +58,25 @@ fn make_title(text: &str) -> String {
     }
 }
 
-impl Store {
-    pub fn open(dir: &Path) -> rusqlite::Result<Store> {
-        std::fs::create_dir_all(dir).ok();
-        Self::from_conn(Connection::open(dir.join("history.db"))?)
-    }
+/// 当前的表结构版本（PRAGMA user_version）。
+/// 0 → 1：最初的对话、消息、Agent 记忆表（老版本没记版本号，表都是 IF NOT EXISTS，重复执行无害）。
+/// 1 → 2：消息记下产生它的任务 id；新增 file_changes 表，持久保存文件改动清单（重启后仍能撤回）。
+pub const SCHEMA_VERSION: i64 = 2;
 
-    pub fn from_conn(conn: Connection) -> rusqlite::Result<Store> {
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA foreign_keys=ON;
-             CREATE TABLE IF NOT EXISTS conversations(
+/// 打开连接后先调用：设好 WAL、外键、忙等待，再把表结构升级到 SCHEMA_VERSION。
+/// Store 和 changes::Changes 各开一个连接，都会调用；已是最新版本时什么也不做。
+/// 版本号比程序认识的还新（用过新版本又装回旧版本）时不动表结构，照常使用。
+pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    if version < 1 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS conversations(
                id INTEGER PRIMARY KEY AUTOINCREMENT,
                title TEXT NOT NULL,
                created INTEGER NOT NULL,
@@ -84,11 +95,57 @@ impl Store {
                  created INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS agent_memory_latest ON agent_memory(agent_id, id DESC);",
         )?;
+    }
+    if version < 2 {
+        let has_task = tx
+            .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'task'")?
+            .exists([])?;
+        if !has_task {
+            tx.execute_batch("ALTER TABLE messages ADD COLUMN task TEXT;")?;
+        }
+        // conv_id 在回复存进历史时才填上；删掉对话时它的改动记录一起删掉（备份由过期清理处理）。
+        // backup：在数据目录里的存相对路径（便携版整个目录搬走、盘符变了也找得到）。
+        // after_len / after_hash：改动后文件的长度和内容指纹，撤回前比对，判断之后有没有又被改过。
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS file_changes(
+               id TEXT PRIMARY KEY,
+               task_id TEXT NOT NULL,
+               conv_id INTEGER REFERENCES conversations(id) ON DELETE CASCADE,
+               agent_id TEXT NOT NULL,
+               path TEXT NOT NULL,
+               kind TEXT NOT NULL,
+               backup TEXT,
+               after_len INTEGER,
+               after_hash TEXT,
+               created INTEGER NOT NULL,
+               status TEXT NOT NULL DEFAULT 'active');
+             CREATE INDEX IF NOT EXISTS file_changes_task ON file_changes(task_id);",
+        )?;
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()
+}
+
+impl Store {
+    pub fn open(dir: &Path) -> rusqlite::Result<Store> {
+        std::fs::create_dir_all(dir).ok();
+        Self::from_conn(Connection::open(dir.join("history.db"))?)
+    }
+
+    pub fn from_conn(conn: Connection) -> rusqlite::Result<Store> {
+        migrate(&conn)?;
         Ok(Store { conn })
     }
 
     /// 追加一条消息；conv_id 为空时新建对话（标题取第一句话）。返回对话 id。
-    pub fn append(&self, conv_id: Option<i64>, role: &str, content: &str) -> rusqlite::Result<i64> {
+    /// task：这条回复所属任务的 id（这一轮改过文件时才传），重启后靠它找回改动清单。
+    pub fn append(
+        &self,
+        conv_id: Option<i64>,
+        role: &str,
+        content: &str,
+        task: Option<&str>,
+    ) -> rusqlite::Result<i64> {
         let t = now();
         let exists = match conv_id {
             Some(id) => self
@@ -112,8 +169,8 @@ impl Store {
             }
         };
         self.conn.execute(
-            "INSERT INTO messages(conv_id,role,content,created) VALUES(?1,?2,?3,?4)",
-            params![id, role, content, t],
+            "INSERT INTO messages(conv_id,role,content,created,task) VALUES(?1,?2,?3,?4,?5)",
+            params![id, role, content, t, task],
         )?;
         self.conn.execute(
             "UPDATE conversations SET updated=?2 WHERE id=?1",
@@ -139,14 +196,15 @@ impl Store {
     }
 
     pub fn load(&self, conv_id: i64) -> rusqlite::Result<Vec<Msg>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT role, content, created FROM messages WHERE conv_id=?1 ORDER BY id")?;
+        let mut st = self.conn.prepare(
+            "SELECT role, content, created, task FROM messages WHERE conv_id=?1 ORDER BY id",
+        )?;
         let rows = st.query_map(params![conv_id], |r| {
             Ok(Msg {
                 role: r.get(0)?,
                 content: r.get(1)?,
                 created: r.get(2)?,
+                task: r.get(3)?,
             })
         })?;
         rows.collect()
@@ -254,24 +312,60 @@ mod tests {
                 None,
                 "user",
                 "帮我总结一下今天的待办事项和明天要准备的会议材料，越短越好，谢谢你",
+                None,
             )
             .unwrap();
-        s.append(Some(id), "assistant", "好的").unwrap();
-        let id2 = s.append(None, "user", "第二个").unwrap();
+        s.append(Some(id), "assistant", "好的", Some("c1-1"))
+            .unwrap();
+        let id2 = s.append(None, "user", "第二个", None).unwrap();
         assert_ne!(id, id2);
         let l = s.list(10).unwrap();
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].id, id2);
         assert!(l[1].title.ends_with('…'));
         assert_eq!(l[1].count, 2);
-        assert_eq!(s.load(id).unwrap().len(), 2);
+        let loaded = s.load(id).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].task, None);
+        assert_eq!(loaded[1].task.as_deref(), Some("c1-1"));
         s.delete(id).unwrap();
         assert!(s.load(id).unwrap().is_empty());
         assert_eq!(s.list(10).unwrap().len(), 1);
         // 不存在的 id 会新建
-        let id3 = s.append(Some(9999), "user", "x").unwrap();
+        let id3 = s.append(Some(9999), "user", "x", None).unwrap();
         assert_ne!(id3, 9999);
         s.clear().unwrap();
         assert!(s.list(10).unwrap().is_empty());
+    }
+
+    /// 老版本（没有版本号、消息表没有 task 列）的数据库：升级后旧对话原样，新列和改动表都在
+    #[test]
+    fn migrates_old_database_without_losing_history() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversations(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+               created INTEGER NOT NULL, updated INTEGER NOT NULL);
+             CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT,
+               conv_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+               role TEXT NOT NULL, content TEXT NOT NULL, created INTEGER NOT NULL);
+             INSERT INTO conversations(title,created,updated) VALUES('旧对话',1,1);
+             INSERT INTO messages(conv_id,role,content,created) VALUES(1,'user','你好',1);",
+        )
+        .unwrap();
+        let s = Store::from_conn(conn).unwrap();
+        let version: i64 = s
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let msgs = s.load(1).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].content, "你好");
+        assert_eq!(msgs[0].task, None);
+        s.append(Some(1), "assistant", "好的", Some("c9")).unwrap();
+        assert_eq!(s.load(1).unwrap()[1].task.as_deref(), Some("c9"));
+        // 再迁移一次什么也不做
+        migrate(&s.conn).unwrap();
+        s.remember("lead", "记一条").unwrap();
     }
 }

@@ -153,7 +153,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
         txt.textContent = "（模型没有返回内容）";
       }
       conv.msgs.push({ role: "assistant", content: out });
-      saveMsg(conv, "assistant", out).catch(() => {});
+      saveMsg(conv, "assistant", out, changes.length ? id : null).catch(() => {});
       const used = usage && usage.prompt + usage.completion;
       const cost = Number.isFinite(usage?.cost)
         ? ` · 约 ${fmtCny(usage.cost)}${Number(S.cfg?.usd_cny) === 7.2 ? "（默认汇率）" : ""}`
@@ -265,7 +265,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
     if (out) {
       txt.innerHTML = md(seg);
       conv.msgs.push({ role: "assistant", content: out });
-      saveMsg(conv, "assistant", out + "\n\n（已停止）").catch(() => {});
+      saveMsg(conv, "assistant", out + "\n\n（已停止）", changes.length ? id : null).catch(() => {});
     } else txt.textContent = "（已停止）";
     setMeta(el, tools.size ? "" : "已停止", out ? { copy: out } : {});
     receipt();

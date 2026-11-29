@@ -146,7 +146,14 @@ impl Tool for WriteFile {
             let content = a.get("content").and_then(Value::as_str).unwrap_or("");
             let change = t
                 .changes
-                .write(Path::new(&p), content, &t.backup, cx.call, &cx.agent.id)
+                .write(
+                    Path::new(&p),
+                    content,
+                    &t.backup,
+                    cx.call,
+                    &cx.agent.id,
+                    t.task_id.get().map_or("", String::as_str),
+                )
                 .map_err(|e| e.to_string())?;
             (t.emit)(ChatEvent::Change { change });
             Ok(format!("已写入 {p}（{} 字）", content.chars().count()))
@@ -190,7 +197,12 @@ impl Tool for DeleteFile {
             let p = PathBuf::from(arg(a, "path"));
             let change = t
                 .changes
-                .delete(&p, &t.trash, &cx.agent.id)
+                .delete(
+                    &p,
+                    &t.trash,
+                    &cx.agent.id,
+                    t.task_id.get().map_or("", String::as_str),
+                )
                 .map_err(|e| e.to_string())?;
             let result = format!(
                 "已删除 {}，移到了悬浮球回收站：{}",

@@ -190,7 +190,7 @@ export function renderChanges(el, changes, conv) {
   list.className = "file-changes";
   list.hidden = true;
   renderReview(list, changes, conv);
-  for (const { id, path, kind } of [...changes].reverse()) {
+  for (const { id, path, kind, status } of [...changes].reverse()) {
     const row = document.createElement("div"),
       text = document.createElement("span"),
       undo = document.createElement("button");
@@ -199,6 +199,16 @@ export function renderChanges(el, changes, conv) {
     undo.type = "button";
     undo.className = "x-sb";
     undo.textContent = "撤回";
+    // 重启后从历史打开的收据：已撤回的、超过 7 天备份已清理的不能再撤回
+    if (status === "undone") {
+      undo.textContent = "已撤回";
+      undo.disabled = true;
+    } else if (status === "expired") {
+      undo.textContent = "不可撤回";
+      undo.disabled = true;
+      text.textContent +=
+        kind === "删除" ? " · 超过 7 天，不能一键撤回，文件仍在悬浮球回收站" : " · 超过 7 天，备份已清理";
+    }
     undo.onclick = () => {
       changeTarget = { id, button: undo, confirmChanged: false };
       $("#changeQT").textContent = `撤回对这个文件的${kind}？\n${path}`;

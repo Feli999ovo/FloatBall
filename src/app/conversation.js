@@ -48,14 +48,15 @@ export function setConvId(c, id) {
 }
 
 // 每个对话串行写入；转临时成功后，旧队列即使迟到也不能重新创建历史。
-export function saveMsg(c, role, content) {
+// task：这一轮改过文件时传任务 id，后端把改动清单归到这个对话，重启后打开历史还能撤回。
+export function saveMsg(c, role, content, task = null) {
   if (c.tmp) return Promise.resolve();
   const epoch = c.historyEpoch;
   c.history = c.history
     .catch(() => {})
     .then(async () => {
       if (c.tmp || epoch !== c.historyEpoch) return;
-      setConvId(c, await invoke("history_append", { convId: c.id, role, content }));
+      setConvId(c, await invoke("history_append", { convId: c.id, role, content, task }));
     });
   return c.history;
 }

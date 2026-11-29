@@ -71,8 +71,8 @@ floatball/
 │     ├─ commands/        对话、配置、历史、交接、定时任务、撤回、截屏、划词、窗口和语音命令
 │     ├─ llm/              OpenAI 兼容流式调用；protocol.rs 是唯一的 SSE 解析和服务商差异表
 │     ├─ config/           设置（config.json）按领域分文件 + 钥匙串；migrate.rs 是版本迁移
-│     ├─ store.rs          历史记录（SQLite）
-│     ├─ changes.rs        文件改动备份、整文件撤回、过期清理。`undo_change(id, confirm_changed)` 执行撤回
+│     ├─ store.rs          历史记录（SQLite）；`migrate` 按 `PRAGMA user_version` 升级表结构
+│     ├─ changes.rs        文件改动备份、整文件撤回、过期清理；改动记录存在 history.db 的 file_changes 表。`list_changes(task)` 取某一轮的改动，`undo_change(id, confirm_changed)` 执行撤回
 │     ├─ agent/            Agent 运行循环、工具（tool.rs + tools/）、审批（approval.rs）、读边界（guard.rs）、交接、计价及相应用例
 │     ├─ routine.rs        定时任务触发时间和一次性派发状态
 │     ├─ handoff.rs        交给终端：扫描本机编程 CLI、写交接说明、打开终端
