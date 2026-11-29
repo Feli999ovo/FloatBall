@@ -446,6 +446,10 @@
         st.settingsOpened = (st.settingsOpened || 0) + 1;
         st.settingsAgent = (a && a.agent) || null;
         return null;
+      case "hide_ball":
+        // 真实程序：藏起小球窗口，再刷新菜单
+        st.ballHidden = true;
+        return null;
       case "set_autostart":
         st.cfg.autostart = a.on;
         return a.on;
