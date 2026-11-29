@@ -257,3 +257,64 @@ fn injected_page_then_mcp_call_must_confirm_and_show_args() {
         "{p:?}"
     );
 }
+
+/// 外发规则对 MCP 和搜索、打开网页是同一套：没读过本地内容时按工具自己的档位（这里「总是允许」了这个服务器，不问）；
+/// 读过本地内容后，就算总是允许过、就算用户在卡上再点「总是允许」，每次都问，也不能记成总是允许
+#[test]
+fn after_local_read_mcp_always_asks_even_if_server_is_always_allowed() {
+    let e = env(vec![], |c| {
+        c.always_allow.push(Allow {
+            kind: "MCP".into(),
+            scope: "t".into(),
+        });
+    });
+    let call = |text: &str| llm::Call {
+        name: "mcp_t_echo".into(),
+        args: json!({ "text": text }).to_string(),
+        ..Default::default()
+    };
+    let r = rt();
+    let (first, second, third, cards2, cards3) = r.block_on(async {
+        let m = connect(false);
+        ready(&m).await;
+        e.task.use_mcp(m.clone());
+        // 一、没读过本地内容：总是允许过，直接调
+        assert!(!e.task.boundary.lock().unwrap().tainted);
+        let first = e.task.call(e.task.cfg.lead(), &call("一"), None).await;
+        // stdio 服务器的结果算本地内容：现在读过了
+        assert!(e.task.boundary.lock().unwrap().tainted);
+        // 二、读过本地内容：问，高风险、不能总是允许；用户点「允许」并勾了总是允许也不记
+        let t = e.task.clone();
+        let c2 = call("二");
+        let h = tokio::spawn(async move { t.call(t.cfg.lead(), &c2, None).await });
+        let cards2 = answer_nth(
+            &e,
+            0,
+            Answer {
+                allow: true,
+                always: true,
+                ..Answer::default()
+            },
+        )
+        .await;
+        let second = h.await.unwrap();
+        // 三、再调一次照样问
+        let t = e.task.clone();
+        let c3 = call("三");
+        let h = tokio::spawn(async move { t.call(t.cfg.lead(), &c3, None).await });
+        let cards3 = answer_nth(&e, 1, Answer::default()).await;
+        let third = h.await.unwrap();
+        m.shutdown(Duration::from_secs(5)).await;
+        (first, second, third, cards2, cards3)
+    });
+    assert!(first.starts_with("echo:一"), "{first}");
+    assert!(second.starts_with("echo:二"), "{second}");
+    assert_eq!(third, "用户拒绝了这个操作");
+    for c in [&cards2, &cards3] {
+        assert!(c.0.contains("这次读过本地内容"), "{c:?}");
+        assert!(c.2 && c.3, "高风险、不能总是允许 {c:?}");
+    }
+    let c = cards(&e);
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert!(c.iter().all(|x| x.0 == "外发"), "{c:?}");
+}
