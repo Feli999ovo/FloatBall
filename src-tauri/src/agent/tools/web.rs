@@ -29,7 +29,12 @@ impl Tool for WebSearch {
         "query"
     }
     fn run<'a>(&'a self, a: &'a Value, cx: &'a Ctx<'a>) -> Run<'a> {
-        Box::pin(async move { cx.task.world.search(&arg(a, "query")).await })
+        Box::pin(async move {
+            let out = cx.task.world.search(&arg(a, "query")).await?;
+            // 搜索结果里原样出现的网址：之后打开它们不算把本地内容带出去
+            cx.task.boundary.lock().unwrap().trust_urls(&out);
+            Ok(out)
+        })
     }
 }
 
@@ -66,7 +71,10 @@ impl Tool for FetchPage {
         Box::pin(async move {
             let u = arg(a, "url");
             http_url(&u)?;
-            cx.task.world.fetch(&u).await
+            let out = cx.task.world.fetch(&u).await?;
+            // 抓取到的网页里原样出现的网址：之后打开它们不算把本地内容带出去
+            cx.task.boundary.lock().unwrap().trust_urls(&out);
+            Ok(out)
         })
     }
 }

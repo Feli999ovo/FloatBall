@@ -61,26 +61,30 @@ impl Task {
             }
             Access::Send(out) => {
                 let b = self.boundary.lock().unwrap();
-                if !b.tainted {
-                    return g;
-                }
-                let (why, verb, target, scope) = match out {
-                    Outbound::Query => {
-                        let q = arg(a, "query");
-                        (b.query_risk(&q), "搜索", q, "搜索网页".to_string())
-                    }
+                // 读过本地内容后一律确认；用户消息或抓到的网页里原样出现过的网址除外（guard.rs）
+                let (target, verb, scope, key) = match out {
+                    Outbound::Query => (
+                        arg(a, "query"),
+                        "搜索",
+                        "搜索网页".to_string(),
+                        "web_search",
+                    ),
                     Outbound::Url { verb } => {
                         let u = arg(a, "url");
-                        (b.url_risk(&u), verb, u.clone(), host(&u))
+                        let h = host(&u);
+                        (u, verb, h, "url")
                     }
                 };
-                if let Some(why) = why {
+                if let Some(why) = b.outbound_risk(key, &target) {
+                    let desc = if why == guard::OUTBOUND_AFTER_TAINT {
+                        format!("{why}。{verb}：{target}")
+                    } else {
+                        format!("这次读过本地内容，{why}，可能把内容带出去。{verb}：{target}")
+                    };
                     g = Gate {
                         rk: 2,
                         kind: "外发".into(),
-                        desc: format!(
-                            "这次读过本地内容，{why}，可能把内容带出去。{verb}：{target}"
-                        ),
+                        desc,
                         scope,
                         no_always: true,
                         once: true,
@@ -165,10 +169,15 @@ impl Task {
         mut a: Value,
         cx: &Ctx<'_>,
     ) -> Result<Approved, String> {
-        let gate = self.gate(tool, &a, cx);
-        let mut run_path = gate.path.clone();
+        // 「修改后允许」改了网址或搜索词：按改过的参数重新判断，还要确认就再问一次
+        let mut run_path: Option<PathBuf>;
         let mut pre_authorized = false;
-        if gate.rk > 0 {
+        loop {
+            let gate = self.gate(tool, &a, cx);
+            run_path = gate.path.clone();
+            if gate.rk == 0 {
+                break;
+            }
             let Gate {
                 rk,
                 kind,
@@ -186,57 +195,65 @@ impl Task {
                     .iter()
                     .any(|x| x.kind == kind && x.scope == scope);
             let asked_once = once && rk == 1 && self.allowed.lock().unwrap().contains(&key);
-            if !always && !asked_once {
-                let (name, shown) = tools::label(tool, &a);
-                if !tool.reports_itself() && !self.pre_authorized(&kind) {
-                    self.pill(
-                        cx.call,
-                        cx.agent,
-                        &name,
-                        &shown,
-                        "wait",
-                        "",
-                        tool.pill_path(&a),
-                    );
+            if always || asked_once {
+                break;
+            }
+            let (name, shown) = tools::label(tool, &a);
+            if !tool.reports_itself() && !self.pre_authorized(&kind) {
+                self.pill(
+                    cx.call,
+                    cx.agent,
+                    &name,
+                    &shown,
+                    "wait",
+                    "",
+                    tool.pill_path(&a),
+                );
+            }
+            let (ans, pre) = self
+                .ask(cx.call, &kind, &desc, &scope, rk == 2, no_always)
+                .await;
+            pre_authorized = pre;
+            if !ans.allow {
+                let why = if ans.reason.is_empty() {
+                    tool.refusal().to_string()
+                } else {
+                    format!("{}，原因：{}", tool.refusal(), ans.reason)
+                };
+                self.pill(
+                    cx.call,
+                    cx.agent,
+                    &name,
+                    &shown,
+                    "no",
+                    &why,
+                    tool.pill_path(&a),
+                );
+                return Err(why);
+            }
+            let mut recheck = false;
+            if !ans.edit.trim().is_empty() {
+                let k = tool.edit_field();
+                let edited = ans.edit.trim();
+                // 外发的网址、搜索词改了：改过的也要过同样的规则
+                recheck = matches!(k, "url" | "query") && arg(&a, k) != edited;
+                a[k] = json!(edited);
+                // 用户改了路径：按用户写的去读
+                if k == "path" {
+                    run_path = None;
                 }
-                let (ans, pre) = self
-                    .ask(cx.call, &kind, &desc, &scope, rk == 2, no_always)
-                    .await;
-                pre_authorized = pre;
-                if !ans.allow {
-                    let why = if ans.reason.is_empty() {
-                        tool.refusal().to_string()
-                    } else {
-                        format!("{}，原因：{}", tool.refusal(), ans.reason)
-                    };
-                    self.pill(
-                        cx.call,
-                        cx.agent,
-                        &name,
-                        &shown,
-                        "no",
-                        &why,
-                        tool.pill_path(&a),
-                    );
-                    return Err(why);
-                }
-                if !ans.edit.trim().is_empty() {
-                    let k = tool.edit_field();
-                    a[k] = json!(ans.edit.trim());
-                    // 用户改了路径：按用户写的去读
-                    if k == "path" {
-                        run_path = None;
-                    }
-                }
-                if ans.always && !no_always {
-                    self.world.remember(Allow {
-                        kind: kind.clone(),
-                        scope: scope.clone(),
-                    });
-                }
-                if !pre_authorized && rk == 1 && once {
-                    self.allowed.lock().unwrap().insert(key);
-                }
+            }
+            if ans.always && !no_always {
+                self.world.remember(Allow {
+                    kind: kind.clone(),
+                    scope: scope.clone(),
+                });
+            }
+            if !pre_authorized && rk == 1 && once {
+                self.allowed.lock().unwrap().insert(key);
+            }
+            if !recheck {
+                break;
             }
         }
         // 读文件、看文件夹按 canonicalize 后的真实路径去读（判断和读取是同一个文件）

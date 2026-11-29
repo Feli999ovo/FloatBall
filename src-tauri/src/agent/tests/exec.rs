@@ -97,7 +97,19 @@ fn file_tool_events_carry_full_paths_only_for_file_tools() {
     rt().block_on(async {
         let lead = e.task.cfg.lead();
         e.task.call(lead, &file, None).await;
-        e.task.call(lead, &search, None).await;
+        // 读过本地内容后搜索要确认：这里允许
+        let t = e.task.clone();
+        let h = tokio::spawn(async move { t.call(t.cfg.lead(), &search, None).await });
+        answer_nth(
+            &e,
+            0,
+            Answer {
+                allow: true,
+                ..Answer::default()
+            },
+        )
+        .await;
+        h.await.unwrap();
     });
     let events = e.events.lock().unwrap();
     let tools = events
