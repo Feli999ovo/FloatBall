@@ -1,6 +1,7 @@
 import { agEdit } from "./agent-editor.js";
 import { agentModelName, agents, avHTML, mk } from "./agent-form.js";
 import { renderHandoffPrefs } from "./handoff.js";
+import { renderMcp } from "./mcp.js";
 import { renderSkillLibrary, skills } from "./skills.js";
 import { reload } from "./startup.js";
 import { $, invoke, mutable, toast } from "./state.js";
@@ -10,6 +11,7 @@ export let memoryPrefsPending;
 export function renderAgents() {
   renderMemoryPrefs();
   renderHandoffPrefs();
+  renderMcp();
   renderSkillLibrary();
   $("paneAgEd").hidden = true;
   $("paneAgents").hidden = false;

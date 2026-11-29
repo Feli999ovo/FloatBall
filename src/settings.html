@@ -62,6 +62,32 @@
         <div class="x-field"><div class="x-ar"><span id="memoryAskL">记住前先问我</span><button type="button" class="x-sw" id="memoryAsk" role="switch" aria-checked="false" aria-labelledby="memoryAskL" aria-describedby="memoryAskN"></button></div></div>
         <p class="x-note" id="memoryAskN">关着时 Agent 会自动记，回复里能看到记了什么，随时可以撤销</p>
       </section>
+      <!-- MCP 服务器（原型里没有）：第三方工具接进来，和内置工具走同一套确认 -->
+      <section class="x-bud x-mcpbox" id="mcpBox" aria-labelledby="mcpT">
+        <div class="x-lh"><p id="mcpT">MCP 服务器</p><button type="button" class="x-sb" id="mcpAdd">+ 添加</button></div>
+        <ul class="x-mcpl" id="mcpList" aria-label="MCP 服务器"></ul>
+        <p class="x-note x-mcpe" id="mcpEmpty" hidden>还没有 MCP 服务器。添加后它的工具会列给 Agent，调用前照常询问</p>
+        <form class="x-mcpf" id="mcpForm" hidden>
+          <p class="x-bh" id="mcpFormT">添加 MCP 服务器</p>
+          <label class="x-field"><span>名称</span><input class="x-in" id="mcpName" maxlength="24" spellcheck="false" autocomplete="off" placeholder="如 files" aria-describedby="mcpNameN" /></label>
+          <p class="x-note" id="mcpNameN">英文字母、数字、- 和 _，工具名会带上它</p>
+          <div class="x-field"><span id="mcpTrL">连接方式</span>
+            <div class="x-seg" id="mcpTr" role="radiogroup" aria-labelledby="mcpTrL"><button type="button" role="radio" data-v="stdio" aria-checked="true">本地命令</button><button type="button" role="radio" data-v="http" aria-checked="false" tabindex="-1">远程地址</button></div>
+          </div>
+          <div id="mcpStdio">
+            <label class="x-field"><span>命令</span><input class="x-in" id="mcpCmd" spellcheck="false" autocomplete="off" placeholder="如 npx" /></label>
+            <label class="x-field"><span>参数（每行一个）</span><textarea class="x-in" id="mcpArgs" rows="3" spellcheck="false" placeholder="-y&#10;@modelcontextprotocol/server-filesystem"></textarea></label>
+            <label class="x-field"><span>环境变量（每行一个，名字=值）</span><textarea class="x-in" id="mcpEnv" rows="2" spellcheck="false" autocomplete="off" aria-describedby="mcpSecN"></textarea></label>
+          </div>
+          <div id="mcpHttp" hidden>
+            <label class="x-field"><span>服务器地址</span><input class="x-in" id="mcpUrl" spellcheck="false" autocomplete="off" placeholder="https://example.com/mcp" /></label>
+            <label class="x-field"><span>请求头（每行一个，名字: 值）</span><textarea class="x-in" id="mcpHdr" rows="2" spellcheck="false" autocomplete="off" aria-describedby="mcpSecN" placeholder="Authorization: Bearer 你的令牌"></textarea></label>
+          </div>
+          <p class="x-note" id="mcpSecN">值按密钥保存：不显示、不进诊断包</p>
+          <div class="x-ar"><span id="mcpRoL">只读<small>这个服务器的工具不再询问。读过本地内容后，以及会删改东西的工具，照样询问</small></span><button type="button" class="x-sw" id="mcpRo" role="switch" aria-checked="false" aria-labelledby="mcpRoL"></button></div>
+          <div class="x-wf"><button type="button" class="x-sb" id="mcpTest">测试连接</button><span class="x-res" id="mcpRes" aria-live="polite"></span><button type="button" class="x-sb" id="mcpCancel">取消</button><button type="submit" class="x-sb x-pri" id="mcpSave">保存</button></div>
+        </form>
+      </section>
       <div class="x-bud">
         <p class="x-bh">预算</p>
         <label class="x-field" style="margin:0"><span>单个任务上限</span>
