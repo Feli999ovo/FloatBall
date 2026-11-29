@@ -107,6 +107,8 @@ floatball/
 3. 在 `agent/tests/` 用假模型（`tool("名字", json!({...}))`）写端到端用例：要问的确实问了、拒绝后没做、结果对。注册表测试会核对每个工具的分组都在 `TOOLS` 里。
 4. 如果它是定时任务能预授权的种类，同步 `ask.rs` 的 `pre_authorized`；README 的权限说明和 CHANGELOG 各写一句。
 
+MCP 服务器上的工具不进 `REGISTRY`：`agent/tools/mcp.rs` 的 `McpTool` 在运行时按连接登记，`Task::find_tool` 先找内置再找 MCP（见 [docs/decisions/mcp-client.md](decisions/mcp-client.md)）。
+
 ---
 
 ## 当前限制
