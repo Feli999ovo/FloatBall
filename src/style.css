@@ -165,6 +165,28 @@ body.collapsed #orb.need .need { opacity: 1; scale: 1; }
 body.collapsed #orb[data-done] .dn { opacity: 1; }
 #orb[data-edge="r"] .dn { left: auto; right: 12%; }
 body.collapsed #orb.need[data-done] .dn { opacity: 0; }
+/* 后台任务进度环：收起、没睡、至少一个任务在跑时，球外一圈细环（progress.js 写 data-prog：run 按步数填 / spin 拿不到步数时转圈 / full 完成补满）。
+   放在 .float 里跟着球浮动；半径比「!」和左上完成数的外沿大一圈，不压住它们，也不碰眼睛 */
+#orb .prog { position: absolute; left: -6px; top: -6px; width: calc(100% + 12px); height: calc(100% + 12px); pointer-events: none; fill: none; stroke-width: 2;
+  opacity: 0; transition: opacity 0.4s; }
+#orb .prog-t { stroke: var(--eye, #fff1dc); stroke-opacity: 0.16; }
+#orb .prog-v { stroke: var(--eye, #fff1dc); stroke-opacity: 0.72; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 0.4s ease-out, stroke-opacity 0.2s; }
+body.collapsed #orb[data-prog]:not(.s-sleep) .prog { opacity: 1; }
+#orb[data-prog="spin"] .prog { animation: prog-spin 3s linear infinite; }
+#orb[data-prog="spin"] .prog-v { stroke-dashoffset: 75; }
+@keyframes prog-spin { to { transform: rotate(360deg); } }
+/* 等你确认：环停住，换成「!」那套颜色 */
+#orb.need .prog { animation-play-state: paused; }
+#orb.need .prog-v { stroke: #FFF1DC; stroke-opacity: 1; filter: drop-shadow(0 0 3px rgba(255, 200, 140, 0.85)); }
+#orb.need .prog-t { stroke-opacity: 0.3; }
+/* 同时在跑的任务数（2 个起）：环底部正中，左右贴边都不用换位置 */
+#orb .prog-n { position: absolute; left: 50%; top: calc(100% - 3.5px); z-index: 3; display: grid; place-items: center; min-width: 13px; height: 13px; padding: 0 3px; box-sizing: border-box;
+  border-radius: 7px; transform: translateX(-50%); background: #FFF1DC; color: #1a1640; font: 700 9.5px/1 var(--ff, system-ui); font-style: normal; pointer-events: none; opacity: 0; transition: opacity 0.2s; }
+#orb .prog-n::before { content: attr(data-n); }
+body.collapsed #orb[data-prog-n]:not(.s-sleep) .prog-n { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { #orb[data-prog="spin"] .prog { animation: none; } #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; } }
+html.calm #orb[data-prog="spin"] .prog { animation: none; }
+html.calm #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; }
 @media (prefers-reduced-motion: reduce) { .s-wait .eye, body.collapsed #orb.s-wait .breath::before, .s-confirm .amb, .s-confirm .breath { animation: none; } }
 /* 喂文件（拖进来） */
 .s-feed .breath { transform: scale(1.14); animation: none; }

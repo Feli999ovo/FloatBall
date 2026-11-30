@@ -334,3 +334,49 @@ fn budget_pauses_and_asks() {
         1
     );
 }
+
+#[test]
+fn step_events_report_used_and_limit() {
+    // 每走一步发一次 Step（小球进度环用）：已走步数 + 当前上限；预算「再给」后上限跟着变大
+    let e = env(
+        vec![
+            tool("web_search", json!({"query":"x"})),
+            tool("web_search", json!({"query":"y"})),
+            text("好了"),
+        ],
+        |c| {
+            c.limits = Limits {
+                tokens: 0,
+                steps: 2,
+                parallel: 1,
+            }
+        },
+    );
+    let out = rt().block_on(async {
+        let t = e.task.clone();
+        let h = tokio::spawn(async move {
+            t.run(
+                &t.cfg.lead().clone(),
+                vec![json!({"role":"user","content":"搜"})],
+                true,
+            )
+            .await
+        });
+        answer_budget(&e, true).await;
+        h.await.unwrap()
+    });
+    assert_eq!(out.unwrap(), "好了");
+    let steps: Vec<(u64, u64)> = e
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|x| match x {
+            ChatEvent::Step { used, limit } => Some((*used, *limit)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, vec![(1, 2), (2, 2), (3, 2 + MORE_STEPS)]);
+    let json = serde_json::to_value(ChatEvent::Step { used: 3, limit: 10 }).unwrap();
+    assert_eq!(json, json!({"type":"step","used":3,"limit":10}));
+}

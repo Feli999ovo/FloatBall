@@ -7,6 +7,7 @@ import { autosize } from "./input.js";
 import { md } from "./markdown.js";
 import { mood, poke } from "./orb.js";
 import { showPeek } from "./peek.js";
+import { syncProgress } from "./progress.js";
 import { agentModel, renderChanges, renderReceipt, setMeta } from "./receipt.js";
 import { HO_RE, renderQueue, submitPrompt } from "./send.js";
 import { $, ask, Channel, invoke, mutable, S } from "./state.js";
@@ -34,6 +35,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
   conv.task = task;
   S.tasks.unshift(task);
   renderTasks();
+  syncProgress();
   const el = addAiBubble(conv);
   if (reviewAgent) {
     const title = document.createElement("strong");
@@ -84,6 +86,10 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
       out += ev.text;
       seg += ev.text; // 说话时保持思考的光点（照原型：流式输出时是 think）
       if (!raf) raf = requestAnimationFrame(paint);
+    } else if (ev.type === "step") {
+      task.step = ev.used;
+      task.lim = ev.limit;
+      syncProgress();
     } else if (ev.type === "change") {
       changes.push(ev.change);
     } else if (ev.type === "tool") {
@@ -249,6 +255,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
       task.st = st;
       task.t1 = Date.now();
       renderTasks();
+      syncProgress(st === "done");
       if (task.rt)
         invoke("routine_done", {
           id: task.rt.id,

@@ -235,7 +235,11 @@ impl Task {
             msgs = crate::prepare_messages(&prompt, m.vision, msgs);
             loop {
                 self.budget().await?;
-                self.steps.fetch_add(1, Ordering::Relaxed);
+                let used = self.steps.fetch_add(1, Ordering::Relaxed) + 1;
+                (self.emit)(ChatEvent::Step {
+                    used,
+                    limit: self.cfg.limits.steps as u64 + self.more_steps.load(Ordering::Relaxed),
+                });
                 // 每一步重新列：MCP 服务器的工具列表可能变了（notifications/tools/list_changed）
                 let tools = if no_tools {
                     vec![]

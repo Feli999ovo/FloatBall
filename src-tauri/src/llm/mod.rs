@@ -89,6 +89,11 @@ pub enum ChatEvent {
     Change {
         change: crate::changes::Change,
     },
+    /// 走了一步（请求一次模型，主控和子 Agent 共用一个计数）：used 是已走步数，limit 是当前步数上限（含「再给」加上的）。小球进度环用
+    Step {
+        used: u64,
+        limit: u64,
+    },
     /// 预算用满（kind：tokens / steps），任务暂停，等用户选「再给一些」或「停止」，答案也走 answer_ask（allow = 再给）
     Budget {
         ask: u64,

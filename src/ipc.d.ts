@@ -311,6 +311,8 @@ export type ChatEvent_Deserialize =
 { type: "tool"; call: string; agent: string; name: string; arg: string; status: string; result: string; path?: string | null; memory_id?: number | null; agent_id?: string | null } | 
 /**  主控把一步交给别的 Agent：界面上是「多 Agent 计划卡」的一行。status：wait（排队）/ run / done / err；tokens 是这一步（子 Agent）用掉的 */
 { type: "team"; call: string; agent_id: string; agent: string; task: string; model: string; model_id: number; status: string; tokens: number; prompt: number; completion: number; cost?: number | null } | { type: "handoff"; from_call: string; to_call: string; from: string; to: string; count: number; unit: string; cost?: number | null } | { type: "cost"; amount?: number | null } | { type: "change"; change: Change_Deserialize } | 
+/**  走了一步（请求一次模型，主控和子 Agent 共用一个计数）：used 是已走步数，limit 是当前步数上限（含「再给」加上的）。小球进度环用 */
+{ type: "step"; used: number; limit: number } | 
 /**  预算用满（kind：tokens / steps），任务暂停，等用户选「再给一些」或「停止」，答案也走 answer_ask（allow = 再给） */
 { type: "budget"; ask: number; kind: string; used: number; limit: number; more: number } | 
 /**  需要用户确认（发送、删除、写文件等）。界面显示确认卡片，用户的选择通过 answer_ask 传回 */
@@ -327,6 +329,8 @@ export type ChatEvent_Serialize =
 { type: "tool"; call: string; agent: string; name: string; arg: string; status: string; result: string; path?: string; memory_id?: number; agent_id?: string } | 
 /**  主控把一步交给别的 Agent：界面上是「多 Agent 计划卡」的一行。status：wait（排队）/ run / done / err；tokens 是这一步（子 Agent）用掉的 */
 { type: "team"; call: string; agent_id: string; agent: string; task: string; model: string; model_id: number; status: string; tokens: number; prompt: number; completion: number; cost: number | null } | { type: "handoff"; from_call: string; to_call: string; from: string; to: string; count: number; unit: string; cost: number | null } | { type: "cost"; amount: number | null } | { type: "change"; change: Change_Serialize } | 
+/**  走了一步（请求一次模型，主控和子 Agent 共用一个计数）：used 是已走步数，limit 是当前步数上限（含「再给」加上的）。小球进度环用 */
+{ type: "step"; used: number; limit: number } | 
 /**  预算用满（kind：tokens / steps），任务暂停，等用户选「再给一些」或「停止」，答案也走 answer_ask（allow = 再给） */
 { type: "budget"; ask: number; kind: string; used: number; limit: number; more: number } | 
 /**  需要用户确认（发送、删除、写文件等）。界面显示确认卡片，用户的选择通过 answer_ask 传回 */
