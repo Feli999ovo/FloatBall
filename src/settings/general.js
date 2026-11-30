@@ -1,6 +1,6 @@
 import { $, invoke, jslog, mutable, T, toast } from "./state.js";
 
-/* ───────── 通用：更新、诊断包 ───────── */
+/* ───────── 通用：更新、悬浮球回收站、诊断包 ───────── */
 
 let info = null;
 
@@ -32,8 +32,31 @@ export function renderUpdate(next) {
   $("updNotes").hidden = !i.page && !i.notes;
 }
 
+/** 回收站大小：「12 个文件 · 3.4 MB」，没有文件写「空」 */
+export function trashSize(t) {
+  if (!t || !t.files) return "空";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let n = t.bytes;
+  let u = 0;
+  while (n >= 1024 && u < units.length - 1) {
+    n /= 1024;
+    u++;
+  }
+  const num = u === 0 ? String(n) : n.toFixed(1).replace(/\.0$/, "");
+  return `${t.files} 个文件 · ${num} ${units[u]}`;
+}
+
+async function renderTrash() {
+  try {
+    $("trashSize").textContent = trashSize(await invoke("trash_info"));
+  } catch (e) {
+    jslog(e);
+  }
+}
+
 export async function renderGeneral() {
   $("updAuto").setAttribute("aria-checked", mutable.cfg ? mutable.cfg.update_check !== false : true);
+  renderTrash();
   try {
     renderUpdate(await invoke("update_status"));
   } catch (e) {
@@ -78,6 +101,9 @@ export function initGeneral() {
       renderUpdate({ ...info, state: "available", progress: null });
       toast(String(e));
     }
+  });
+  $("trashGo").addEventListener("click", () => {
+    invoke("open_trash").catch((e) => toast(`打开失败：${e}`));
   });
   $("diagGo").addEventListener("click", async () => {
     const b = $("diagGo");

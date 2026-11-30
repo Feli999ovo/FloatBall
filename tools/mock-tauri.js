@@ -313,6 +313,12 @@
         if (typeof a.updateCheck !== "boolean") throw new Error("缺少 updateCheck 开关值");
         st.cfg.update_check = a.updateCheck;
         return null;
+      // 悬浮球回收站：st.trash 定大小（默认空），open_trash 记次数
+      case "trash_info":
+        return { files: 0, bytes: 0, ...(st.trash || {}) };
+      case "open_trash":
+        st.trashOpens = (st.trashOpens || 0) + 1;
+        return null;
       case "diag_export":
         st.diagExports = (st.diagExports || 0) + 1;
         if (st.diagFail) throw st.diagFail;

@@ -37,6 +37,8 @@ macro_rules! floatball_commands {
             commands::routine::routine_done,
             commands::changes::undo_change,
             commands::changes::list_changes,
+            commands::changes::trash_info,
+            commands::changes::open_trash,
             commands::chat::answer_ask,
             commands::chat::save_perm,
             commands::config::list_models,

@@ -723,6 +723,38 @@ pub fn prune_dirs(root: &Path, now: SystemTime) {
     }
 }
 
+/// 悬浮球回收站里有多少文件、一共多大（设置「通用」页显示）
+#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct TrashInfo {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// 递归统计回收站里的文件数和总大小。目录不存在或读不了的部分按 0 算，不报错；
+/// 不跟随符号链接（链接本身算一个文件）
+pub fn trash_info(dir: &Path) -> TrashInfo {
+    let mut info = TrashInfo::default();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else {
+                info.files += 1;
+                info.bytes += meta.len();
+            }
+        }
+    }
+    info
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -866,6 +898,25 @@ mod tests {
         prune_dirs(dir.path(), modified + RETENTION + Duration::from_secs(1));
         assert!(!old.exists());
         assert!(file.exists());
+    }
+
+    #[test]
+    fn trash_info_counts_nested_files_and_missing_dir_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let trash = dir.path().join("回收站");
+        assert_eq!(trash_info(&trash), TrashInfo { files: 0, bytes: 0 });
+        fs::create_dir_all(trash.join("子目录").join("更深")).unwrap();
+        assert_eq!(trash_info(&trash), TrashInfo { files: 0, bytes: 0 });
+        fs::write(trash.join("a.txt"), "12345").unwrap();
+        fs::write(trash.join("子目录").join("b.txt"), "中文").unwrap();
+        fs::write(trash.join("子目录").join("更深").join("c"), [0u8; 1000]).unwrap();
+        assert_eq!(
+            trash_info(&trash),
+            TrashInfo {
+                files: 3,
+                bytes: 5 + "中文".len() as u64 + 1000
+            }
+        );
     }
 
     /// 一个数据目录：history.db 用 Store 建好（和真实启动顺序一样），改动备份、回收站都在里面
