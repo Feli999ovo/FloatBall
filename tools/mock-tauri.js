@@ -618,6 +618,44 @@
           setTimeout(() => ch.onmessage({ type: "error", message: "还没有填 API Key。右键小球 → 设置 → 模型。" }), 50);
           return null;
         }
+        // 小球进度环：__mock.progressProbe = { limit: 10 }（limit 为 0 = 不发步数，转圈）。
+        // 每次提问在 __mock.progressRuns 里留一个遥控：step(n) 走到第 n 步、ask() 弹确认卡、done() 完成；
+        // progressProbe.auto = true 时自己跑「开始 → 走 3 步 → 完成」
+        if (st.progressProbe) {
+          const runs = (st.progressRuns ||= []),
+            limit = st.progressProbe.limit,
+            askId = 95 + runs.length,
+            call = "prog-" + runs.length;
+          const send = (e) => {
+            if (st.cancelled !== a.id) ch.onmessage(e);
+          };
+          const pill = (status, result = "") =>
+            send({ type: "tool", call, agent: "主控", name: "写入文件", arg: "周报.txt", status, result });
+          const ctl = {
+            step: (used) => limit && send({ type: "step", used, limit }),
+            ask: () => {
+              pill("wait");
+              send({ type: "ask", ask: askId, call, kind: "写入", desc: "写入周报.txt", scope: "周报", hi: false });
+            },
+            done: () => {
+              send({ type: "delta", text: "做完了" });
+              send({ type: "done" });
+            },
+          };
+          (st.pendingAnswers ||= {})[askId] = () => pill("done", "已写入周报.txt");
+          runs.push(ctl);
+          if (st.progressProbe.auto) {
+            let n = 0;
+            const tick = () => {
+              if (n < 3) {
+                ctl.step(++n);
+                setTimeout(tick, 400);
+              } else ctl.done();
+            };
+            setTimeout(tick, 50);
+          }
+          return null;
+        }
         if (st.routineProbe && q === st.routineProbe) {
           st.lastRoutineAllow = a.preAllow;
           const pre = a.preAllow.includes("写入");
