@@ -1,4 +1,4 @@
-"""设置「通用」页：自动更新（有更新 / 无更新 / 检查失败 / 安装失败）和导出诊断包。"""
+"""设置「通用」页：自动更新（有更新 / 无更新 / 检查失败 / 安装失败）、悬浮球回收站和导出诊断包。"""
 import os
 
 import pytest
@@ -117,6 +117,28 @@ async def test_export_diagnostics(b, base_url):
         await sp.screenshot(path=f"{OUT}/28_settings_general_diag.png")
         await sp.evaluate("__mock.diagFail = '建不了文件'"); await sp.click("#diagGo"); await sp.wait_for_timeout(150)
         check("导出失败" in await sp.inner_text("#toast") and not await sp.is_disabled("#diagGo"), "导出失败时说明，按钮恢复")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()
+
+
+async def test_trash_size_and_open_folder(b, base_url):
+    ctx, sp, errs = await open_general(b, base_url, "window.__mock.trash = { files: 12, bytes: 3565158 };")
+    try:
+        check(await sp.inner_text("#trashT") == "悬浮球回收站", "有「悬浮球回收站」块")
+        check("Agent 删除的文件放在这里，不会自动清空" in await sp.inner_text("#trashL"), "说明回收站放什么、不会自动清空")
+        size = await sp.inner_text("#trashSize")
+        check(size == "12 个文件 · 3.4 MB", f"打开通用页时显示大小 {size!r}")
+        check((await sp.evaluate("__mock.calls")).count("trash_info") == 1, "打开通用页时读一次大小")
+        box = await sp.locator("section[aria-labelledby=trashT]").bounding_box()
+        await sp.screenshot(path=f"{OUT}/43_settings_general_trash.png", clip={"x": 0, "y": box["y"] - 12, "width": 480, "height": box["height"] + 24})
+        check(await sp.inner_text("#trashGo") == "打开文件夹", "有「打开文件夹」按钮")
+        check((await sp.evaluate("__mock.trashOpens")) is None, "没点不打开")
+        await sp.click("#trashGo"); await sp.wait_for_timeout(100)
+        check((await sp.evaluate("__mock.trashOpens")) == 1, "点「打开文件夹」调 open_trash")
+        await sp.evaluate("__mock.trash = { files: 0, bytes: 0 }")
+        await sp.click(".x-tabs button:has-text('外观')"); await sp.click(".x-tabs button:has-text('通用')"); await sp.wait_for_timeout(150)
+        check(await sp.inner_text("#trashSize") == "空", "回收站没有文件时写「空」")
         check(not errs, f"没有脚本错误 {errs}")
     finally:
         await ctx.close()

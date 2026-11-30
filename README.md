@@ -142,7 +142,7 @@ macOS 首次截屏提问时，还需在「系统设置 → 隐私与安全性 �
 | 设置 | `~/Library/Application Support/com.floatball.desktop/config.json` | `安装目录\data\config.json` |
 | 对话历史 | 同目录的 `history.db` | `安装目录\data\history.db` |
 | 文件改动清单 | `history.db` 里；修改前的备份在同目录的 `改动备份`，7 天后连同记录一起清理 | `安装目录\data\` 下同名 |
-| 删掉的文件 | 同目录的 `回收站`，不自动清空 | `安装目录\data\回收站` |
+| 删掉的文件 | 同目录的 `回收站`，不自动清空；设置 → 通用 可以看大小、打开文件夹 | `安装目录\data\回收站`；设置 → 通用 可以看大小、打开文件夹 |
 
 Windows 卸载时勾选「删除应用程序数据」会删除 `data`、API Key 和 MCP 服务器的密钥；不勾选则保留，供重装后继续使用。升级不会删除数据。
 

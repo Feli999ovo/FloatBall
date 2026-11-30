@@ -61,6 +61,13 @@ export const commands = {
 	 *  重启后打开历史对话时用它恢复收据里的改动清单和撤回按钮；status 说明能不能撤回。
 	 */
 	listChanges: (task: string, options?: InvokeOptions) => __TAURI_INVOKE<Change_Serialize[]>("list_changes", { task }, options),
+	/**  设置「通用」页：悬浮球回收站（数据目录/回收站）里有多少文件、多大。目录不存在时是 0/0 */
+	trashInfo: (options?: InvokeOptions) => __TAURI_INVOKE<TrashInfo>("trash_info", undefined, options),
+	/**
+	 *  设置「通用」页「打开文件夹」：用系统文件管理器打开悬浮球回收站（不存在先建）。
+	 *  只打开这个固定目录，不收路径参数
+	 */
+	openTrash: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_trash", undefined, options),
 	/**  确认卡片上的选择 */
 	answerAsk: (ask: number, answer: Answer_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("answer_ask", { ask, answer }, options),
 	/**  权限页：撤销一条「总是允许」、开关「离开电脑时暂停敏感操作」 */
@@ -795,6 +802,12 @@ export type Term = {
 export type TextFile = {
 	name: string,
 	text: string,
+};
+
+/**  悬浮球回收站里有多少文件、一共多大（设置「通用」页显示） */
+export type TrashInfo = {
+	files: number,
+	bytes: number,
 };
 
 /**  给设置页看的更新状态 */
