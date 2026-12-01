@@ -338,7 +338,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 `$l.Add_MouseDown({ `$d = New-Object System.Windows.Forms.DataObject; `$c = New-Object System.Collections.Specialized.StringCollection; [void]`$c.Add('$file'); `$d.SetFileDropList(`$c); [void]`$l.DoDragDrop(`$d, 'Copy') })
 `$f.Controls.Add(`$l); [void]`$f.ShowDialog()
 "@ | Set-Content -Encoding UTF8 $drag
-    $dp = Start-Process powershell -ArgumentList @('-STA', '-NoProfile', '-File', "`"$drag`"") -PassThru
+    $dp = Start-Process powershell -ArgumentList @('-STA', '-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$drag`"") -PassThru
     Start-Sleep -Seconds 3
     $dw = [Audit.W]::WindowsOf([uint32]$dp.Id)
     if ($dw.Count -gt 0) {
@@ -370,20 +370,22 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   Scene 's12_对话卡片回答' '展开后提问：卡片里流式回答' 'wide' 25 3500 { AskQ 'hello'; M 'sent' }
   Ensure-Collapsed; Start-Sleep -Milliseconds 800
 
-  Scene 's13_思考到完成' '提问后收起：思考（等首字）→ 吐字 → 完成 hop' 'orb' 30 6500 { AskQ 'slow please'; M 'sent'; Start-Sleep -Milliseconds 300; Esc; M 'collapsed' }
+  # 收起用 Alt+Space（唤起/收起快捷键）：程序里 Esc 在生成中是「停止」，不是收起（window-glass.js keydown）
+  function Fold { TypeText '% '; Start-Sleep -Milliseconds 150; MoveTo 120 700; if (-not (Ball)) { Start-Sleep -Milliseconds 600 } }
+  Scene 's13_思考到完成' '提问后收起：思考（等首字）→ 吐字 → 完成 hop' 'orb' 30 6500 { AskQ 'slow please'; M 'sent'; Start-Sleep -Milliseconds 300; M 'collapsed'; Fold }
   Ensure-Collapsed; Start-Sleep -Milliseconds 1000
 
-  Scene 's14_出错' '模型返回 500：出错表情' 'orb' 30 4500 { AskQ 'fail please'; M 'sent'; Start-Sleep -Milliseconds 400; Esc; M 'collapsed' }
+  Scene 's14_出错' '模型返回 500：出错表情' 'orb' 30 4500 { AskQ 'fail please'; M 'sent'; Start-Sleep -Milliseconds 400; M 'collapsed'; Fold }
   Ensure-Collapsed; Start-Sleep -Milliseconds 2000
 
   Scene 's15_等确认_卡片' '要删文件：确认卡' 'wide' 25 3000 { AskQ 'delete the dup file'; M 'sent' }
   Shot 's15_确认卡'
-  Scene 's15b_等确认_小球' '确认卡没处理就收起：小球「等你」+「!」' 'orb' 30 3000 { M 'esc'; Esc }
+  Scene 's15b_等确认_小球' '确认卡没处理就收起：小球「等你」+「!」' 'orb' 30 3000 { M 'esc'; Fold }
   Reset-App
 
   Scene 's16_多Agent卡' '多 Agent：主控分给研究员和写手' 'wide' 25 4500 { AskQ 'team report please'; M 'sent' }
   Shot 's16_多Agent卡'
-  Scene 's16b_工作与进度环' '多 Agent 跑着时收起：工作中、进度环、完成' 'orb' 30 9000 { M 'esc'; Esc }
+  Scene 's16b_工作与进度环' '多 Agent 跑着时收起：工作中、进度环、完成' 'orb' 30 9000 { M 'esc'; Fold }
   Reset-App
 
   Scene 's17_悬停入口' '指针停在球上：弹出快捷小泡' 'wide' 25 2500 { MoveTo ($BX - 200) $BY; Start-Sleep -Milliseconds 200; M 'onto'; Glide ($BX - 200) $BY $BX $BY 300 }
@@ -391,17 +393,17 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
   Scene 's18_截屏提问' 'Alt+S：截屏选区' 'full' 12 2500 { MoveTo 300 300; M 'key'; TypeText '%s' }
   Shot 's18_截屏提问'
-  Esc; Start-Sleep -Milliseconds 800; Esc; Start-Sleep -Milliseconds 600; Ensure-Collapsed
+  Reset-App   # 截图留在输入框里，Esc 收不干净：重启，让共享弧在收起的小球上看
 
   if (Want 's19') {
     TypeText '%+s'; Start-Sleep -Seconds 2; Shot 's19_共享来源选择'
     $sr = MainRect
     if ($sr -and $sr[2] -ge 300) {
       $scale = $sr[2] / 364.0
-      Scene 's19_共享屏幕弧' '选「整个屏幕」开始共享：球外的共享弧' 'orb' 30 3000 { M 'pick'; Click ($sr[0] + [int](102 * $scale)) ($sr[1] + [int](199 * $scale)); MoveTo 120 700 }
+      Scene 's19_共享屏幕弧' '选「整个屏幕」开始共享：收起后球外的共享弧' 'orb' 30 3500 { M 'pick'; Click ($sr[0] + [int](102 * $scale)) ($sr[1] + [int](199 * $scale)); Start-Sleep -Milliseconds 600; M 'fold'; Fold }
       Shot 's19_共享中'
     } else { Note 's19' '共享来源选择器没有展开，跳过' }
-    TypeText '%+s'; Start-Sleep -Milliseconds 400; Esc; Start-Sleep -Milliseconds 600; Ensure-Collapsed
+    TypeText '%+s'; Start-Sleep -Milliseconds 400; Reset-App
   }
 
   Scene 's20_定时任务' '右键 → 定时任务' 'wide' 25 2500 { RClick $BX $BY; Start-Sleep -Milliseconds 900; for ($k = 0; $k -lt 8; $k++) { Key 0x28 }; M 'enter'; Key 0x0D }
