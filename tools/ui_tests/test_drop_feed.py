@@ -1,0 +1,100 @@
+from ui_support import OUT, check
+
+# 小球中心（窗口里的 CSS 像素）、眼睛偏移、呼吸层的缩放、文件卡
+STATE = """(() => { const o = document.querySelector('#orb'), r = o.getBoundingClientRect(), b = getComputedStyle(o.querySelector('.breath')).transform,
+    m = b.match(/matrix\\(([^,]+),[^,]+,[^,]+,([^,]+)/), c = document.querySelector('#feedCard');
+    return { cls: o.className, cx: r.left + r.width / 2, cy: r.top + r.height / 2, w: innerWidth, h: innerHeight,
+             lx: parseFloat(o.style.getPropertyValue('--lx')) || 0, ly: parseFloat(o.style.getPropertyValue('--ly')) || 0,
+             sx: m ? parseFloat(m[1]) : 1, sy: m ? parseFloat(m[2]) : 1, card: c.classList.contains('on'), cardOp: getComputedStyle(c).opacity,
+             pos: __mock.pos, open: S.open, chips: [...document.querySelectorAll('#attach .chip span')].map((s) => s.textContent),
+             ph: document.querySelector('#ask').placeholder }; })()"""
+
+# Windows 上程序自己发 filedrop；位置是窗口客户区里的物理像素（测试页 devicePixelRatio = 2）
+EMIT = "([t, x, y, paths]) => __emit('filedrop', { type: t, paths, position: { x: x * 2, y: y * 2 } })"
+
+
+async def emit(pg, t, x=0, y=0, paths=None):
+    await pg.evaluate(EMIT, [t, x, y, paths or []])
+
+
+async def test_drop_file_on_orb(orb_page):
+    """拖文件到小球上：变大睁眼、眼睛盯着文件、放下吞一口后文件进附件；离开时恢复；展开时也能拖"""
+    pg, shot, errs = orb_page
+    s0 = await pg.evaluate(STATE)
+    check(s0["w"] == 96 and "s-feed" not in s0["cls"], f"收起时窗口是小球大小 {s0['w']}")
+    p0 = dict(s0["pos"])
+
+    # 1 文件从左下进来：窗口扩成以小球为中心的方块（小球在屏幕上不动），球变大、眼睛看向左下
+    await emit(pg, "enter", s0["cx"] - 30, s0["cy"] + 30, ["/Users/j/季度复盘.txt"])
+    await pg.wait_for_timeout(700)
+    s = await pg.evaluate(STATE)
+    check("s-feed" in s["cls"], f"文件进来小球进入喂食状态 {s['cls']}")
+    check(s["w"] == 220 and s["h"] == 220, f"窗口扩成 220 方块放得下涟漪和文件卡 {s['w']}x{s['h']}")
+    check(abs((s["pos"]["x"] + s["cx"]) - (p0["x"] + s0["cx"])) < 1 and abs((s["pos"]["y"] + s["cy"]) - (p0["y"] + s0["cy"])) < 1,
+          f"扩窗口时小球在屏幕上不动 {p0}→{s['pos']}")
+    check(abs(s["sx"] - 1.25) < 0.02 and abs(s["sy"] - 1.25) < 0.02, f"球变大到 1.25 倍（照原型） {s['sx']},{s['sy']}")
+    check(s["card"] and s["cardOp"] == "1", "文件卡跟着指针出现")
+    check(s["lx"] < -1 and s["ly"] > 1, f"眼睛朝左下看文件 {s['lx']},{s['ly']}")
+    eye = await pg.evaluate("(() => { const e = getComputedStyle(document.querySelector('#orb .eye.l')); return [parseFloat(e.width), parseFloat(e.height)]; })()")
+    check(all(abs(v - 14.4) < 0.1 for v in eye), f"睁圆眼（原型 16px × 0.9） {eye}")
+    await shot("drop_feed_near")
+
+    # 2 文件挪到右上：眼睛跟过去；靠近时摆幅更大
+    await emit(pg, "over", s["cx"] + 25, s["cy"] - 25)
+    await pg.wait_for_timeout(600)
+    s2 = await pg.evaluate(STATE)
+    check(s2["lx"] > 1 and s2["ly"] < -1, f"眼睛跟着文件转到右上 {s2['lx']},{s2['ly']}")
+    check(abs(s2["lx"]) > 4, f"靠近时眼睛摆得更大（原型 9 → 8.1） {s2['lx']}")
+
+    # 3 拖走：恢复原样，窗口缩回小球大小、回到原位
+    await emit(pg, "leave")
+    await pg.wait_for_timeout(700)
+    s3 = await pg.evaluate(STATE)
+    check("s-feed" not in s3["cls"] and not s3["card"], f"离开后小球恢复 {s3['cls']}")
+    check(s3["w"] == 96 and s3["pos"] == p0, f"离开后窗口缩回原位 {s3['w']} {s3['pos']}")
+    check(s3["lx"] == 0 and s3["ly"] == 0, "离开后眼睛回正")
+    await pg.wait_for_timeout(500)
+    check(abs((await pg.evaluate(STATE))["sx"] - 1) < 0.05, "离开后球回到原来大小")
+
+    # 4 再拖进来放下：文件飞进球心 → 大口吞 → 消化打嗝 → 附件出现、展开对话
+    await emit(pg, "enter", s0["cx"] - 30, s0["cy"] + 30, ["/Users/j/季度复盘.txt"])
+    await pg.wait_for_timeout(600)
+    c = await pg.evaluate(STATE)
+    await emit(pg, "drop", c["cx"] - 20, c["cy"] + 20, ["/Users/j/季度复盘.txt"])
+    t0 = await pg.evaluate("performance.now()")
+    await emit(pg, "drop", c["cx"] - 20, c["cy"] + 20, ["/Users/j/季度复盘.txt"])  # 重复的事件不算第二次
+    await pg.wait_for_timeout(150)
+    fly = await pg.evaluate("document.querySelector('#feedCard').getAnimations().length")
+    check(fly == 1, f"放下后文件卡沿弧线飞向球心 {fly}")
+    await pg.wait_for_timeout(450)  # 450ms 飞完
+    g = await pg.evaluate(STATE)
+    check("gulp" in g["cls"] and "eat" in g["cls"] and not g["card"], f"文件飞进球心后吞一口 {g['cls']}")
+    await pg.screenshot(path=f"{OUT}/drop_feed_gulp.png", omit_background=True)
+    await pg.wait_for_timeout(max(0, 1350 - int(await pg.evaluate("performance.now()") - t0)))
+    d = await pg.evaluate(STATE)
+    check("digest" in d["cls"] and "happy" in d["cls"] and "gulp" not in d["cls"], f"吞下后消化、眯眼笑 {d['cls']}")
+    check(d["chips"] == [], "动画放完之前附件还没出现")
+    await pg.wait_for_timeout(1200)
+    e = await pg.evaluate(STATE)
+    check(not any(k in e["cls"].split() for k in ("gulp", "eat", "digest", "happy")), f"吞完表情恢复 {e['cls']}")
+    check(e["chips"] == ["季度复盘.txt"], f"吞完文件进附件（只进一次） {e['chips']}")
+    check(e["open"] and e["ph"] == "拿它做什么？", "吞完展开对话问拿它做什么")
+    calls = await pg.evaluate("__mock.calls.filter((c) => c === 'read_text_file').length")
+    check(calls == 1, f"重复的 drop 只读一次文件 {calls}")
+    await shot("drop_feed_attached")
+
+    # 5 展开状态（卡片开着）也能拖：不扩窗口，照样吞一口进附件
+    await pg.wait_for_timeout(600)
+    o = await pg.evaluate(STATE)
+    await emit(pg, "enter", o["cx"] + 110, o["cy"] - 70, ["/Users/j/notes.md"])
+    await pg.wait_for_timeout(400)
+    o2 = await pg.evaluate(STATE)
+    check("s-feed" in o2["cls"] and o2["w"] == o["w"] and o2["h"] == o["h"], f"展开时文件进来不改窗口大小 {o['w']}x{o['h']}→{o2['w']}x{o2['h']}")
+    check(o2["card"] and o2["lx"] > 0 and o2["ly"] < 0, f"展开时眼睛也盯着文件（右上） {o2['lx']},{o2['ly']}")
+    await shot("drop_feed_open")
+    await emit(pg, "drop", o["cx"] + 100, o["cy"] - 60, ["/Users/j/notes.md"])
+    await pg.wait_for_timeout(2200)
+    o3 = await pg.evaluate(STATE)
+    check(o3["chips"] == ["季度复盘.txt", "notes.md"], f"展开时放下的文件也进附件 {o3['chips']}")
+    check(o3["open"], "展开状态保持")
+    check(not errs, f"没有前端报错 {errs}")

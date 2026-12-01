@@ -66,8 +66,10 @@ arboard = "3"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry"] }
 
-# process-wrap 的 CreationFlags 用的是 windows 0.62 的类型（CREATE_NO_WINDOW）
-windows_threading = { package = "windows", version = "0.62", default-features = false, features = ["Win32_System_Threading"] }
+# windows 0.62：process-wrap 的 CreationFlags 用它的类型（CREATE_NO_WINDOW）；
+# 拖文件到小球上的 OLE 拖放（filedrop.rs）也用它，和 wry 同一个版本，不多编一份。#[implement] 宏要直接依赖 windows-core
+windows62 = { package = "windows", version = "0.62", default-features = false, features = ["Win32_System_Threading", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.62"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.61"
