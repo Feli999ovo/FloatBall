@@ -124,7 +124,7 @@ async def s17(r): await r.move(BX - 200, BY); await r.sleep(200); r.mark("onto")
 async def s18(r): await r.move(300, 300); r.mark("key"); await r.js_click("#shotBtn")
 async def s19(r):
     await r.js_click("#shareBtn"); await r.sleep(1200)
-    await r.js_click(".x-shpk-scr"); await r.sleep(300); r.mark("pick"); await r.js_click("[data-b=go]"); await r.move(120, 700)
+    r.mark("pick"); await r.js_click(".x-scp [data-b=screen]"); await r.move(120, 700)   # 原型模拟 macOS 系统选择器「共享整个屏幕」
 async def s20(r): await r.click(BX, BY, "right"); await r.sleep(900); r.mark("enter"); await r.js_click("#menu [data-act=routines]")
 async def s21(r):
     await r.js_click("#chatBtn"); await r.sleep(1200); await r.js_click("#chatMore"); await r.sleep(400)
@@ -189,7 +189,7 @@ async def main():
                 for i, t in enumerate(tabs):
                     await page.click(f".x-tabs [data-tab={t}]"); await page.wait_for_timeout(700)
                     await page.screenshot(path=os.path.join(out, "shots", f"s23_设置_{i + 1}_{t}.png"))
-            print("ok", sid, n, "帧", err or "")
+            print("ok", sid, n, "帧", err or "", flush=True)
         await b.close()
 
 
