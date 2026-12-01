@@ -73,7 +73,9 @@ export function setDock(side) {
 let inside = false;
 
 export async function peel(out) {
-  jslog(`[临时诊断] peel(${out}) docked=${docked} open=${S.open} morphing=${mutable.morphing} peek=${!!peekBox} hv=${hv.shown} inside=${inside}`); // TEMP-DIAG
+  jslog(
+    `[临时诊断] peel(${out}) docked=${docked} open=${S.open} morphing=${mutable.morphing} peek=${!!peekBox} hv=${hv.shown} inside=${inside}`,
+  ); // TEMP-DIAG
   if (!docked || S.open || mutable.morphing || peekBox || hv.shown) return;
   if (orb.classList.contains("peel") === out) return;
   const p = await winPos();

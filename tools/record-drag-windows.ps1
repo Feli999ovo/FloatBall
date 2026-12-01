@@ -92,56 +92,32 @@ public static class DragRec {
   public static string[] Meta;
 
   // 一边拖一边录：区域 (x,y,w,h)（物理像素），约 fps 帧/秒，录 ms 毫秒。
-  // 第 downAt 毫秒在 (x0,y0) 按下，之后每 stepMs 毫秒挪一步、共 n 步走完 (dx,dy)，最后一步后马上松开（甩出去）。
-  // 每帧记下时间、光标和小球窗口的位置。
+  // 第 downAt 毫秒在 (x0,y0) 按下，80ms 后每 stepMs 毫秒挪一步、共 n 步走完 (dx,dy)，最后一步同时松开（甩出去）。
+  // 每帧记下时间、光标和小球窗口的位置，最后一列是拖动进行到第几步（-1 没按下，0 按下，1..n-1 第几步，n+1 已松开）
   public static int Record(int x, int y, int w, int h, int fps, int ms, uint pid,
                            int x0, int y0, int dx, int dy, int n, int stepMs, int downAt) {
-    W = w; H = h;
-    int max = ms * fps / 1000 + 4;
-    Frames = new byte[max][];
-    Meta = new string[max];
-    IntPtr hwnd = MainWindowOf(pid);
-    IntPtr scr = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(scr), bmp = CreateCompatibleBitmap(scr, w, h);
-    IntPtr old = SelectObject(mem, bmp);
-    var bi = new BITMAPINFOHEADER();
-    bi.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER)); bi.biWidth = w; bi.biHeight = -h; bi.biPlanes = 1; bi.biBitCount = 32;
-    timeBeginPeriod(1);
-    int k = 0, step = -1;   // step -1 = 还没按下；0..n = 已挪到第几步；n+1 = 已松开
-    var sw = Stopwatch.StartNew();
-    try {
-      SetCursorPos(x0, y0);
-      while (sw.ElapsedMilliseconds < ms && k < max) {
-        long t = sw.ElapsedMilliseconds;
-        // 鼠标：按时间推进
-        if (step == -1 && t >= downAt) { Down(); step = 0; }
-        while (step >= 0 && step < n && t >= downAt + 80 + (long)(step + 1) * stepMs) {
-          step++;
-          SetCursorPos(x0 + dx * step / n, y0 + dy * step / n);
-          if (step == n) { Up(); step = n + 1; }
-        }
-        // 截一帧
-        if (t >= (long)k * 1000 / fps) {
-          BitBlt(mem, 0, 0, w, h, scr, x, y, 0x00CC0020);
-          var buf = new byte[w * h * 4];
-          GetDIBits(mem, bmp, 0, (uint)h, buf, ref bi, 0);
-          POINT c; GetCursorPos(out c);
-          RECT r; GetWindowRect(hwnd, out r);
-          Frames[k] = buf;
-          Meta[k] = string.Format("{0},{1},{2},{3},{4},{5},{6},{7},{8}", k, t, c.X, c.Y, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, step);
-          k++;
-        }
-        Sleep(1);
-      }
-      if (step >= 0 && step <= n) Up();
-    } finally {
-      timeEndPeriod(1);
-      SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, scr);
+    var plan = new int[(n + 2) * 4];
+    plan[0] = 0; plan[1] = 0; plan[2] = x0; plan[3] = y0;
+    plan[4] = downAt; plan[5] = 1; plan[6] = x0; plan[7] = y0;
+    for (int i = 1; i <= n; i++) {
+      int o = (i + 1) * 4;
+      plan[o] = downAt + 80 + i * stepMs; plan[o + 1] = i == n ? 2 : 0; plan[o + 2] = x0 + dx * i / n; plan[o + 3] = y0 + dy * i / n;
+    }
+    int k = RecordPlan(x, y, w, h, fps, ms, pid, plan);
+    // 计划里的第几个动作 → 第几步
+    for (int i = 0; i < k; i++) {
+      int c = Meta[i].LastIndexOf(',');
+      int ev = int.Parse(Meta[i].Substring(c + 1));
+      int step = ev <= 0 ? -1 : ev - 1 >= n ? n + 1 : ev - 1;
+      Meta[i] = Meta[i].Substring(0, c + 1) + step;
     }
     return k;
   }
 
-  // 按计划动鼠标、同时录：plan 每 4 个数一组 (毫秒, 动作, x, y)，动作 0 = 挪光标、1 = 按下、2 = 松开；
+  // 按计划动鼠标、同时录：plan 每 4 个数一组 (毫秒, 动作, x, y)，动作 0 = 挪光标、1 = 按下、2 = 松开（都先把光标放到 x,y）。
+  // 鼠标在另一个线程里按时间走，不等截屏：截一帧要几十毫秒，放在同一个循环里光标会几步并成一步跳，拖动线程采到的样本就少了。
   // 每帧记下时间、光标、小球窗口的位置，以及做到了计划里的第几个动作（-1 = 还没开始）
+  static volatile int planEv;
   public static int RecordPlan(int x, int y, int w, int h, int fps, int ms, uint pid, int[] plan) {
     W = w; H = h;
     int max = ms * fps / 1000 + 4;
@@ -153,20 +129,27 @@ public static class DragRec {
     var bi = new BITMAPINFOHEADER();
     bi.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER)); bi.biWidth = w; bi.biHeight = -h; bi.biPlanes = 1; bi.biBitCount = 32;
     timeBeginPeriod(1);
-    int k = 0, ev = -1, n = plan.Length / 4;
+    int k = 0, n = plan.Length / 4;
+    planEv = -1;
     bool down = false;
     var sw = Stopwatch.StartNew();
+    var mouse = new System.Threading.Thread(() => {
+      for (int e = 0; e < n; e++) {
+        while (sw.ElapsedMilliseconds < plan[e * 4]) Sleep(1);
+        int a = plan[e * 4 + 1];
+        SetCursorPos(plan[e * 4 + 2], plan[e * 4 + 3]);
+        if (a == 1) { Down(); down = true; }
+        else if (a == 2) { Up(); down = false; }
+        planEv = e;
+      }
+    });
+    mouse.Priority = System.Threading.ThreadPriority.Highest;
+    mouse.Start();
     try {
       while (sw.ElapsedMilliseconds < ms && k < max) {
         long t = sw.ElapsedMilliseconds;
-        while (ev + 1 < n && t >= plan[(ev + 1) * 4]) {
-          ev++;
-          int a = plan[ev * 4 + 1], px = plan[ev * 4 + 2], py = plan[ev * 4 + 3];
-          if (a == 0) SetCursorPos(px, py);
-          else if (a == 1) { SetCursorPos(px, py); Down(); down = true; }
-          else { SetCursorPos(px, py); Up(); down = false; }
-        }
         if (t >= (long)k * 1000 / fps) {
+          int ev = planEv;
           BitBlt(mem, 0, 0, w, h, scr, x, y, 0x00CC0020);
           var buf = new byte[w * h * 4];
           GetDIBits(mem, bmp, 0, (uint)h, buf, ref bi, 0);
@@ -178,6 +161,7 @@ public static class DragRec {
         }
         Sleep(1);
       }
+      mouse.Join();
       if (down) Up();
     } finally {
       timeEndPeriod(1);
