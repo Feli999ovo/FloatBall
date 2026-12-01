@@ -10,10 +10,11 @@
 <div id="app">
   <!-- 顶栏：小球 + 胶囊输入框（展开时） -->
   <div id="bar">
-    <div class="cap"><i class="cap-body"></i><i class="cap-glass"></i></div>
+    <div class="cap"><canvas class="cap-lens" aria-hidden="true"></canvas><i class="cap-body"></i><i class="cap-glass"></i></div>
     <div id="orb" class="s-idle" role="button" tabindex="0" aria-label="悬浮球：点一下打开，拖动换位置，右键更多">
       <div class="float"><div class="breath">
-        <div class="body"><i class="disp"></i><i class="hl"></i><i class="caus"></i></div>
+        <i class="shade" aria-hidden="true"></i>
+        <div class="body"><canvas class="lens" aria-hidden="true"></canvas><i class="caus"></i><i class="thick"><i class="disp"></i><i class="hl"></i></i></div>
         <i class="amb" aria-hidden="true"></i>
         <img class="glass" src="assets/orb.png" alt="" draggable="false" />
         <div class="face" id="face">

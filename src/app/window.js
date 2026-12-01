@@ -24,7 +24,6 @@ import { toastErr } from "./toast.js";
 import { showView } from "./views.js";
 import { VC_HOLD, vcCancel, vcStart } from "./voice.js";
 import { vcPressMove, vcRelease } from "./voice-finish.js";
-import { measureCap, measureOrb } from "./window-glass.js";
 
 export let docked, tuckShift, frame, press, moveTimer;
 
@@ -177,7 +176,6 @@ export async function expand(view) {
     S.open = true;
     body.classList.remove("collapsed");
     showView(view || "chat");
-    measureCap(bd, BIG_W);
     if (bd) {
       card.style.setProperty("--bd", 'url("' + bd + '")');
       card.style.setProperty("--bd-size", BIG_W + "px " + h + "px");
@@ -262,7 +260,6 @@ export async function settle() {
     setTimeout(() => (mutable.morphing = false), 60);
   }
   invoke("save_position", { x, y }).catch(() => {});
-  setTimeout(() => measureOrb({ x, y }), 400); // 等吸边动画停下再量身后
 }
 
 export function initWindow() {
