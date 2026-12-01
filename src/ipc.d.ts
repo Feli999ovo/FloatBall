@@ -83,6 +83,13 @@ export const commands = {
 	/**  agent：直接打开这个 Agent 的编辑页（Agent 弹卡的「更换」模型） */
 	openSettings: (agent: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("open_settings", { agent }, options),
 	savePosition: (x: number | null, y: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_position", { x, y }, options),
+	/**
+	 *  拖动小球：从这里起由程序跟着光标挪窗口，并把每一步的位移发给网页（orb-drag 事件，见 orb_drag.rs）。
+	 *  x、y 是按下时光标在窗口里的位置（逻辑像素）。拿不到光标位置时报错，网页改用系统拖动。
+	 */
+	orbDragBegin: (x: number | null, y: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("orb_drag_begin", { x, y }, options),
+	/**  松手：停下跟随，等最后一步挪完再返回（网页随后吸边、记住位置） */
+	orbDragEnd: (options?: InvokeOptions) => __TAURI_INVOKE<null>("orb_drag_end", undefined, options),
 	testConnection: (baseUrl: string, model: string, apiKey: string | null, id: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_connection", { baseUrl, model, apiKey, id }, options),
 	setAutostart: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_autostart", { on }, options),
 	/**

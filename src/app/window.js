@@ -1,5 +1,6 @@
 import { activeShare } from "./attach.js";
 import { hv, hvHide } from "./hover.js";
+import { jellyDragStart, jellyGrab, jellyRelease, jellySample } from "./jelly.js";
 import { mood, poke } from "./orb.js";
 import { hidePeek, peekBox } from "./peek.js";
 import {
@@ -13,6 +14,7 @@ import {
   jslog,
   LogicalPosition,
   LogicalSize,
+  listen,
   mutable,
   OVER,
   orb,
@@ -26,7 +28,7 @@ import { VC_HOLD, vcCancel, vcStart } from "./voice.js";
 import { vcPressMove, vcRelease } from "./voice-finish.js";
 import { measureCap, measureOrb } from "./window-glass.js";
 
-export let docked, tuckShift, frame, press, moveTimer;
+export let docked, tuckShift, frame, press, moveTimer, dragEndAt;
 
 export function setDock(side) {
   docked = side;
@@ -269,6 +271,7 @@ export function initWindow() {
   /* ───────── 窗口：收起 / 展开 / 拖动 / 贴边 ───────── */
   // 贴边：side -1 左、1 右、0 不贴。贴着时窗口有一截在屏幕外，小球外侧被裁平；指针移上去时滑出来露出整颗球
   docked = 0;
+  dragEndAt = 0;
   // 从贴边位置换算出完整露出来的位置（展开、指针移上来时用）
   tuckShift = () => (mutable.SMALL - PAD * 2) * 0.1 + 2;
   orb.addEventListener("pointerenter", () => {
@@ -290,7 +293,9 @@ export function initWindow() {
   press = null;
   orb.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    press = { x: e.screenX, y: e.screenY, dragged: false, voice: false, lt: 0 };
+    // cx/cy：按下点在窗口里的位置（逻辑像素）；拖动时程序让光标一直按在小球的这一点上
+    press = { x: e.screenX, y: e.screenY, cx: e.clientX, cy: e.clientY, dragged: false, voice: false, lt: 0 };
+    jellyGrab();
     try {
       orb.setPointerCapture(e.pointerId);
     } catch (_) {}
@@ -315,18 +320,37 @@ export function initWindow() {
         setDock(0);
       }
       orb.classList.add("dragging");
-      appWin.startDragging().catch(() => {});
+      // 自己接管拖动（见 src-tauri/src/orb_drag.rs）：系统的拖动循环里网页收不到指针事件，拿不到速度，
+      // 小球就没有弹性。程序那边拿不到光标位置（如 Linux Wayland）时退回系统拖动，只是没有弹性。
+      const p = press;
+      p.own = true;
+      jellyDragStart();
+      invoke("orb_drag_begin", { x: p.cx, y: p.cy }).catch(() => {
+        p.own = false;
+        appWin.startDragging().catch(() => {});
+      });
     }
+  });
+  // 程序拖动线程每挪一步发来的位移（逻辑像素、毫秒）
+  listen("orb-drag", ({ payload }) => {
+    if (press && press.own) jellySample(payload);
+  });
+  // Windows：程序发现主键已经松开（网页的松手事件丢了）
+  listen("orb-drag-end", () => {
+    if (press && press.dragged) release();
   });
   window.addEventListener("pointercancel", () => {
     if (press && press.voice && mutable.vc && mutable.vc.mode === "press") vcCancel();
+    if (press && press.dragged) return release();
     if (press) clearTimeout(press.lt);
     press = null;
   });
-  window.addEventListener("pointerup", () => {
+  window.addEventListener("pointerup", release);
+  async function release() {
     if (!press) return;
     const wasDrag = press.dragged,
-      wasVoice = press.voice;
+      wasVoice = press.voice,
+      own = press.own;
     clearTimeout(press.lt);
     press = null;
     if (wasVoice) {
@@ -338,8 +362,19 @@ export function initWindow() {
     if (!wasDrag) {
       poke();
       toggle();
+      return;
     }
-  });
+    if (!own) return jellyRelease(false); // 系统拖动：照旧等窗口停下 350ms 后吸边（onMoved）
+    // 松手：等程序停止跟随，马上吸边、记住位置（照原型：松手即吸附），同时开始落定晃动
+    try {
+      await invoke("orb_drag_end");
+    } catch (_) {}
+    dragEndAt = performance.now();
+    clearTimeout(moveTimer);
+    jellyRelease(true);
+    for (let i = 0; mutable.morphing && i < 20; i++) await new Promise((r) => setTimeout(r, 25)); // 贴边滑出等短动画
+    settle();
+  }
   orb.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -354,6 +389,11 @@ export function initWindow() {
   moveTimer = 0;
   appWin.onMoved(() => {
     if (mutable.morphing || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出来露脸、弹出小泡不算拖动
+    // 自己接管的拖动：松手时已经吸过边；拖动中和刚松手时程序挪窗口发来的 moved 不再重复处理
+    if ((press && press.own) || performance.now() - (dragEndAt || -1e9) < 300) {
+      if (S.open) $("#card").classList.remove("glassy");
+      return;
+    }
     orb.classList.remove("dragging");
     if (S.open) $("#card").classList.remove("glassy"); // 窗口挪了，底图对不上了
     clearTimeout(moveTimer);

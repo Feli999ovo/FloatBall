@@ -156,6 +156,20 @@ jobs:
           path: real-shots
           if-no-files-found: warn
 
+      # 拖动小球的动效（速度拉伸、松手后的落定晃动）：真窗口里录一段连续帧，给人看
+      - name: 在真实桌面上录拖动小球
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: ./tools/record-drag-windows.ps1 -Exe src-tauri/target/release/floatball.exe -Out drag-rec -Wallpaper design-reference/wallpaper.jpg
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows' && always()
+        with:
+          name: 拖动动效-windows
+          path: drag-rec
+          if-no-files-found: warn
+
       - name: 验证 macOS 临时签名
         if: runner.os == 'macOS'
         run: |

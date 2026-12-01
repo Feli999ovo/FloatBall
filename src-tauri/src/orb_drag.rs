@@ -1,0 +1,185 @@
+//! 拖动小球：程序自己跟着光标挪窗口，同时把光标每一步的位移发给网页，网页据此做速度拉伸、高光滞后（照原型）。
+//!
+//! 以前用系统的拖动（startDragging）：Windows 进入系统自己的移动循环，网页在拖动期间收不到任何指针事件，
+//! 也就拿不到速度。现在按下拖动后起一个线程，约 120 次/秒读光标位置（物理像素），把窗口放到
+//! 「光标 − 按下时光标在窗口里的位置 × 当前缩放」，所以跨两块缩放不同的屏幕时，光标仍按在小球的同一点上。
+//! 每一步的位移换成逻辑像素（÷ 缩放）连同间隔毫秒发给网页（orb-drag 事件），只在光标真的动了时发。
+//! 结束：网页松手时调 orb_drag_end；Windows 上线程自己也看主键是否还按着（松手事件万一丢了也不会一直粘在光标上）。
+
+use serde::Serialize;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::{Emitter, PhysicalPosition, Runtime, WebviewWindow};
+
+/// 轮询间隔：约 120Hz，比常见的 60Hz 屏幕刷新快一倍，窗口跟手不掉帧
+const TICK: Duration = Duration::from_millis(8);
+
+#[derive(Default)]
+pub(crate) struct OrbDrag {
+    /// 每次开始拖动加一；线程发现它变了就退出（松手或者又开始了新的一次）
+    gen: AtomicU64,
+    /// 还在跑的线程数（松手时等它停下再吸边，免得最后一步挪窗口落在吸边之后）
+    running: AtomicUsize,
+}
+
+/// 网页收到的一步：逻辑像素的位移和间隔毫秒
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct DragStep {
+    pub dx: f64,
+    pub dy: f64,
+    pub dt: f64,
+}
+
+/// 窗口左上角应在的物理坐标：光标 − 按下点（窗口内的逻辑坐标）× 当前缩放
+pub(crate) fn drag_target(cursor: (f64, f64), grab: (f64, f64), scale: f64) -> (i32, i32) {
+    (
+        (cursor.0 - grab.0 * scale).round() as i32,
+        (cursor.1 - grab.1 * scale).round() as i32,
+    )
+}
+
+/// 两次读到的光标（物理像素）之间的一步；没动返回 None（原型只在 pointermove 时更新速度）
+pub(crate) fn drag_step(
+    prev: (f64, f64),
+    now: (f64, f64),
+    scale: f64,
+    dt_ms: f64,
+) -> Option<DragStep> {
+    if prev == now {
+        return None;
+    }
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    Some(DragStep {
+        dx: (now.0 - prev.0) / s,
+        dy: (now.1 - prev.1) / s,
+        dt: dt_ms.max(1.0),
+    })
+}
+
+/// Windows：主键（考虑左右键互换）是否还按着
+#[cfg(windows)]
+fn primary_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    unsafe {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0
+    }
+}
+
+impl OrbDrag {
+    /// 开始拖动 win：grab 是按下时光标在窗口里的位置（逻辑像素）
+    pub(crate) fn begin<R: Runtime>(
+        self: &Arc<Self>,
+        win: WebviewWindow<R>,
+        grab: (f64, f64),
+    ) -> Result<(), String> {
+        // 拿不到光标位置（如 Linux Wayland）就报错，网页退回系统拖动
+        let c0 = win.cursor_position().map_err(|e| e.to_string())?;
+        let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let me = self.clone();
+        self.running.fetch_add(1, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            let label = win.label().to_string();
+            let mut prev = (c0.x, c0.y);
+            let mut t = Instant::now();
+            let mut last: Option<(i32, i32)> = None;
+            while me.gen.load(Ordering::SeqCst) == gen {
+                #[cfg(windows)]
+                if !primary_down() {
+                    let _ = win.emit_to(label.as_str(), "orb-drag-end", ());
+                    break;
+                }
+                let Ok(c) = win.cursor_position() else { break };
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let now = (c.x, c.y);
+                let at = drag_target(now, grab, scale);
+                if last != Some(at) {
+                    if win.set_position(PhysicalPosition::new(at.0, at.1)).is_err() {
+                        break;
+                    }
+                    last = Some(at);
+                }
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if let Some(step) = drag_step(prev, now, scale, ms) {
+                    let _ = win.emit_to(label.as_str(), "orb-drag", step);
+                    prev = now;
+                    t = Instant::now();
+                }
+                std::thread::sleep(TICK);
+            }
+            me.running.fetch_sub(1, Ordering::SeqCst);
+        });
+        Ok(())
+    }
+
+    /// 松手：让线程停下，最多等 60ms 它把最后一步做完
+    pub(crate) async fn end(&self) {
+        self.gen.fetch_add(1, Ordering::SeqCst);
+        for _ in 0..30 {
+            if self.running.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_keeps_the_grab_point_under_the_cursor() {
+        // 100% 缩放：光标 (500,300)，按在窗口内 (48,40) → 窗口左上角 (452,260)
+        assert_eq!(drag_target((500.0, 300.0), (48.0, 40.0), 1.0), (452, 260));
+        // 150%：按下点换成物理像素再减
+        assert_eq!(drag_target((1500.0, 900.0), (48.0, 40.0), 1.5), (1428, 840));
+        // 125%：四舍五入到整像素
+        assert_eq!(drag_target((1001.0, 0.0), (48.0, 48.0), 1.25), (941, -60));
+    }
+
+    #[test]
+    fn step_is_logical_pixels_and_skips_no_motion() {
+        assert_eq!(drag_step((10.0, 10.0), (10.0, 10.0), 1.0, 8.0), None);
+        let s = drag_step((0.0, 0.0), (30.0, -15.0), 1.5, 8.0).unwrap();
+        assert_eq!(
+            s,
+            DragStep {
+                dx: 20.0,
+                dy: -10.0,
+                dt: 8.0
+            }
+        );
+        // 间隔太短按 1ms 算（原型 Math.max(dt, 1)）；缩放读不到按 1
+        let s = drag_step((0.0, 0.0), (4.0, 0.0), 0.0, 0.2).unwrap();
+        assert_eq!(
+            s,
+            DragStep {
+                dx: 4.0,
+                dy: 0.0,
+                dt: 1.0
+            }
+        );
+    }
+
+    #[test]
+    fn end_without_begin_returns_at_once() {
+        let d = Arc::new(OrbDrag::default());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let t = Instant::now();
+        rt.block_on(d.end());
+        assert!(t.elapsed() < Duration::from_millis(30));
+        assert_eq!(d.gen.load(Ordering::SeqCst), 1);
+    }
+}

@@ -201,6 +201,10 @@ html.calm #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; }
 @keyframes poke { 30% { transform: scale(1.12, 0.86); } 60% { transform: scale(0.95, 1.06); } }
 #orb.dragging { cursor: grabbing; }
 #orb.dragging .float { animation: none; }
+/* 拖动弹性（jelly.js 每帧写 transform）：速度拉伸和落定晃动作用于玻璃、底和眼睛这一整块，进度环和角标不跟着变形 */
+.jelly { position: absolute; inset: 0; }
+/* 高光滞后：新月高光按 --hx / --hy 偏移（照原型 .x-hl 的 translate，与 rotate 互不影响） */
+.body .hl { translate: var(--hx, 0px) var(--hy, 0px); }
 
 /* ───────── 胶囊 ───────── */
 /* 输入框正好落在素材那一圈轮廓里：轮廓从小球右侧四分之一处开始，所以往小球下面伸进去一截 */

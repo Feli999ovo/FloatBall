@@ -510,6 +510,43 @@
       case "save_position":
         st.cfg.position = [a.x, a.y];
         return null;
+      // 拖动小球：真程序起线程跟着光标挪窗口、发 orb-drag。这里用页面的 pointermove（屏幕坐标）模拟：
+      // 窗口跟着挪（st.pos），每一步发 { dx, dy, dt }。__mock.dragFails = true 模拟拿不到光标位置
+      case "orb_drag_begin": {
+        if (st.dragFails) throw "cursor position unavailable";
+        st.dragStarted = true;
+        st.dragGrab = { x: a.x, y: a.y };
+        st.dragSteps = 0;
+        let px = null,
+          py = null,
+          t = performance.now();
+        const mv = (e) => {
+          if (px === null) {
+            px = e.screenX;
+            py = e.screenY;
+            t = performance.now();
+            return;
+          }
+          const dx = e.screenX - px,
+            dy = e.screenY - py;
+          if (!dx && !dy) return;
+          const now = performance.now();
+          st.pos = { x: st.pos.x + dx, y: st.pos.y + dy };
+          st.dragSteps++;
+          window.__emit("orb-drag", { dx, dy, dt: Math.max(now - t, 1) });
+          px = e.screenX;
+          py = e.screenY;
+          t = now;
+        };
+        window.addEventListener("pointermove", mv, true);
+        st.dragStop = () => window.removeEventListener("pointermove", mv, true);
+        return null;
+      }
+      case "orb_drag_end":
+        if (st.dragStop) st.dragStop();
+        st.dragStop = null;
+        st.dragEnded = (st.dragEnded || 0) + 1;
+        return null;
       case "test_connection":
         st.testArgs = a;
         if (/bad/.test(a.baseUrl))

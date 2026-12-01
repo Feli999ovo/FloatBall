@@ -1,0 +1,180 @@
+import math
+import re
+
+from ui_support import check, enable_model
+
+# 拖动弹性：速度拉伸、高光滞后、拖动中眼睛不看指针、松手后落定晃动（照原型 design-reference/index.html 的动画循环）。
+# 真程序里由拖动线程发 orb-drag；这里按下 + 移过 4 像素开始拖动后，直接发一串匀速的步子（mock 也会把真实的 pointermove 换成步子）。
+
+# 发 n 步，每步 (dx, dy) 逻辑像素、间隔 ms 毫秒
+STEPS = """([dx, dy, ms, n]) => new Promise((r) => {
+    let i = 0;
+    const t = setInterval(() => {
+        __emit('orb-drag', { dx, dy, dt: ms });
+        if (++i >= n) { clearInterval(t); r(); }
+    }, ms);
+})"""
+
+# .jelly 当前的变换矩阵 [a, b, c, d]；空 = 没有变换
+MATRIX = """() => {
+    const t = getComputedStyle(document.querySelector('#orb .jelly')).transform;
+    if (!t || t === 'none') return null;
+    const m = t.match(/matrix\\(([^)]+)\\)/);
+    return m ? m[1].split(',').slice(0, 4).map(Number) : null;
+}"""
+
+
+async def start_drag(pg):
+    await pg.mouse.move(48, 48)
+    await pg.mouse.down()
+    await pg.mouse.move(56, 48, steps=2)
+    await pg.wait_for_timeout(30)
+
+
+async def reset(pg, pos):
+    await pg.evaluate(f"__mock.pos = {{x: {pos[0]}, y: {pos[1]}}}; __mock.dragStarted = false; __mock.dragEnded = 0")
+    await pg.wait_for_function("!jellyState().wob && !jellyState().drag && Math.abs(jellyState().st) < 1e-3", timeout=3000)
+
+
+async def test_orb_drag(orb_page):
+    pg, shot, errs = orb_page
+    await pg.wait_for_function("!morphing")
+    # 指针停在球上会弹出悬停菜单（窗口变大），这里只测拖动，先关掉
+    await pg.evaluate("__mock.cfg.hover.on = false; __emit('config')")
+    await reset(pg, (700, 400))
+
+    # 1 水平快速拖动：沿运动方向拉长、垂直方向变窄；高光反向滞后；眼睛不看指针
+    await start_drag(pg)
+    m = await pg.evaluate("__mock")
+    check(m.get("dragStarted") and m["dragGrab"] == {"x": 48, "y": 48}, f"越过 4 像素后由程序接管拖动，带上按下点 {m.get('dragGrab')}")
+    check(await pg.evaluate("orb.classList.contains('dragging')"), "拖动中加 dragging（抓手光标、停浮动）")
+    await pg.evaluate(STEPS, [24, 0, 16, 16])  # 1.5 px/ms，约 260ms
+    js = await pg.evaluate("jellyState()")
+    mx = await pg.evaluate(MATRIX)
+    check(js["st"] > 0.12 and abs(js["ang"]) < 0.01, f"拉伸量随速度上来，方向朝右 st={js['st']:.3f} ang={js['ang']:.3f}")
+    check(mx and mx[0] > 1.1 and mx[3] < 0.95 and abs(mx[1]) < 0.01, f"玻璃横向拉长、纵向变窄 {mx}")
+    hx = await pg.evaluate("parseFloat(orb.style.getPropertyValue('--hx'))")
+    check(hx < -1.5, f"高光按速度反向滞后 --hx={hx}")
+    await pg.mouse.move(57, 49)
+    lx = await pg.evaluate("orb.style.getPropertyValue('--lx')")
+    check(lx == "0px", f"拖动中眼睛回到正中、不看指针 {lx}")
+    await shot("drag_stretch")
+
+    # 2 斜着拖：拉伸方向跟着速度方向转
+    await pg.evaluate(STEPS, [0, 24, 16, 16])
+    await pg.evaluate(STEPS, [17, 17, 16, 14])
+    js = await pg.evaluate("jellyState()")
+    mx = await pg.evaluate(MATRIX)
+    check(abs(js["ang"] - math.pi / 4) < 0.15 and mx and abs(mx[1]) > 0.03, f"斜向拖动时沿 45° 方向拉伸 ang={js['ang']:.2f} {mx}")
+
+    # 3 松手：通知程序停下 → 马上吸边记住位置 → 形变弹回 + 落定晃动，约 650ms 后归零
+    await pg.evaluate("""() => { window.__samp = []; const t0 = performance.now(); (function f() {
+        const t = document.querySelector('#orb .jelly').style.transform;
+        window.__samp.push([performance.now() - t0, t, jellyState().wob, jellyState().st]);
+        if (performance.now() - t0 < 1300) requestAnimationFrame(f);
+    })(); }""")
+    await pg.mouse.up()
+    await pg.wait_for_timeout(120)
+    m = await pg.evaluate("__mock")
+    check(m.get("dragEnded") == 1 and m["cfg"]["position"] is not None, "松手：程序停止跟随，马上吸边并记住位置")
+    check(await pg.evaluate("jellyState().wob > 0"), "松手后开始落定晃动")
+    await shot("drag_release_100ms")
+    await pg.wait_for_timeout(1300)
+    samp = await pg.evaluate("window.__samp")
+    wob_end = max([s[0] for s in samp if s[2]] or [0])
+    check(500 < wob_end < 760, f"落定晃动约 650ms 后结束（最后一帧 {wob_end:.0f}ms）")
+    # 晃动段（最外层的 scale(1+a, 1−a)）：a 正负交替（反相）、逐渐衰减
+    def wa(t):
+        mm = re.match(r"translate\([^)]*\) scale\(([-\d.e]+), ?([-\d.e]+)\)", t or "")
+        return float(mm.group(1)) - 1 if mm else None
+    late = [(s[0], wa(s[1])) for s in samp if s[2] and wa(s[1]) is not None]
+    vals = [v for _, v in late if abs(v) > 2e-4]
+    signs = sum(1 for i in range(1, len(vals)) if (vals[i] > 0) != (vals[i - 1] > 0))
+    check(signs >= 3, f"晃动有来回（scaleX/scaleY 反相）{signs} 次换向")
+    early = max([abs(v) for t, v in late if t < 200] or [0])
+    tail = max([abs(v) for t, v in late if t > 450] or [0])
+    check(0.01 < early <= 0.04 and tail < early / 3, f"晃动幅度 4% 以内且指数衰减（前 200ms 峰值 {early:.4f}，450ms 后 {tail:.4f}）")
+    check(await pg.evaluate(MATRIX) is None and await pg.evaluate("!jellyState().wob"), "约 1 秒后完全归零，不留变换")
+    check(not await pg.evaluate("orb.classList.contains('dragging')") and (await pg.evaluate("__mock"))["size"]["w"] == 96, "拖动不会误触展开")
+
+    # 4 拖到右边贴边：落定晃动以平边为支点
+    await reset(pg, (1300, 300))
+    await start_drag(pg)
+    await pg.evaluate(STEPS, [12, 0, 16, 6])
+    await pg.evaluate("__mock.pos = {x: 1365, y: 300}")
+    await pg.mouse.up()
+    await pg.wait_for_timeout(150)
+    tr = await pg.evaluate("document.querySelector('#orb .jelly').style.transform")
+    check(await pg.evaluate("orb.classList.contains('docked') && orb.dataset.edge === 'r'") and tr.startswith("translate(28.8px"), f"贴右边：晃动的支点在平边（+0.4 个小球） {tr[:40]}")
+    await shot("drag_docked_wobble")
+    await reset(pg, (700, 400))
+
+    # 5 甩得很快：过冲也不被窗口边裁掉（小球调到最大 88）
+    await pg.evaluate("Object.assign(__mock.cfg, { orb_size: 88 }); __emit('config')")
+    await pg.wait_for_timeout(400)
+    await reset(pg, (700, 400))
+    await start_drag(pg)
+    await pg.evaluate("""() => { window.__ext = 0; const t0 = performance.now(); (function f() {
+        const r = document.querySelector('#orb .glass').getBoundingClientRect();
+        window.__ext = Math.max(window.__ext, -r.left, -r.top, r.right - innerWidth, r.bottom - innerHeight);
+        if (performance.now() - t0 < 700) requestAnimationFrame(f);
+    })(); }""")
+    await pg.evaluate(STEPS, [80, 0, 16, 10])
+    await pg.mouse.up()
+    await pg.wait_for_timeout(800)
+    ext = await pg.evaluate("window.__ext")
+    # 玻璃图四周有约 1.4% 的透明边（360px 里不透明部分 4–354），图框可以略超出窗口而可见部分不超
+    check(ext < 88 * 0.014 + 0.5, f"最大小球、最快速度：玻璃可见部分不超出窗口（图框超出 {ext:.2f}px）")
+    await pg.evaluate("Object.assign(__mock.cfg, { orb_size: 72 }); __emit('config')")
+    await pg.wait_for_timeout(400)
+    await reset(pg, (700, 400))
+
+    # 6 减少动态效果（系统设置、或设置里的开关）：不拉伸、不晃动、高光不动
+    for name, setup, undo in [
+        ("系统减少动态", "", ""),
+        ("设置里减少动态效果", "__mock.cfg.calm = true; __emit('config')", "__mock.cfg.calm = false; __emit('config')"),
+    ]:
+        if setup:
+            await pg.evaluate(setup)
+        else:
+            await pg.emulate_media(reduced_motion="reduce")
+        await pg.wait_for_timeout(200)
+        await start_drag(pg)
+        await pg.evaluate(STEPS, [24, 0, 16, 12])
+        js = await pg.evaluate("jellyState()")
+        hx = await pg.evaluate("orb.style.getPropertyValue('--hx')")
+        await pg.mouse.up()
+        await pg.wait_for_timeout(150)
+        js2 = await pg.evaluate("jellyState()")
+        check(abs(js["st"]) < 1e-3 and hx in ("", "0.00px") and not js2["wob"] and await pg.evaluate(MATRIX) is None,
+              f"{name}：拖动不拉伸、高光不动、松手不晃 st={js['st']:.4f} hx={hx!r} wob={js2['wob']}")
+        check((await pg.evaluate("__mock")).get("dragStarted"), f"{name}：照样能拖动")
+        if undo:
+            await pg.evaluate(undo)
+        else:
+            await pg.emulate_media(reduced_motion="no-preference")
+        await reset(pg, (700, 400))
+
+    # 7 程序拿不到光标位置（如 Linux Wayland）：退回系统拖动，只是没有弹性
+    await pg.evaluate("__mock.dragFails = true; __mock.dragGrab = null")
+    await start_drag(pg)
+    await pg.wait_for_timeout(50)
+    await pg.mouse.up()
+    await pg.wait_for_timeout(200)
+    m = await pg.evaluate("__mock")
+    check(m.get("dragStarted") and m.get("dragGrab") is None and not m.get("dragEnded"), "拿不到光标位置时退回系统拖动（startDragging）")
+    await pg.evaluate("__mock.dragFails = false")
+
+    # 8 短按仍是点击展开；长按仍是按住说话
+    await reset(pg, (700, 400))
+    await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.mouse.up()
+    await pg.wait_for_function("!morphing && !document.body.classList.contains('collapsed')", timeout=3000)
+    check(not (await pg.evaluate("__mock")).get("dragStarted"), "短按：展开，不算拖动")
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(700)
+    await pg.wait_for_function("!morphing")
+    await enable_model(pg)
+    await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.wait_for_timeout(1300)
+    check(await pg.evaluate("document.body.classList.contains('vc-rec')"), "长按：按住说话（录音开始，不算拖动）")
+    await pg.keyboard.press("Escape"); await pg.wait_for_timeout(200); await pg.mouse.up(); await pg.wait_for_timeout(700)
+    check(not (await pg.evaluate("__mock")).get("dragStarted"), "长按说话不会变成拖动")
+    check(not errs, f"无前端报错 {errs}")
