@@ -58,7 +58,9 @@ export function jellySample(p) {
 
 // 松手：形变弹回 0；吸边后的落定晃动
 export function jellyRelease(settled) {
-  jslog(`[临时诊断] 松手：样本 ${drag && drag.n} 个，st=${st.toFixed(3)}，减少动态=${calm()}（系统 ${RM && RM.matches}）`); // TEMP-DIAG
+  jslog(
+    `[临时诊断] 松手：样本 ${drag && drag.n} 个，st=${st.toFixed(3)}，减少动态=${calm()}（系统 ${RM && RM.matches}）`,
+  ); // TEMP-DIAG
   drag = null;
   if (settled && !calm() && !S.open) wob = performance.now();
   kick();
