@@ -44,6 +44,11 @@ public static class DragRec {
   [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
   [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
   [DllImport("kernel32.dll")] static extern void Sleep(uint ms);
+  [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] static extern bool SpiGet(uint action, uint param, ref int value, uint flags);
+  [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] static extern bool SpiSet(uint action, uint param, IntPtr value, uint flags);
+  // 「在 Windows 中显示动画」（SPI_GETCLIENTAREAANIMATION）：关着时 WebView2 报 prefers-reduced-motion: reduce，小球不拉伸不晃
+  public static int ClientAnim() { int v = -1; SpiGet(0x1042, 0, ref v, 0); return v; }
+  public static bool SetClientAnim(bool on) { return SpiSet(0x1043, 0, (IntPtr)(on ? 1 : 0), 3); }
   [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
   [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
 
@@ -163,6 +168,11 @@ if ($Wallpaper) {
   Start-Sleep -Seconds 2
 }
 Get-Process -Name floatball -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+# 云端构建机（Windows Server）默认关着「显示动画」，网页会当成「减少动态效果」，小球按设计不拉伸不晃。
+# 录之前打开它（只改这台构建机），录的才是普通用户看到的样子
+$anim0 = [DragRec]::ClientAnim()
+$set = [DragRec]::SetClientAnim($true)
+Write-Host "系统「显示动画」：原来 $anim0，打开 $set，现在 $([DragRec]::ClientAnim())"
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep -Seconds 1
 

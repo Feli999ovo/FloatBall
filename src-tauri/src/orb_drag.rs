@@ -91,12 +91,14 @@ impl OrbDrag {
             let mut prev = (c0.x, c0.y);
             let mut t = Instant::now();
             let mut last: Option<(i32, i32)> = None;
-            while me.gen.load(Ordering::SeqCst) == gen {
+            loop {
+                // 先看是否该停（网页松手调了 orb_drag_end，或 Windows 上主键已经松开），
+                // 但这一轮照样把窗口挪到光标最后的位置再停：快速甩出去时最后一步不能丢
+                let stopped = me.gen.load(Ordering::SeqCst) != gen;
                 #[cfg(windows)]
-                if !primary_down() {
-                    let _ = win.emit_to(label.as_str(), "orb-drag-end", ());
-                    break;
-                }
+                let released = !stopped && !primary_down();
+                #[cfg(not(windows))]
+                let released = false;
                 let Ok(c) = win.cursor_position() else { break };
                 let scale = win.scale_factor().unwrap_or(1.0);
                 let now = (c.x, c.y);
@@ -113,6 +115,12 @@ impl OrbDrag {
                     prev = now;
                     t = Instant::now();
                 }
+                if released {
+                    let _ = win.emit_to(label.as_str(), "orb-drag-end", ());
+                }
+                if stopped || released {
+                    break;
+                }
                 std::thread::sleep(TICK);
             }
             me.running.fetch_sub(1, Ordering::SeqCst);
@@ -120,7 +128,7 @@ impl OrbDrag {
         Ok(())
     }
 
-    /// 松手：让线程停下，最多等 60ms 它把最后一步做完
+    /// 松手：让线程挪完最后一步后停下，最多等 60ms
     pub(crate) async fn end(&self) {
         self.gen.fetch_add(1, Ordering::SeqCst);
         for _ in 0..30 {
