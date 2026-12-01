@@ -14,7 +14,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [Parameter(Mandatory = $true)][string]$Out,
   [string]$Wallpaper,
-  [string]$Only = ''
+  [string]$Only = ''   # 只录这些场景（前缀，逗号分隔），如 s01,s02,s11,s12,cpu；cpu = 量眼睛跟随全局光标的 CPU 占用
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
@@ -149,6 +149,7 @@ $Root = Split-Path $PSScriptRoot
 $rec = New-Object Audit.Rec
 $script:appPid = 0
 $script:notes = @()   # 每个场景的备注（没做成、退回的办法……），写进 summary.json
+$script:cpu = @()     # CPU 占用（-Only 里有 cpu 时量），写进 cpu.json
 
 # 小球中心（和原型 1024×768 视口里一致）；窗口左上角 = 中心 − 48（小球 72 + 两边各 12 留白）
 $BX = 922; $BY = 370
@@ -254,6 +255,36 @@ function Ensure-Collapsed {
   for ($k = 0; $k -lt 3 -and -not (Ball); $k++) { Esc; Start-Sleep -Milliseconds 700 }
 }
 
+# ── CPU：程序进程 + 它的 WebView2 子进程（整棵进程树）在一段时间里用掉的 CPU 时间 ÷ 墙钟时间 = 占一个核的百分之几 ──
+function TreePids([int]$root) {
+  $all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+  $ids = New-Object 'System.Collections.Generic.List[int]'; $ids.Add($root)
+  for ($i = 0; $i -lt $ids.Count; $i++) {
+    foreach ($p in $all) { if ([int]$p.ParentProcessId -eq $ids[$i] -and -not $ids.Contains([int]$p.ProcessId)) { $ids.Add([int]$p.ProcessId) } }
+  }
+  return , $ids
+}
+function CpuMs($ids) {
+  $t = 0.0
+  foreach ($id in $ids) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { $t += $p.TotalProcessorTime.TotalMilliseconds } catch { } } }
+  return $t
+}
+function CpuPhase([string]$name, [int]$ms, [scriptblock]$act) {
+  $ids = TreePids $script:appPid   # 先取好进程树，量的时候不再查（查进程树本身也费 CPU，但算在 PowerShell 头上）
+  $c0 = CpuMs $ids; $sw = [Diagnostics.Stopwatch]::StartNew()
+  & $act
+  while ($sw.ElapsedMilliseconds -lt $ms) { Start-Sleep -Milliseconds 50 }
+  $c1 = CpuMs $ids; $wall = $sw.ElapsedMilliseconds
+  $pct = 100.0 * ($c1 - $c0) / [Math]::Max(1, $wall)
+  Log ("CPU {0}：{1:n2}% 单核（{2:n0} ms CPU / {3} ms，进程树 {4} 个进程）" -f $name, $pct, ($c1 - $c0), $wall, $ids.Count)
+  $script:cpu += [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $ids.Count }
+}
+# 指针绕 (cx,cy) 半径 r 转圈，持续 ms 毫秒（每 30ms 一步，像手在动）
+function Circle([int]$cx, [int]$cy, [int]$r, [int]$ms) {
+  $sw = [Diagnostics.Stopwatch]::StartNew(); $i = 0
+  while ($sw.ElapsedMilliseconds -lt $ms) { $a = $i * 0.08; MoveTo ([int]($cx + $r * [Math]::Cos($a))) ([int]($cy + $r * [Math]::Sin($a))); $i++; Start-Sleep -Milliseconds 30 }
+}
+
 # ── 一个场景：开始录 → 动作 → 收尾等待 → 停 → 存帧 ──
 function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$tail, [scriptblock]$act) {
   # 注意：PowerShell 变量名不分大小写，参数不能叫 $reg（会盖住 $REG）
@@ -320,6 +351,17 @@ try {
     M 'onto'; Glide ($BX - 140) $BY $BX $BY 400
   }
   MoveTo 120 700; Start-Sleep -Milliseconds 800
+
+  if (Want 'cpu') {
+    # 小球收起、醒着。每段 10 秒：远处不动（4Hz 读光标、不发事件）/ 远处一直动（4Hz）/ 球附近一直动（30Hz + 眼睛动画）
+    Ensure-Collapsed; MoveTo 120 700; Start-Sleep -Seconds 2
+    CpuPhase '待机·光标在远处不动' 10000 { MoveTo 120 700 }
+    CpuPhase '待机·光标在远处一直动' 10000 { Circle 260 600 100 10000 }
+    CpuPhase '待机·光标在球附近一直动' 10000 { Circle $BX $BY 140 10000 }
+    MoveTo 120 700; Start-Sleep -Seconds 1
+    CpuPhase '待机·光标在远处不动（第二次）' 10000 { MoveTo 120 700 }
+    $script:cpu | ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')
+  }
 
   Scene 's03_点击展开' '点击：poke 压扁 + 球拉成胶囊 + 卡片' 'wide' 25 1800 { MoveTo $BX $BY; Start-Sleep -Milliseconds 100; M 'click'; LDown; Start-Sleep -Milliseconds 90; LUp }
   Scene 's04_收起倒放' 'Esc 收起：胶囊倒放回球' 'wide' 25 1400 { M 'esc'; Esc }

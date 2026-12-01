@@ -83,9 +83,11 @@ body.calm #orb.sharing .share-arc { animation: none; }
 body:not(.collapsed) #orb .body, body:not(.collapsed) #orb .glass { opacity: 0; transition: opacity 0.15s 0.1s; }
 body:not(.collapsed) #orb .float, body:not(.collapsed) #orb .breath { animation: none; }
 .face { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; transform: scale(var(--k, 1)); pointer-events: none; --c: var(--eye); }
+/* 眼睛跟随（照原型 .x-look 整组平移）：--lx/--ly 由 orb.js 每帧写入，屏幕像素，不随 --k 缩放；各表情自己的 transform 不受影响 */
+.face { translate: var(--lx, 0px) var(--ly, 0px); transition: opacity 0.5s; }
 .face > * { position: absolute; transition: all 0.42s var(--spring); }
 .eye { width: 9px; height: 21px; top: 25px; /* 眼睛按 72 像素的小球画，别的大小靠 .face 整体缩放 */ border-radius: 99px; background: var(--c);
-  box-shadow: 0 0 6px var(--eye-near, #ffd9a8), 0 0 14px var(--eye-glow); transform: translate(var(--lx, 0), var(--ly, 0)); }
+  box-shadow: 0 0 6px var(--eye-near, #ffd9a8), 0 0 14px var(--eye-glow); }
 .eye.l { left: 23px; } .eye.r { left: 40px; }
 .arc { top: 30px; width: 16px; height: 8px; opacity: 0; }
 .arc path { stroke: var(--c); stroke-width: 2.8; fill: none; stroke-linecap: round; }
@@ -191,9 +193,20 @@ html.calm #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; }
 /* 喂文件（拖进来） */
 .s-feed .breath { transform: scale(1.14); animation: none; }
 .s-feed .eye { height: 24px; top: 22px; box-shadow: 0 0 16px var(--eye-glow), 0 0 4px #fff; }
-/* 睡觉 */
-.s-sleep .eye { height: 3px; top: 34px; opacity: 0.75; }
-.s-sleep .breath { animation: breath 6s ease-in-out infinite; }
+/* 睡觉（照原型 .s-sleep）：眼睛收起，换成两道向下弯的闭眼弧线（原型 10px 圆环 3px 粗只留下半，按 72/96 缩到 9px / 2.7px，
+   圆心对齐「完成」弧线、比它高 7.2px）；脸降到 .6、玻璃压暗到 .55，球往下沉 6px（原型 8px）慢慢呼吸 */
+.s-sleep .eye { opacity: 0; transform: scale(0.3); }
+.s-sleep .arc { opacity: 1; top: 21.8px; width: 10px; height: 10px; border: 3px solid var(--c); border-radius: 50%; scale: 0.9; clip-path: inset(50% 0 0 0); filter: drop-shadow(0 0 4px var(--eye-glow)); }
+.s-sleep .arc.l { left: 23px; } .s-sleep .arc.r { left: 40px; }
+.s-sleep .arc path { opacity: 0; }
+.s-sleep .face { opacity: 0.6; }
+#orb .glass { transition: opacity 0.15s 0.22s, filter 0.5s; }
+.s-sleep .glass { filter: brightness(0.55); }
+.s-sleep .breath { animation: sleep 5s ease-in-out infinite; }
+@keyframes sleep { 0%, 100% { transform: translateY(6px) scale(0.98); } 50% { transform: translateY(6px) scale(1.01); } }
+@media (prefers-reduced-motion: reduce) { .s-sleep .breath { animation: none; transform: translateY(6px); } }
+/* 高光视差（照原型 .x-hl 的 translate）：--hx/--hy 由 orb.js 写入 */
+.body .hl { translate: var(--hx, 0px) var(--hy, 0px); }
 /* 原型睡觉时折射层降到一半：桌面透得更少，球更暗 */
 .s-sleep .body { background: radial-gradient(closest-side, transparent 72%, rgba(20, 10, 60, 0.35) 89%, rgba(20, 10, 60, 0.35) 100%), radial-gradient(closest-side, rgba(10, 10, 32, 0.6), rgba(10, 10, 30, 0.5) 60%, rgba(8, 8, 24, 0.3) 92%, transparent 100%); }
 /* 被戳 */
@@ -336,10 +349,12 @@ body:not(.collapsed) #peek { display: none; }
 @media (prefers-reduced-motion: reduce) { .tk .bar i { animation: none; } }
 .view[hidden] { display: none; }
 
-#msgs { flex: 1; overflow-y: auto; padding: 14px 16px 8px; display: flex; flex-direction: column; gap: 12px; user-select: text; -webkit-user-select: text; }
+/* 照原型 .x-msgs / .x-ma / .x-mm：内边距 12px 14px（底边 12px 让最后一行离开卡片 22px 的圆角）、间距 10px、行高 130%、
+   用量行紧跟回答（原型 gap 10 − 6 = 4px）。卡片固定 260 高（原型随内容长高），行距松了放不下一问一答，用户气泡会被滚出去 */
+#msgs { flex: 1; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; user-select: text; -webkit-user-select: text; }
 #msgs::-webkit-scrollbar, #histList::-webkit-scrollbar, .form::-webkit-scrollbar { width: 6px; }
 #msgs::-webkit-scrollbar-thumb, #histList::-webkit-scrollbar-thumb, .form::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 3px; }
-.m { max-width: 100%; line-height: 1.6; word-wrap: break-word; overflow-wrap: anywhere; }
+.m { max-width: 100%; line-height: 1.3; word-wrap: break-word; overflow-wrap: anywhere; }
 .m.user { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 16px 16px 4px 16px; background: rgba(169, 156, 255, 0.2); white-space: pre-wrap; }
 .m.user img { display: block; max-width: 180px; border-radius: 8px; margin-bottom: 6px; }
 .m.user .file { font-size: 12px; color: var(--mut); margin-bottom: 4px; }
@@ -350,7 +365,7 @@ body:not(.collapsed) #peek { display: none; }
 .m.ai pre { margin: 0 0 8px; padding: 10px 12px; background: rgba(0, 0, 0, 0.28); border-radius: 10px; overflow-x: auto; }
 .m.ai pre code { background: none; padding: 0; }
 .m.ai .think { font-size: 12px; color: var(--mut); border-left: 2px solid rgba(255, 255, 255, 0.14); padding-left: 8px; margin-bottom: 8px; white-space: pre-wrap; max-height: 120px; overflow: auto; }
-.m.ai .meta { display: flex; gap: 10px; margin-top: 6px; font-size: 12px; color: var(--mut); }
+.m.ai .meta { display: flex; gap: 10px; margin-top: 4px; font-size: 12px; color: var(--mut); }
 .m.ai .meta button { border: 0; background: none; padding: 0; color: var(--mut); }
 .m.ai .meta button:hover { color: var(--txt); }
 .m.ai .meta { flex-wrap: wrap; }
@@ -584,8 +599,8 @@ html.calm .x-hvb, html.calm .x-hvq.on .x-hvb { transition: opacity .12s linear, 
 @keyframes vcglow { 50% { box-shadow: 0 0 0 1px rgba(255, 214, 160, 0.8), 0 0 24px rgba(255, 170, 90, 0.9); } }
 /* 录音时眼睛跟着音量变高变矮 */
 /* 原型 #orb.x-vc-rec .x-e：录音时眼睛回到平时的形状（不用「聆听」的矮眼睛），只跟着音量拉伸 */
-body.vc-rec .eye { height: 21px; top: 25px; transform: translate(var(--lx, 0), var(--ly, 0)) scaleY(var(--vc-l, 1)); transition: transform 60ms linear; animation: none; }
-body.vc-eh .eye { transform: translate(var(--lx, 0), var(--ly, 0)) scaleY(0.35); transition: transform 0.12s; }
+body.vc-rec .eye { height: 21px; top: 25px; transform: scaleY(var(--vc-l, 1)); transition: transform 60ms linear; animation: none; }
+body.vc-eh .eye { transform: scaleY(0.35); transition: transform 0.12s; }
 #vcRip { position: fixed; left: 0; top: 0; z-index: 4; width: 0; height: 0; pointer-events: none; opacity: 0; transition: opacity 0.2s; }
 #vcRip.on { opacity: 1; }
 #vcRip i { position: absolute; left: 0; top: 0; border-radius: 50%; box-sizing: border-box; border: 1px solid rgba(255, 241, 220, 0.5);

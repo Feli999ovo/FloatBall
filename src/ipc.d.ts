@@ -140,6 +140,8 @@ export const commands = {
 	 *  已保存的同名服务器连接出错时，测试成功后让它重连
 	 */
 	testMcpServer: (server: McpServer_Deserialize, old: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_mcp_server", { server, old }, options),
+	/**  小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢） */
+	cursorWatch: (on: boolean, sleeping: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("cursor_watch", { on, sleeping }, options),
 };
 
 /* Types */

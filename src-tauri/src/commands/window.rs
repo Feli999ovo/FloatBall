@@ -390,6 +390,13 @@ pub fn hide_ball(app: AppHandle) {
     refresh_menus(&app);
 }
 
+/// 小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn cursor_watch(on: bool, sleeping: bool) {
+    crate::cursor::set(crate::cursor::Watch { on, sleeping });
+}
+
 #[cfg(test)]
 mod ctx_tests {
     use super::*;
