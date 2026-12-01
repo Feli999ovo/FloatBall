@@ -243,6 +243,8 @@ try {
   $cx = [int](($r.Left + $r.Right) / 2); $cy = [int](($r.Top + $r.Bottom) / 2)
   $tx = [int]($screen.Width * 0.3); $ty = [int]($screen.Height * 0.45)
   [DragRec]::Drag($cx, $cy, $tx - $cx, $ty - $cy, 60, 16, 200)
+  # 松手后停一下再挪开光标：程序的拖动线程每 8ms 看一次主键，松手后马上把光标瞬移走，窗口会跟着光标的新位置挪最后一步
+  Start-Sleep -Milliseconds 300
   [void][DragRec]::SetCursorPos(20, 20)
   Start-Sleep -Milliseconds 1800
   $r = WinRect
@@ -319,4 +321,4 @@ try {
   Get-Process -Name floatball -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 $logs = Get-ChildItem (Split-Path (Resolve-Path $Exe)), $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
-foreach ($f in $logs) { Get-Content $f.FullName -Tail 40 | ForEach-Object { Write-Host "LOG $_" } }
+foreach ($f in $logs) { Get-Content $f.FullName -Tail 120 | ForEach-Object { Write-Host "LOG $_" } }
