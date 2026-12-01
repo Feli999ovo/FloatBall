@@ -72,8 +72,10 @@ jobs:
           path: audit-win
         continue-on-error: true
       - name: 原型录同样的动作
-        run: python tools/audit_proto.py audit-proto
+        timeout-minutes: 15
+        run: python -u tools/audit_proto.py audit-proto
       - name: 拼并排对比图
+        timeout-minutes: 10
         run: python tools/audit_compose.py audit-proto audit-win audit-cmp
       - uses: actions/upload-artifact@v7
         if: always()

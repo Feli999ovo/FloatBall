@@ -197,8 +197,9 @@ function Ball {
   return $null
 }
 function CfgFiles {
-  # 程序用 Tauri 的 app_config_dir：Windows 上是 %APPDATA%\com.floatball.desktop（安装版的 data\ 便携目录也一并照顾）
-  $dirs = @((Join-Path $env:APPDATA 'com.floatball.desktop'), (Join-Path $ExeDir 'data'))
+  # 便携模式：程序旁边的 data\（CI 里直接跑 target\release 下的程序就是这样，日志里「配置目录 …\data」）；
+  # %APPDATA%\com.floatball.desktop 是安装版的位置，一并照顾
+  $dirs = @((Join-Path $ExeDir 'data'), (Join-Path $env:APPDATA 'com.floatball.desktop'))
   return $dirs | ForEach-Object { Join-Path $_ 'config.json' }
 }
 function Start-App {
