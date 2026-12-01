@@ -73,9 +73,6 @@ export function setDock(side) {
 let inside = false;
 
 export async function peel(out) {
-  jslog(
-    `[临时诊断] peel(${out}) docked=${docked} open=${S.open} morphing=${mutable.morphing} peek=${!!peekBox} hv=${hv.shown} inside=${inside}`,
-  ); // TEMP-DIAG
   if (!docked || S.open || mutable.morphing || peekBox || hv.shown) return;
   if (orb.classList.contains("peel") === out) return;
   const p = await winPos();
@@ -311,7 +308,6 @@ export async function settle() {
     x = S.cfg && S.cfg.auto_dock ? a.x + a.w - PAD - ORB * 0.9 : a.x + a.w - mutable.SMALL + PAD - 2;
   }
   setDock(S.cfg && S.cfg.auto_dock ? side : 0);
-  jslog(`[临时诊断] settle side=${side} auto_dock=${S.cfg && S.cfg.auto_dock} x=${x} a.x=${a.x}`); // TEMP-DIAG
   y = Math.max(a.y - PAD + 2, Math.min(y, a.y + a.h - mutable.SMALL + PAD - 2));
   if (x !== p.x || y !== p.y) {
     mutable.morphing = true;
@@ -331,12 +327,10 @@ export function initWindow() {
   tuckShift = () => (mutable.SMALL - PAD * 2) * 0.1 + 2;
   inside = false;
   orb.addEventListener("pointerenter", () => {
-    jslog(`[临时诊断] pointerenter docked=${docked} press=${!!press}`); // TEMP-DIAG
     inside = true;
     if (docked && !orb.classList.contains("peel") && !press) peel(true);
   });
   orb.addEventListener("pointerleave", () => {
-    jslog(`[临时诊断] pointerleave docked=${docked} peel=${orb.classList.contains("peel")} press=${!!press}`); // TEMP-DIAG
     inside = false;
     if (docked && orb.classList.contains("peel") && !press) peel(false);
   });

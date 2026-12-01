@@ -1,5 +1,5 @@
 # 在真实的 Windows 桌面上录两段拖动小球，同时连续截下小球周围（约 30 帧/秒）：
-# 一、按下 → 快速拖约 400 像素 → 松手（约 2 秒）；二、拖到屏幕左边贴边 → 光标移上去 → 移开（约 3 秒，帧在 dock/ 里）。
+# 一、按下 → 快速拖约 400 像素 → 松手（约 2 秒）；二、拖到屏幕右边贴边 → 光标移上去 → 移开（约 3 秒，帧在 dock/ 里）。
 # 看的是界面自动测试看不到的东西：真窗口跟着光标走时有没有速度拉伸、松手后的落定晃动、贴边的平边、悬停滑出和移开后缩回、有没有闪。
 # 只录、不判断：帧和每帧的光标 / 窗口位置（frames.csv）在构建产物「拖动动效-windows」里，由人来看。
 # 用法：pwsh -File tools\record-drag-windows.ps1 -Exe <floatball.exe> -Out <输出目录> [-Wallpaper <图片>]
@@ -263,23 +263,24 @@ try {
   Write-Host "松手后窗口 x=$($r.Left) y=$($r.Top) 宽=$($r.Right - $r.Left) 高=$($r.Bottom - $r.Top)"
   Shot '99_录制后'
 
-  # 第二段：拖到屏幕左边贴边 → 停稳（外侧压平）→ 光标移上去（滑出、恢复圆形）→ 不到悬停菜单的时间就移开（缩回贴边）
-  # 按下点取小球中心（小球在窗口左上，四周留 12 像素透明边）
+  # 第二段：拖到屏幕右边贴边 → 停稳（外侧压平）→ 光标移上去（滑出、恢复圆形）→ 不到悬停菜单的时间就移开（缩回贴边）
+  # 用右边：左边一列是桌面图标，压在小球后面看不清平边。按下点取小球中心（小球在窗口左上，四周留 12 像素透明边）
+  $SW = $screen.Width
   $gx = $r.Left + 48; $gy = $r.Top + 48
-  $ex = 58                        # 松手时光标的 x：窗口左边约在屏幕边 10 像素以内，会贴边
+  $ex = $SW - 60                  # 松手时光标的 x：小球右边离屏幕边约 12 像素，会贴边
   $plan = New-Object System.Collections.Generic.List[int]
   $plan.AddRange([int[]](0, 0, $gx, $gy, 150, 1, $gx, $gy))
   for ($i = 1; $i -le 20; $i++) { $plan.AddRange([int[]]((230 + 15 * $i), 0, [int]($gx + ($ex - $gx) * $i / 20), $gy)) }
   $plan.AddRange([int[]](560, 2, $ex, $gy))
-  $plan.AddRange([int[]](900, 0, 360, ($gy - 160)))   # 先移开（松手时光标还在球上，不移开就不算「移上去」）
-  $plan.AddRange([int[]](1700, 0, 30, $gy))          # 移到贴边的球上
-  $plan.AddRange([int[]](2050, 0, 360, ($gy - 160)))  # 350ms 后移开（悬停菜单要 470ms 才弹）
+  $plan.AddRange([int[]](900, 0, ($SW - 360), ($gy - 160)))   # 先移开（松手时光标还在球上，不移开就不算「移上去」）
+  $plan.AddRange([int[]](1700, 0, ($SW - 30), $gy))          # 移到贴边的球上
+  $plan.AddRange([int[]](2050, 0, ($SW - 360), ($gy - 160))) # 350ms 后移开（悬停菜单要 470ms 才弹）
   $dy0 = [Math]::Max(0, $gy - 110)
-  $dw = 320; $dh = 220
-  $n2 = [DragRec]::RecordPlan(0, $dy0, $dw, $dh, 30, 3200, [uint32]$p.Id, $plan.ToArray())
+  $dw = 320; $dh = 220; $dx0 = $SW - $dw
+  $n2 = [DragRec]::RecordPlan($dx0, $dy0, $dw, $dh, 30, 3200, [uint32]$p.Id, $plan.ToArray())
   $dock = Join-Path $Out 'dock'
   New-Item -ItemType Directory -Force $dock | Out-Null
-  Write-Host "贴边段录了 $n2 帧（区域 x=0 y=$dy0 宽=$dw 高=$dh）"
+  Write-Host "贴边段录了 $n2 帧（区域 x=$dx0 y=$dy0 宽=$dw 高=$dh）"
   for ($i = 0; $i -lt $n2; $i++) {
     $bmp = New-Object System.Drawing.Bitmap $dw, $dh, ([System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
     $lk = $bmp.LockBits((New-Object System.Drawing.Rectangle 0, 0, $dw, $dh), [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $bmp.PixelFormat)

@@ -1,4 +1,4 @@
-import { jslog, mutable, orb, S } from "./state.js";
+import { mutable, orb, S } from "./state.js";
 
 /* ───────── 拖动弹性（照原型 design-reference/index.html 的动画循环）─────────
    拖动时：按速度沿运动方向拉长、垂直方向变窄（弹簧跟随，有过冲），高光按速度反向滞后；
@@ -52,15 +52,11 @@ export function jellySample(p) {
   drag.dx += +p.dx || 0;
   drag.dy += +p.dy || 0;
   drag.dt += +p.dt || 0;
-  drag.n = (drag.n || 0) + 1; // TEMP-DIAG
   drag.t = performance.now();
 }
 
 // 松手：形变弹回 0；吸边后的落定晃动
 export function jellyRelease(settled) {
-  jslog(
-    `[临时诊断] 松手：样本 ${drag && drag.n} 个，st=${st.toFixed(3)}，减少动态=${calm()}（系统 ${RM && RM.matches}）`,
-  ); // TEMP-DIAG
   drag = null;
   if (settled && !calm() && !S.open) wob = performance.now();
   kick();
