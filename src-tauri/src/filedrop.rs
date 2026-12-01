@@ -116,7 +116,6 @@ mod win {
 
         fn send(&self, ev: Option<DropEvent>) {
             if let Some(ev) = ev {
-                log::info!("[临时诊断] 拖放事件 {ev:?}");
                 let _ = self.app.emit_to("main", "filedrop", ev);
             }
         }
