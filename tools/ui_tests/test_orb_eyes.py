@@ -110,7 +110,7 @@ SLEEP = """(() => { const o = document.querySelector('#orb'), cs = (s) => getCom
     const a = o.querySelector('.arc.l').getBoundingClientRect(), b = o.querySelector('.arc.r').getBoundingClientRect();
     return { eye: cs('.eye').opacity, arcOp: cs('.arc.l').opacity, border: cs('.arc.l').borderTopWidth, radius: cs('.arc.l').borderTopLeftRadius,
              clip: cs('.arc.l').clipPath, scale: cs('.arc.l').scale, path: getComputedStyle(o.querySelector('.arc.l path')).opacity,
-             face: cs('.face').opacity, glass: cs('.glass').filter, breath: cs('.breath').animationName,
+             face: cs('.face').opacity, bub: getComputedStyle(o.querySelector('.face'), '::after').animationName, glass: cs('.glass').filter, breath: cs('.breath').animationName,
              l: [a.left, a.top, a.width, a.height], r: [b.left, b.top, b.width, b.height] }; })()"""
 
 
@@ -133,6 +133,7 @@ async def test_sleep_looks_like_prototype(orb_page):
     check(abs(float(g["face"]) - 0.6) < 0.01, f"脸变淡到 .6 {g['face']}")
     check(g["glass"] == "brightness(0.55)", f"玻璃压暗到 .55 {g['glass']}")
     check(g["breath"] == "sleep", f"睡觉的呼吸（下沉 6px） {g['breath']}")
+    check(g["bub"] == "sleep-bub", f"两眼之间升起小气泡 {g['bub']}")
     e = await pg.evaluate(EYES)
     check(abs(e["face"][0]) < 0.05, f"睡着时眼睛不跟指针 {e}")
     await shot("sleep_arcs")

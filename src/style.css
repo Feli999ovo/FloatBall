@@ -204,7 +204,12 @@ html.calm #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; }
 .s-sleep .glass { filter: brightness(0.55); }
 .s-sleep .breath { animation: sleep 5s ease-in-out infinite; }
 @keyframes sleep { 0%, 100% { transform: translateY(6px) scale(0.98); } 50% { transform: translateY(6px) scale(1.01); } }
-@media (prefers-reduced-motion: reduce) { .s-sleep .breath { animation: none; transform: translateY(6px); } }
+/* 睡觉的小气泡（照原型 .x-bub）：每 2.5 秒一颗发光小泡从两眼之间升起、在上方淡出；坐标按 72/96 缩 */
+.s-sleep .face::after { content: ""; position: absolute; left: 34.5px; top: 24.3px; width: 3.1px; height: 3.1px; border-radius: 50%; opacity: 0; pointer-events: none;
+  background: radial-gradient(circle at 35% 35%, #fff 0 30%, var(--c) 60%, rgba(255, 244, 224, 0.6)); box-shadow: 0 0 6px var(--eye-glow), 0 0 2px var(--eye-glow);
+  animation: sleep-bub 2.5s ease-out infinite; }
+@keyframes sleep-bub { 0% { opacity: 0; transform: translate(0, 0) scale(0.5); } 18% { opacity: 1; } 55% { transform: translate(1.35px, -10.8px) scale(1); } 80% { opacity: 0.7; } 100% { opacity: 0; transform: translate(-0.9px, -19.8px) scale(1.1); } }
+@media (prefers-reduced-motion: reduce) { .s-sleep .breath { animation: none; transform: translateY(6px); } .s-sleep .face::after { animation: none; } }
 /* 高光视差（照原型 .x-hl 的 translate）：--hx/--hy 由 orb.js 写入 */
 .body .hl { translate: var(--hx, 0px) var(--hy, 0px); }
 /* 原型睡觉时折射层降到一半：桌面透得更少，球更暗 */
