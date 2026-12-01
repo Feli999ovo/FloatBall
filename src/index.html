@@ -16,6 +16,9 @@
         <div class="body"><i class="disp"></i><i class="hl"></i><i class="caus"></i></div>
         <i class="amb" aria-hidden="true"></i>
         <img class="glass" src="assets/orb.png" alt="" draggable="false" />
+        <!-- 拖文件进来吞一口（原型 .x-gut / .x-dig / .x-burp）：吞下的文件影子和碎屑、消化时往上冒的光点、打嗝的小泡 -->
+        <div class="gut" aria-hidden="true"><b class="ghost"></b><i style="--a:0deg;--r:18px"></i><i style="--a:36deg;--r:10.5px"></i><i style="--a:72deg;--r:19.5px"></i><i style="--a:108deg;--r:13.5px"></i><i style="--a:144deg;--r:16.5px"></i><i style="--a:180deg;--r:9px"></i><i style="--a:216deg;--r:18.75px"></i><i style="--a:252deg;--r:12px"></i><i style="--a:288deg;--r:15.75px"></i><i style="--a:324deg;--r:9.75px"></i></div>
+        <div class="dig" aria-hidden="true"><b style="left:28%;animation-delay:0s"></b><b style="left:47%;animation-delay:.05s"></b><b style="left:63%;animation-delay:.1s"></b><b style="left:38%;animation-delay:.15s"></b></div>
         <div class="face" id="face">
           <i class="eye l"></i><i class="eye r"></i>
           <svg class="arc l" viewBox="0 0 18 9"><path d="M1.4 7.2A7.8 7.8 0 0 1 16.5 7.2"/></svg>
@@ -24,6 +27,7 @@
           <i class="spark"></i>
         </div>
         <i class="rim" aria-hidden="true"></i>
+        <i class="burp" aria-hidden="true"></i>
       </div></div>
         <svg class="prog" viewBox="0 0 84 84" aria-hidden="true"><circle class="prog-t" cx="42" cy="42" r="41"/><circle class="prog-v" cx="42" cy="42" r="41" pathLength="100" transform="rotate(-90 42 42)"/></svg>
         <i class="prog-n" aria-hidden="true"></i>
@@ -141,6 +145,8 @@
 
   </section>
   <div id="toast" role="status"></div>
+  <!-- 拖进来的文件：跟着指针，放下后飞进球心（原型 #card / .x-card） -->
+  <div id="feedCard" aria-hidden="true"><i></i><i></i><i></i></div>
   <!-- 卡片收起时回复完成：在小球旁冒一句 -->
   <button type="button" id="peek" aria-live="polite" tabindex="-1"></button>
   <!-- 悬停快捷入口（原型的 hvq / hvTip） -->

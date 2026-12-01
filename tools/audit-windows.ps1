@@ -373,7 +373,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     if ($dw.Count -gt 0) {
       $sx = $dw[0][0] + [int]($dw[0][2] / 2); $sy = $dw[0][1] + [int]($dw[0][3] / 2) + 10
       Log "拖文件的来源窗口 $($dw[0][0]),$($dw[0][1]) $($dw[0][2])x$($dw[0][3])"
-      Scene 's10_拖文件吞一口' '从别的窗口拖一个文件到小球上：变大、看文件、吞一口' 'full' 20 2500 {
+      Scene 's10_拖文件吞一口' '从别的窗口拖一个文件到小球上：变大、看文件、吞一口' 'full' 20 3500 {
         MoveTo $sx $sy; Start-Sleep -Milliseconds 300; M 'down'; LDown; Start-Sleep -Milliseconds 100
         Glide $sx $sy ($sx + 20) ($sy - 20) 150   # 拖出阈值，OLE 开始拖
         Glide ($sx + 20) ($sy - 20) ($BX - 60) ($BY + 40) 900; M 'near'
