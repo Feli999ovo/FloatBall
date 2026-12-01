@@ -271,18 +271,19 @@ function CpuMs($ids) {
 }
 function CpuPhase([string]$name, [int]$ms, [scriptblock]$act) {
   $ids = TreePids $script:appPid   # 先取好进程树，量的时候不再查（查进程树本身也费 CPU，但算在 PowerShell 头上）
-  $c0 = CpuMs $ids; $sw = [Diagnostics.Stopwatch]::StartNew()
+  # 计时器不能叫 $sw：PowerShell 变量名不分大小写，会盖住屏幕宽 $SW（MoveTo 里要用）
+  $c0 = CpuMs $ids; $clock = [Diagnostics.Stopwatch]::StartNew()
   & $act
-  while ($sw.ElapsedMilliseconds -lt $ms) { Start-Sleep -Milliseconds 50 }
-  $c1 = CpuMs $ids; $wall = $sw.ElapsedMilliseconds
+  while ($clock.ElapsedMilliseconds -lt $ms) { Start-Sleep -Milliseconds 50 }
+  $c1 = CpuMs $ids; $wall = $clock.ElapsedMilliseconds
   $pct = 100.0 * ($c1 - $c0) / [Math]::Max(1, $wall)
   Log ("CPU {0}：{1:n2}% 单核（{2:n0} ms CPU / {3} ms，进程树 {4} 个进程）" -f $name, $pct, ($c1 - $c0), $wall, $ids.Count)
   $script:cpu += [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $ids.Count }
 }
 # 指针绕 (cx,cy) 半径 r 转圈，持续 ms 毫秒（每 30ms 一步，像手在动）
 function Circle([int]$cx, [int]$cy, [int]$r, [int]$ms) {
-  $sw = [Diagnostics.Stopwatch]::StartNew(); $i = 0
-  while ($sw.ElapsedMilliseconds -lt $ms) { $a = $i * 0.08; MoveTo ([int]($cx + $r * [Math]::Cos($a))) ([int]($cy + $r * [Math]::Sin($a))); $i++; Start-Sleep -Milliseconds 30 }
+  $clock = [Diagnostics.Stopwatch]::StartNew(); $i = 0
+  while ($clock.ElapsedMilliseconds -lt $ms) { $a = $i * 0.08; MoveTo ([int]($cx + $r * [Math]::Cos($a))) ([int]($cy + $r * [Math]::Sin($a))); $i++; Start-Sleep -Milliseconds 30 }
 }
 
 # ── 一个场景：开始录 → 动作 → 收尾等待 → 停 → 存帧 ──
@@ -335,8 +336,13 @@ $delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
 $mock = Start-Process -FilePath $py -ArgumentList @((Join-Path $PSScriptRoot 'audit_mock_llm.py'), '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
-Start-Sleep -Seconds 2
-try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; Log '假模型已启动' } catch { Note 'setup' "假模型没起来：$($_.Exception.Message)" }
+# Python 冷启动有时超过 2 秒：最多等 15 秒
+$mockErr = ''
+for ($k = 0; $k -lt 15; $k++) {
+  Start-Sleep -Seconds 1
+  try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; $mockErr = ''; Log "假模型已启动（等了 $($k + 1) 秒）"; break } catch { $mockErr = $_.Exception.Message }
+}
+if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
 
 $script:starts = 0
 try {
