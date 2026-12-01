@@ -199,3 +199,47 @@ async def test_answer_card_bottom_fully_visible(orb_page):
     await pg.wait_for_timeout(200)
     check(await pg.evaluate("document.querySelector('#msgs').scrollTop") == 0, "用户自己往上翻时不被拉回底部")
     check(not errs, f"没有前端报错 {errs}")
+
+
+async def test_esc_collapses_without_stopping(orb_page):
+    """生成中、等确认时按 Esc 只收起（照原型），任务在后台接着跑；停止只走「停止生成」按钮"""
+    pg, shot, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("__mock.slow = true")
+    await pg.evaluate("async () => { newChat(); await expand('chat'); }")
+    await pg.wait_for_timeout(600)
+    await pg.fill("#ask", "hello")
+    await pg.press("#ask", "Enter")
+    await pg.wait_for_timeout(900)
+    check(await pg.evaluate("!!S.busy"), "生成中")
+    await pg.keyboard.press("Escape")
+    await pg.wait_for_function("document.body.classList.contains('collapsed') && !morphing")
+    g = await pg.evaluate("[!!S.busy, __mock.calls.includes('cancel_chat'), __mock.cancelled || null, orb.className]")
+    check(g[0] and not g[1] and not g[2], f"生成中按 Esc：收起，任务没停 {g}")
+    check("s-think" in g[3] or "s-work" in g[3], f"收起后球上是思考 / 工作表情 {g[3]}")
+    await pg.evaluate("__mock.slow = false")
+    await pg.wait_for_function("!S.busy", timeout=15000)
+    txt = await pg.evaluate("document.querySelector('.m.ai .txt').textContent")
+    check("三个要点" in txt and "停止" not in txt, f"任务在后台跑完，回答完整 {txt[:30]!r}")
+
+    # 等确认：Esc 也只收起，确认卡还在、请求没被取消
+    await pg.evaluate("async () => { await expand('chat'); }")
+    await pg.wait_for_timeout(600)
+    await pg.evaluate("__mock.progressProbe = { limit: 10 }")
+    await pg.fill("#ask", "等确认")
+    await pg.press("#ask", "Enter")
+    await pg.wait_for_timeout(300)
+    await pg.evaluate("__mock.progressRuns.at(-1).ask()")
+    await pg.wait_for_timeout(300)
+    await pg.keyboard.press("Escape")
+    await pg.wait_for_function("document.body.classList.contains('collapsed') && !morphing")
+    g = await pg.evaluate("[!!S.busy, __mock.calls.includes('cancel_chat'), orb.classList.contains('need')]")
+    check(g[0] and not g[1] and g[2], f"等确认时按 Esc：收起，任务还在等确认（球上「!」） {g}")
+
+    # 停止按钮照常能停
+    await pg.evaluate("async () => { await expand('chat'); }")
+    await pg.wait_for_timeout(600)
+    await pg.click("#stopBtn")
+    await pg.wait_for_timeout(300)
+    check(await pg.evaluate("__mock.calls.includes('cancel_chat') && !S.busy"), "「停止生成」照常停止")
+    check(not errs, f"没有前端报错 {errs}")
