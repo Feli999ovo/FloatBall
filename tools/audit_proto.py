@@ -115,16 +115,18 @@ async def s11(r):
     r.mark("sleep"); await r.js_click("#menu [data-act=sleep]"); await r.move(120, 700); await r.sleep(3000)
     r.mark("wake"); await r.glide(120, 700, BX, BY, 600)
 async def s12(r): await ask(r, "hello"); r.mark("sent")
-async def s13(r): await ask(r, "slow please"); r.mark("sent"); await r.sleep(300); await r.key("Escape"); r.mark("collapsed")
+async def s13(r):   # 原型收起状态下的「思考 → 完成」用状态预览按钮（和程序的时间线对齐：收起后约 4.7 秒吐完）
+    r.mark("collapsed"); await r.js_click("#btns [data-s=think]"); await r.sleep(4700); await r.js_click("#btns [data-s=done]")
 async def s15(r): r.mark("sent"); await r.js_click("#apprBtn")
 async def s15b(r): r.mark("esc"); await r.key("Escape")
 async def s16(r): r.mark("sent"); await r.js_click("#teamBtn")
-async def s16b(r): r.mark("esc"); await r.key("Escape")
+async def s16b(r): r.mark("esc"); await r.key("Escape"); await r.js_click("#btns [data-s=work]")   # 原型：工作中 4 秒 → 完成
 async def s17(r): await r.move(BX - 200, BY); await r.sleep(200); r.mark("onto"); await r.glide(BX - 200, BY, BX, BY, 300)
 async def s18(r): await r.move(300, 300); r.mark("key"); await r.js_click("#shotBtn")
 async def s19(r):
     await r.js_click("#shareBtn"); await r.sleep(1200)
     r.mark("pick"); await r.js_click(".x-scp [data-b=screen]"); await r.move(120, 700)   # 原型模拟 macOS 系统选择器「共享整个屏幕」
+    await r.sleep(600); r.mark("fold")
 async def s20(r): await r.click(BX, BY, "right"); await r.sleep(900); r.mark("enter"); await r.js_click("#menu [data-act=routines]")
 async def s21(r):
     await r.js_click("#chatBtn"); await r.sleep(1200); await r.js_click("#chatMore"); await r.sleep(400)
@@ -140,10 +142,10 @@ SCENES = [
     ("s03_点击展开", "wide", 1800, s03, False), ("s04_收起倒放", "wide", 1400, s04, True),
     ("s05_拖动拉伸落定", "drag", 1500, s05, False), ("s06_贴边吸附", "drag", 1500, s06, True), ("s07_悬停剥离", "orb", 1300, s07, True),
     ("s08_右键菜单", "wide", 1600, s08, False), ("s09_长按说话", "wide", 1500, s09, False), ("s10_拖文件吞一口", "full", 2500, s10, False),
-    ("s11_睡眠与唤醒", "orb", 1500, s11, False), ("s12_对话卡片回答", "wide", 3500, s12, False), ("s13_思考到完成", "orb", 6500, s13, False),
+    ("s11_睡眠与唤醒", "orb", 1500, s11, False), ("s12_对话卡片回答", "wide", 3500, s12, False), ("s13_思考到完成", "orb", 2000, s13, False),
     ("s15_等确认_卡片", "wide", 3000, s15, False), ("s15b_等确认_小球", "orb", 3000, s15b, True),
     ("s16_多Agent卡", "wide", 4500, s16, False), ("s16b_工作与进度环", "orb", 9000, s16b, True),
-    ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 2500, s18, False), ("s19_共享屏幕弧", "orb", 3000, s19, False),
+    ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 2500, s18, False), ("s19_共享屏幕弧", "orb", 3500, s19, False),
     ("s20_定时任务", "wide", 2500, s20, False), ("s21_交给终端", "wide", 3000, s21, False), ("s22_划词工具栏", "sel", 1800, s22, False),
     ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "wide", 2500, s24, False),
 ]
