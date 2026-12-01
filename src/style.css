@@ -547,10 +547,19 @@ html.dark #card { background: linear-gradient(180deg, rgba(14, 12, 32, 0.97), rg
 html.dark #card::before { background: linear-gradient(rgba(8, 6, 26, calc(var(--tint, 0.58) + 0.16)), rgba(8, 6, 26, calc(var(--tint, 0.58) + 0.16))), var(--bd, none) var(--bd-pos, 0 0) / var(--bd-size, auto) no-repeat; }
 /* 减少动态效果：关掉漂浮、呼吸 */
 html.calm .float, html.calm .breath { animation: none !important; }
-/* 贴边：外侧压平（失去 10% 宽度），平边贴住屏幕边，平边上一道暖色亮线；指针移上去时滑出来、恢复圆形 */
-#orb .float { transition: clip-path 0.45s ease; clip-path: inset(-20% -20% -20% -20% round 0); }
-#orb.docked[data-edge=r]:not(.peel) .float { clip-path: inset(-20% 10% -20% -20% round 0); }
-#orb.docked[data-edge=l]:not(.peel) .float { clip-path: inset(-20% -20% -20% 10% round 0); }
+/* 贴边（照原型 design-reference/index.html 第 104–121 行）：接触侧像压在玻璃上的水滴一样压平——失去 10% 宽度，
+   中间 50% 高度是一条笔直的竖边，两端圆滑过渡；平边正好贴住屏幕边，平边上一道暖色亮线、屏幕边上一团淡淡的溢光，
+   眼睛往里让一点。指针移上去时滑出来、恢复圆形。裁切路径由 window.js 的 setDock 按小球大小写进 --flat / --free */
+#orb .jelly { clip-path: var(--free, none); transition: clip-path 0.45s ease; }
+#orb.docked:not(.peel) .jelly { clip-path: var(--flat, none); }
+body:not(.collapsed) #orb .jelly { clip-path: none; transition: none; }
+#orb .face { transition: translate 0.45s ease; }
+#orb.docked[data-edge=r]:not(.peel) .face { translate: calc(var(--orb) * -0.073) 0; }
+#orb.docked[data-edge=l]:not(.peel) .face { translate: calc(var(--orb) * 0.073) 0; }
+#orb::before { content: ""; position: absolute; left: 75.4%; top: -22.9%; width: 29.2%; height: 145.8%; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
+  background: radial-gradient(closest-side, rgba(255, 232, 200, 0.5), rgba(255, 190, 160, 0.18) 60%, rgba(255, 190, 160, 0)); filter: blur(3px); }
+#orb[data-edge=l]::before { left: -4.6%; }
+#orb.docked:not(.peel)::before { opacity: 1; }
 #orb::after { content: ""; position: absolute; top: 24%; height: 52%; width: 2px; border-radius: 1px; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
   background: linear-gradient(rgba(255, 252, 244, 0), #fffcf4 8%, #fffcf4 92%, rgba(255, 252, 244, 0)); }
 #orb.docked[data-edge=r]:not(.peel)::after { opacity: 1; right: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), -3px 0 9px rgba(255, 212, 150, 0.8); }

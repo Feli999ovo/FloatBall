@@ -1,5 +1,6 @@
-# 在真实的 Windows 桌面上录一段拖动小球：按下 → 快速拖约 400 像素 → 松手，同时连续截下小球周围（约 30 帧/秒，共约 2 秒）。
-# 看的是界面自动测试看不到的东西：真窗口跟着光标走时有没有速度拉伸、松手后的落定晃动、有没有被窗口边裁掉、有没有闪。
+# 在真实的 Windows 桌面上录两段拖动小球，同时连续截下小球周围（约 30 帧/秒）：
+# 一、按下 → 快速拖约 400 像素 → 松手（约 2 秒）；二、拖到屏幕左边贴边 → 光标移上去 → 移开（约 3 秒，帧在 dock/ 里）。
+# 看的是界面自动测试看不到的东西：真窗口跟着光标走时有没有速度拉伸、松手后的落定晃动、贴边的平边、悬停滑出和移开后缩回、有没有闪。
 # 只录、不判断：帧和每帧的光标 / 窗口位置（frames.csv）在构建产物「拖动动效-windows」里，由人来看。
 # 用法：pwsh -File tools\record-drag-windows.ps1 -Exe <floatball.exe> -Out <输出目录> [-Wallpaper <图片>]
 param(
@@ -120,7 +121,7 @@ public static class DragRec {
         }
         // 截一帧
         if (t >= (long)k * 1000 / fps) {
-          BitBlt(mem, 0, 0, w, h, scr, x, y, 0x00CC0020 | 0x40000000);
+          BitBlt(mem, 0, 0, w, h, scr, x, y, 0x00CC0020);
           var buf = new byte[w * h * 4];
           GetDIBits(mem, bmp, 0, (uint)h, buf, ref bi, 0);
           POINT c; GetCursorPos(out c);
@@ -132,6 +133,52 @@ public static class DragRec {
         Sleep(1);
       }
       if (step >= 0 && step <= n) Up();
+    } finally {
+      timeEndPeriod(1);
+      SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, scr);
+    }
+    return k;
+  }
+
+  // 按计划动鼠标、同时录：plan 每 4 个数一组 (毫秒, 动作, x, y)，动作 0 = 挪光标、1 = 按下、2 = 松开；
+  // 每帧记下时间、光标、小球窗口的位置，以及做到了计划里的第几个动作（-1 = 还没开始）
+  public static int RecordPlan(int x, int y, int w, int h, int fps, int ms, uint pid, int[] plan) {
+    W = w; H = h;
+    int max = ms * fps / 1000 + 4;
+    Frames = new byte[max][];
+    Meta = new string[max];
+    IntPtr hwnd = MainWindowOf(pid);
+    IntPtr scr = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(scr), bmp = CreateCompatibleBitmap(scr, w, h);
+    IntPtr old = SelectObject(mem, bmp);
+    var bi = new BITMAPINFOHEADER();
+    bi.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER)); bi.biWidth = w; bi.biHeight = -h; bi.biPlanes = 1; bi.biBitCount = 32;
+    timeBeginPeriod(1);
+    int k = 0, ev = -1, n = plan.Length / 4;
+    bool down = false;
+    var sw = Stopwatch.StartNew();
+    try {
+      while (sw.ElapsedMilliseconds < ms && k < max) {
+        long t = sw.ElapsedMilliseconds;
+        while (ev + 1 < n && t >= plan[(ev + 1) * 4]) {
+          ev++;
+          int a = plan[ev * 4 + 1], px = plan[ev * 4 + 2], py = plan[ev * 4 + 3];
+          if (a == 0) SetCursorPos(px, py);
+          else if (a == 1) { SetCursorPos(px, py); Down(); down = true; }
+          else { SetCursorPos(px, py); Up(); down = false; }
+        }
+        if (t >= (long)k * 1000 / fps) {
+          BitBlt(mem, 0, 0, w, h, scr, x, y, 0x00CC0020);
+          var buf = new byte[w * h * 4];
+          GetDIBits(mem, bmp, 0, (uint)h, buf, ref bi, 0);
+          POINT c; GetCursorPos(out c);
+          RECT r; GetWindowRect(hwnd, out r);
+          Frames[k] = buf;
+          Meta[k] = string.Format("{0},{1},{2},{3},{4},{5},{6},{7},{8}", k, t, c.X, c.Y, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, ev);
+          k++;
+        }
+        Sleep(1);
+      }
+      if (down) Up();
     } finally {
       timeEndPeriod(1);
       SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, scr);
@@ -220,10 +267,45 @@ try {
   }
   # 每帧：时间（毫秒）、光标、小球窗口的位置和大小、拖动进行到第几步（-1 没按下，20 = 最后一步，21 = 已松开）
   @('frame,ms,cursor_x,cursor_y,win_x,win_y,win_w,win_h,step') + [DragRec]::Meta[0..($n - 1)] | Set-Content -Encoding utf8 (Join-Path $Out 'frames.csv')
+  # 拖动采样：光标每一格真的挪了（step 变了）时窗口跟上没有，截帧和光标的时间差
+  $rows = [DragRec]::Meta[0..($n - 1)] | ForEach-Object { , ($_ -split ',') }
+  $mv = @($rows | Where-Object { [int]$_[8] -ge 1 -and [int]$_[8] -le 20 })
+  $lag = @($mv | ForEach-Object { [int]$_[2] - [int]$_[4] })
+  Write-Host "拖动中录到 $($mv.Count) 帧；光标 − 窗口左边：$($lag -join ' ')"
   Start-Sleep -Milliseconds 800
   $r = WinRect
   Write-Host "松手后窗口 x=$($r.Left) y=$($r.Top) 宽=$($r.Right - $r.Left) 高=$($r.Bottom - $r.Top)"
   Shot '99_录制后'
+
+  # 第二段：拖到屏幕左边贴边 → 停稳（外侧压平）→ 光标移上去（滑出、恢复圆形）→ 不到悬停菜单的时间就移开（缩回贴边）
+  # 按下点取小球中心（小球在窗口左上，四周留 12 像素透明边）
+  $gx = $r.Left + 48; $gy = $r.Top + 48
+  $ex = 58                        # 松手时光标的 x：窗口左边约在屏幕边 10 像素以内，会贴边
+  $plan = New-Object System.Collections.Generic.List[int]
+  $plan.AddRange([int[]](0, 0, $gx, $gy, 150, 1, $gx, $gy))
+  for ($i = 1; $i -le 20; $i++) { $plan.AddRange([int[]]((230 + 15 * $i), 0, [int]($gx + ($ex - $gx) * $i / 20), $gy)) }
+  $plan.AddRange([int[]](560, 2, $ex, $gy))
+  $plan.AddRange([int[]](900, 0, 360, ($gy - 160)))   # 先移开（松手时光标还在球上，不移开就不算「移上去」）
+  $plan.AddRange([int[]](1700, 0, 30, $gy))          # 移到贴边的球上
+  $plan.AddRange([int[]](2050, 0, 360, ($gy - 160)))  # 350ms 后移开（悬停菜单要 470ms 才弹）
+  $dy0 = [Math]::Max(0, $gy - 110)
+  $dw = 320; $dh = 220
+  $n2 = [DragRec]::RecordPlan(0, $dy0, $dw, $dh, 30, 3200, [uint32]$p.Id, $plan.ToArray())
+  $dock = Join-Path $Out 'dock'
+  New-Item -ItemType Directory -Force $dock | Out-Null
+  Write-Host "贴边段录了 $n2 帧（区域 x=0 y=$dy0 宽=$dw 高=$dh）"
+  for ($i = 0; $i -lt $n2; $i++) {
+    $bmp = New-Object System.Drawing.Bitmap $dw, $dh, ([System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
+    $lk = $bmp.LockBits((New-Object System.Drawing.Rectangle 0, 0, $dw, $dh), [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $bmp.PixelFormat)
+    [System.Runtime.InteropServices.Marshal]::Copy([DragRec]::Frames[$i], 0, $lk.Scan0, $dw * $dh * 4)
+    $bmp.UnlockBits($lk)
+    $bmp.Save((Join-Path $dock ('d{0:d3}.png' -f $i)), [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+  }
+  # ev：做到计划里第几个动作（0 挪到球上、1 按下、2–21 拖、22 松手、23 移开、24 移到贴边的球上、25 再移开）
+  @('frame,ms,cursor_x,cursor_y,win_x,win_y,win_w,win_h,ev') + [DragRec]::Meta[0..($n2 - 1)] | Set-Content -Encoding utf8 (Join-Path $dock 'frames.csv')
+  $r = WinRect
+  Write-Host "贴边段结束窗口 x=$($r.Left) y=$($r.Top) 宽=$($r.Right - $r.Left) 高=$($r.Bottom - $r.Top)"
 
   # 有 ffmpeg 就顺手拼成 mp4 / gif（没有也不要紧，产物里的 png 帧就够看）
   $ff = Get-Command ffmpeg -ErrorAction SilentlyContinue

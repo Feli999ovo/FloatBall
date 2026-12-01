@@ -25,7 +25,7 @@ import { initToast } from "./app/toast.js";
 import { initViews } from "./app/views.js";
 import { initVoice } from "./app/voice.js";
 import { initVoiceFinish } from "./app/voice-finish.js";
-import { collapse, expand, initWindow } from "./app/window.js";
+import { collapse, expand, initWindow, press } from "./app/window.js";
 import { initWindowGlass } from "./app/window-glass.js";
 
 initState();
@@ -59,6 +59,7 @@ initVoiceFinish();
 initStartup();
 if (window.__mock) {
   Object.defineProperty(window, "morphing", { get: () => mutable.morphing });
+  Object.defineProperty(window, "orbPress", { get: () => press });
   Object.assign(window, {
     Conv,
     S,

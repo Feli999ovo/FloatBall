@@ -107,6 +107,58 @@ async def test_orb_drag(orb_page):
     tr = await pg.evaluate("document.querySelector('#orb .jelly').style.transform")
     check(await pg.evaluate("orb.classList.contains('docked') && orb.dataset.edge === 'r'") and tr.startswith("translate(28.8px"), f"贴右边：晃动的支点在平边（+0.4 个小球） {tr[:40]}")
     await shot("drag_docked_wobble")
+
+    # 4b 贴边的样子（照原型 flatPath）：外侧压成一条竖直的平边（盒内 10% 处、中间 50% 高度），不是被屏幕直接切掉
+    await pg.wait_for_function("!morphing && !jellyState().wob", timeout=3000)
+    await pg.wait_for_timeout(500)  # 裁切路径的 0.45s 过渡
+    clip = " ".join((await pg.evaluate("getComputedStyle(document.querySelector('#orb .jelly')).clipPath")).replace(",", " ").split())
+    check(clip.startswith('path("M 36 0') and "Q 64.8 13.41 64.8 18 L 64.8 54 Q 64.8 58.59" in clip,
+          f"贴右边：玻璃按原型路径压平，平边在 x=64.8（72 的 90%）、y 18–54 {clip[:90]}")
+    face = await pg.evaluate("getComputedStyle(document.querySelector('#orb .face')).translate")
+    spill = await pg.evaluate("getComputedStyle(orb, '::before').opacity")
+    check(face.startswith("-5.") and spill == "1", f"贴边时眼睛往里让、屏幕边上有溢光 translate={face} spill={spill}")
+    await shot("drag_docked_flat")
+
+    # 4c 拖到边上贴好后：悬停滑出 → 离开缩回（以前松手事件被吞、press 残留，离开时不缩回）
+    check(await pg.evaluate("orbPress === null"), "程序拖动松手后按下状态清掉")
+    docked_x = 1440 - 12 - 72 * 0.9
+    m = await pg.evaluate("__mock")
+    check(abs(m["pos"]["x"] - docked_x) < 0.01, f"拖到右边松手：贴边位置 x={m['pos']['x']}")
+    await pg.mouse.move(5, 5)
+    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(200)
+    m = await pg.evaluate("__mock")
+    check(abs(m["pos"]["x"] - (docked_x - 9.2)) < 0.01 and await pg.evaluate("orb.classList.contains('peel')"), f"悬停：滑出来 x={m['pos']['x']}")
+    await pg.wait_for_timeout(500)
+    clip = " ".join((await pg.evaluate("getComputedStyle(document.querySelector('#orb .jelly')).clipPath")).replace(",", " ").split())
+    check("A 112.5 112.5" in clip, f"滑出来后恢复圆形（同构的大路径，不裁） {clip[:60]}")
+    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(300)
+    m = await pg.evaluate("__mock")
+    check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"指针离开：缩回贴边 x={m['pos']['x']}")
+    # 滑出的短动画还没完就离开：动画完了补一次缩回
+    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(20)
+    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(400)
+    m = await pg.evaluate("__mock")
+    check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"刚滑出就离开：动画完后缩回 x={m['pos']['x']}")
+
+    # 4d 系统拖动（拿不到光标位置时的退路）且松手事件被吞：窗口停下吸边后按下状态清掉，悬停滑出 → 离开照样缩回
+    await reset(pg, (1300, 300))
+    await pg.evaluate("__mock.dragFails = true; __mock.dragGrab = null")
+    await start_drag(pg)
+    await pg.wait_for_timeout(50)
+    check(not await pg.evaluate("jellyState().drag"), "系统拖动：弹簧不等速度（没有弹性）")
+    await pg.evaluate("__mock.pos = {x: 1365, y: 300}; __mock.moved.forEach(f=>f())")  # 不发 pointerup
+    await pg.wait_for_timeout(700)
+    m = await pg.evaluate("__mock")
+    check(abs(m["pos"]["x"] - docked_x) < 0.01 and await pg.evaluate("orb.classList.contains('docked') && orbPress === null"),
+          f"系统拖动停下：吸边，残留的按下状态清掉 x={m['pos']['x']}")
+    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(250)
+    check(await pg.evaluate("orb.classList.contains('peel')"), "系统拖动后悬停：滑出来")
+    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(300)
+    m = await pg.evaluate("__mock")
+    check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"系统拖动后指针离开：缩回 x={m['pos']['x']}")
+    await pg.mouse.up(); await pg.wait_for_timeout(100)
+    check((await pg.evaluate("__mock"))["size"]["w"] == 96, "迟到的松手不会误触展开")
+    await pg.evaluate("__mock.dragFails = false")
     await reset(pg, (700, 400))
 
     # 5 甩得很快：过冲也不被窗口边裁掉（小球调到最大 88）

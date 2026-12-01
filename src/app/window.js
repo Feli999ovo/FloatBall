@@ -30,21 +30,71 @@ import { measureCap, measureOrb } from "./window-glass.js";
 
 export let docked, tuckShift, frame, press, moveTimer, dragEndAt;
 
+/* 贴边压平（照原型 design-reference/index.html 的 flatPath，第 2377–2383 行；CSS 贴边路径第 104–111 行）：
+   路径按原型 96px 的小球写，再按实际小球大小缩放。贴边时接触侧在盒内 10% 处压成一条笔直的竖边（50% 高度），
+   两端用与圆相切的二次曲线过渡；不贴边时用同构的大路径（远大于小球，不裁任何东西），两者之间 clip-path 可以过渡。 */
+const FREE = {
+  r: "M48,-100 A150,150 0 0 # 196,-20 Q200,0 200,30 L200,66 Q200,96 196,116 A150,150 0 0 # 48,196 A150,150 0 0 # 48,-100 Z",
+  l: "M48,-100 A150,150 0 0 # -100,-20 Q-104,0 -104,30 L-104,66 Q-104,96 -100,116 A150,150 0 0 # 48,196 A150,150 0 0 # 48,-100 Z",
+};
+// 原型 flatPath(a, edge)：压平量 a ∈ [0,1]，a = 1 即贴边路径；圆弧的方向标记写成 #，缩放数字后再填
+export function flatPath(a, edge) {
+  const h = 24 * a,
+    py = 48 - h - 12 * a,
+    px = Math.sqrt(Math.max(0, 2304 - (48 - py) ** 2)),
+    qy = py + 0.49 * (48 - h - py);
+  const R = edge !== "l",
+    F = R ? 96 - 9.6 * a : 9.6 * a,
+    P = R ? 48 + px : 48 - px;
+  return `M48,0 A48,48 0 0 # ${P},${py} Q${F},${qy} ${F},${48 - h} L${F},${48 + h} Q${F},${96 - qy} ${P},${96 - py} A48,48 0 0 # 48,96 A48,48 0 0 # 48,0 Z`;
+}
+// 96px 的路径 → 实际小球大小（size 逻辑像素）的 CSS path()
+export function orbPath(d, edge, size) {
+  const k = size / 96;
+  const s = d.replace(/-?\d+(\.\d+)?(e-?\d+)?/g, (n) => String(+(+n * k).toFixed(2)));
+  return `path("${s.replaceAll("#", edge === "l" ? "0" : "1")}")`;
+}
+
 export function setDock(side) {
   docked = side;
   orb.dataset.edge = side < 0 ? "l" : side > 0 ? "r" : "";
   orb.classList.toggle("docked", !!side);
+  if (side) {
+    // 不贴边时保留上一次的边：从压平到圆形的过渡要在同一侧的同构路径之间插值
+    const e = side < 0 ? "l" : "r",
+      size = orb.offsetWidth || 72;
+    orb.style.setProperty("--free", orbPath(FREE[e], e, size));
+    orb.style.setProperty("--flat", orbPath(flatPath(1, e), e, size));
+  }
 }
+
+// 指针是否在小球上（pointerenter / pointerleave 记下）。滑出、贴回的短动画期间指针进出会被挡掉，
+// 动画结束后按它补一次，免得指针已经离开、球却一直露在外面
+let inside = false;
 
 export async function peel(out) {
   if (!docked || S.open || mutable.morphing || peekBox || hv.shown) return;
+  if (orb.classList.contains("peel") === out) return;
   const p = await winPos();
   mutable.morphing = true;
   orb.classList.toggle("peel", out);
   try {
     await appWin.setPosition(new LogicalPosition(p.x - docked * tuckShift() * (out ? 1 : -1), p.y));
   } finally {
-    setTimeout(() => (mutable.morphing = false), 80);
+    setTimeout(() => {
+      mutable.morphing = false;
+      if (docked && !press && inside !== orb.classList.contains("peel")) peel(inside);
+    }, 80);
+  }
+}
+
+// 拖动结束了却没收到松手（系统拖动时 Windows 会吞掉 pointerup）：按下状态不能留着，
+// 否则 pointerleave 看到 press 还在，贴边露出来的球就不会缩回去
+function dropStalePress() {
+  if (press && press.dragged && !press.own) {
+    clearTimeout(press.lt);
+    press = null;
+    orb.classList.remove("dragging");
   }
 }
 
@@ -225,6 +275,7 @@ export function focusAsk() {
 }
 
 export async function settle() {
+  dropStalePress();
   if (mutable.morphing || hv.shown) return;
   const p = await winPos();
   if (S.open) {
@@ -274,10 +325,13 @@ export function initWindow() {
   dragEndAt = 0;
   // 从贴边位置换算出完整露出来的位置（展开、指针移上来时用）
   tuckShift = () => (mutable.SMALL - PAD * 2) * 0.1 + 2;
+  inside = false;
   orb.addEventListener("pointerenter", () => {
-    if (docked && !orb.classList.contains("peel")) peel(true);
+    inside = true;
+    if (docked && !orb.classList.contains("peel") && !press) peel(true);
   });
   orb.addEventListener("pointerleave", () => {
+    inside = false;
     if (docked && orb.classList.contains("peel") && !press) peel(false);
   });
   mutable.morphing = false;
@@ -326,7 +380,9 @@ export function initWindow() {
       p.own = true;
       jellyDragStart();
       invoke("orb_drag_begin", { x: p.cx, y: p.cy }).catch(() => {
+        // 系统拖动：没有速度，也就没有弹性；Windows 上它还会吞掉松手事件，弹簧别一直等着
         p.own = false;
+        jellyRelease(false);
         appWin.startDragging().catch(() => {});
       });
     }
@@ -394,6 +450,7 @@ export function initWindow() {
       if (S.open) $("#card").classList.remove("glassy");
       return;
     }
+    dropStalePress(); // 系统拖动的松手事件被吞了：窗口在动就说明按下已经交给系统，不再留着
     orb.classList.remove("dragging");
     if (S.open) $("#card").classList.remove("glassy"); // 窗口挪了，底图对不上了
     clearTimeout(moveTimer);
