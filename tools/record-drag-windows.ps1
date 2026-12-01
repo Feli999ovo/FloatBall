@@ -9,20 +9,21 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-# PowerShell 7：Bitmap / Graphics 在 System.Drawing.Common 里，不在默认引用里，按它实际加载的位置引用
-Add-Type -ReferencedAssemblies ([System.Drawing.Bitmap].Assembly.Location) -TypeDefinition @'
+# C# 里只用 Win32 调用（GDI 截屏、光标），不引用 System.Drawing：PowerShell 7 各版本里它的引用集不一样，编译容易失败。
+# 帧先以 BGRA 字节存在内存里，录完再由 PowerShell 存成 png。拖动和截屏在同一个循环里按时间交替做，不开线程。
+Add-Type -TypeDefinition @'
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
 
 public static class DragRec {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct BITMAPINFOHEADER {
+    public uint biSize; public int biWidth, biHeight; public ushort biPlanes, biBitCount;
+    public uint biCompression, biSizeImage; public int biXPelsPerMeter, biYPelsPerMeter; public uint biClrUsed, biClrImportant;
+  }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
@@ -33,8 +34,18 @@ public static class DragRec {
   public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint action, uint param, string value, uint flags);
-  [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
-  [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint ms);
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int w, int h);
+  [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+  [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, uint rop);
+  [DllImport("gdi32.dll")] static extern int GetDIBits(IntPtr hdc, IntPtr bmp, uint start, uint lines, byte[] bits, ref BITMAPINFOHEADER bi, uint usage);
+  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+  [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
+  [DllImport("kernel32.dll")] static extern void Sleep(uint ms);
+  [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+  [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
 
   // 这个进程里面积最大的可见窗口（收起时就是小球窗口）
   public static IntPtr MainWindowOf(uint pid) {
@@ -54,55 +65,73 @@ public static class DragRec {
   static void Down() { mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); }
   static void Up() { mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
 
-  // 从 (x0,y0) 按下，n 步匀速挪 (dx,dy)，每步 stepMs 毫秒，最后一步后马上松开（甩出去）
+  // 从 (x0,y0) 按下，n 步匀速挪 (dx,dy)，每步 stepMs 毫秒，停 holdMs 后松开
   public static void Drag(int x0, int y0, int dx, int dy, int n, int stepMs, int holdMs) {
     timeBeginPeriod(1);
     try {
-      SetCursorPos(x0, y0); Thread.Sleep(60);
-      Down(); Thread.Sleep(80);
+      SetCursorPos(x0, y0); Sleep(60);
+      Down(); Sleep(80);
       var sw = Stopwatch.StartNew();
       for (int i = 1; i <= n; i++) {
         SetCursorPos(x0 + dx * i / n, y0 + dy * i / n);
-        while (sw.ElapsedMilliseconds < (long)i * stepMs) Thread.Sleep(1);
+        while (sw.ElapsedMilliseconds < (long)i * stepMs) Sleep(1);
       }
-      if (holdMs > 0) Thread.Sleep(holdMs);
+      if (holdMs > 0) Sleep((uint)holdMs);
       Up();
     } finally { timeEndPeriod(1); }
   }
 
-  // 一边拖一边录：区域 (x,y,w,h)（物理像素），约 fps 帧/秒，录 ms 毫秒；每帧记下光标和小球窗口的位置
-  public static int Record(string dir, int x, int y, int w, int h, int fps, int ms, uint pid,
-                           int x0, int y0, int dx, int dy, int n, int stepMs, int startDragAt) {
-    timeBeginPeriod(1);
-    var frames = new List<Bitmap>();
-    var meta = new List<string>();
-    var sw = Stopwatch.StartNew();
-    var drag = new Thread(() => { Thread.Sleep(startDragAt); Drag(x0, y0, dx, dy, n, stepMs, 0); });
-    drag.Start();
+  public static int W, H;
+  public static byte[][] Frames;
+  public static string[] Meta;
+
+  // 一边拖一边录：区域 (x,y,w,h)（物理像素），约 fps 帧/秒，录 ms 毫秒。
+  // 第 downAt 毫秒在 (x0,y0) 按下，之后每 stepMs 毫秒挪一步、共 n 步走完 (dx,dy)，最后一步后马上松开（甩出去）。
+  // 每帧记下时间、光标和小球窗口的位置。
+  public static int Record(int x, int y, int w, int h, int fps, int ms, uint pid,
+                           int x0, int y0, int dx, int dy, int n, int stepMs, int downAt) {
+    W = w; H = h;
+    int max = ms * fps / 1000 + 4;
+    Frames = new byte[max][];
+    Meta = new string[max];
     IntPtr hwnd = MainWindowOf(pid);
-    int k = 0;
+    IntPtr scr = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(scr), bmp = CreateCompatibleBitmap(scr, w, h);
+    IntPtr old = SelectObject(mem, bmp);
+    var bi = new BITMAPINFOHEADER();
+    bi.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER)); bi.biWidth = w; bi.biHeight = -h; bi.biPlanes = 1; bi.biBitCount = 32;
+    timeBeginPeriod(1);
+    int k = 0, step = -1;   // step -1 = 还没按下；0..n = 已挪到第几步；n+1 = 已松开
+    var sw = Stopwatch.StartNew();
     try {
-      while (sw.ElapsedMilliseconds < ms) {
+      SetCursorPos(x0, y0);
+      while (sw.ElapsedMilliseconds < ms && k < max) {
         long t = sw.ElapsedMilliseconds;
-        var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h));
-        POINT c; GetCursorPos(out c);
-        RECT r; GetWindowRect(hwnd, out r);
-        frames.Add(bmp);
-        meta.Add(string.Format("{0},{1},{2},{3},{4},{5},{6},{7}", k, t, c.X, c.Y, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top));
-        k++;
-        long next = (long)k * 1000 / fps;
-        while (sw.ElapsedMilliseconds < next) Thread.Sleep(1);
+        // 鼠标：按时间推进
+        if (step == -1 && t >= downAt) { Down(); step = 0; }
+        while (step >= 0 && step < n && t >= downAt + 80 + (long)(step + 1) * stepMs) {
+          step++;
+          SetCursorPos(x0 + dx * step / n, y0 + dy * step / n);
+          if (step == n) { Up(); step = n + 1; }
+        }
+        // 截一帧
+        if (t >= (long)k * 1000 / fps) {
+          BitBlt(mem, 0, 0, w, h, scr, x, y, 0x00CC0020 | 0x40000000);
+          var buf = new byte[w * h * 4];
+          GetDIBits(mem, bmp, 0, (uint)h, buf, ref bi, 0);
+          POINT c; GetCursorPos(out c);
+          RECT r; GetWindowRect(hwnd, out r);
+          Frames[k] = buf;
+          Meta[k] = string.Format("{0},{1},{2},{3},{4},{5},{6},{7},{8}", k, t, c.X, c.Y, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, step);
+          k++;
+        }
+        Sleep(1);
       }
-    } finally { timeEndPeriod(1); }
-    drag.Join();
-    for (int i = 0; i < frames.Count; i++) {
-      frames[i].Save(Path.Combine(dir, string.Format("f{0:d3}.png", i)), ImageFormat.Png);
-      frames[i].Dispose();
+      if (step >= 0 && step <= n) Up();
+    } finally {
+      timeEndPeriod(1);
+      SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, scr);
     }
-    meta.Insert(0, "frame,ms,cursor_x,cursor_y,win_x,win_y,win_w,win_h");
-    File.WriteAllLines(Path.Combine(dir, "frames.csv"), meta);
-    return frames.Count;
+    return k;
   }
 }
 '@
@@ -144,6 +173,12 @@ try {
   for ($i = 0; $i -lt 40 -and -not $r; $i++) { Start-Sleep -Milliseconds 500; $r = WinRect }
   if (-not $r) { Shot '00_没有窗口'; throw '等了 20 秒，悬浮球的窗口没有出现' }
   Start-Sleep -Seconds 4
+  # 启动时可能弹着提示小泡（窗口比小球大）：等它收回成只有小球那么大的方窗口，最多 15 秒
+  for ($i = 0; $i -lt 30; $i++) {
+    $r = WinRect
+    if ($r -and ($r.Right - $r.Left) -eq ($r.Bottom - $r.Top) -and ($r.Right - $r.Left) -lt 200) { break }
+    Start-Sleep -Milliseconds 500
+  }
   $r = WinRect
   Write-Host "启动后窗口 x=$($r.Left) y=$($r.Top) 宽=$($r.Right - $r.Left) 高=$($r.Bottom - $r.Top)"
 
@@ -163,8 +198,18 @@ try {
   $dist = 400
   $rx = $r.Left - 80; $ry = $r.Top - 70
   $rw = $ww + $dist + 160; $rh = $wh + 140
-  $n = [DragRec]::Record($Out, $rx, $ry, $rw, $rh, 30, 2200, [uint32]$p.Id, $cx, $cy, $dist, 0, 20, 13, 200)
-  Write-Host "录了 $n 帧（区域 x=$rx y=$ry 宽=$rw 高=$rh），每帧的光标和窗口位置在 frames.csv"
+  $n = [DragRec]::Record($rx, $ry, $rw, $rh, 30, 2200, [uint32]$p.Id, $cx, $cy, $dist, 0, 20, 13, 200)
+  Write-Host "录了 $n 帧（区域 x=$rx y=$ry 宽=$rw 高=$rh）"
+  for ($i = 0; $i -lt $n; $i++) {
+    $bmp = New-Object System.Drawing.Bitmap $rw, $rh, ([System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
+    $lk = $bmp.LockBits((New-Object System.Drawing.Rectangle 0, 0, $rw, $rh), [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $bmp.PixelFormat)
+    [System.Runtime.InteropServices.Marshal]::Copy([DragRec]::Frames[$i], 0, $lk.Scan0, $rw * $rh * 4)
+    $bmp.UnlockBits($lk)
+    $bmp.Save((Join-Path $Out ('f{0:d3}.png' -f $i)), [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+  }
+  # 每帧：时间（毫秒）、光标、小球窗口的位置和大小、拖动进行到第几步（-1 没按下，20 = 最后一步，21 = 已松开）
+  @('frame,ms,cursor_x,cursor_y,win_x,win_y,win_w,win_h,step') + [DragRec]::Meta[0..($n - 1)] | Set-Content -Encoding utf8 (Join-Path $Out 'frames.csv')
   Start-Sleep -Milliseconds 800
   $r = WinRect
   Write-Host "松手后窗口 x=$($r.Left) y=$($r.Top) 宽=$($r.Right - $r.Left) 高=$($r.Bottom - $r.Top)"
