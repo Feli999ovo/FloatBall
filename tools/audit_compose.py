@@ -1,11 +1,12 @@
 """交互审计：把原型和 Windows 真机录的同名场景对齐，拼成「原型 | Windows 真机」并排的关键帧图和并排小视频。
 
 用法：python3 tools/audit_compose.py <原型帧目录> <Windows 帧目录> <输出目录> [字体]
+     环境变量 AUDIT_ONLY=s03,s05 只拼这几个场景；AUDIT_NOVIDEO=1 只出关键帧图（快）
 - 两边各自按场景里的动作标记（click、release……，见 marks.tsv）对齐：关键帧取「某个动作之后多少毫秒」那一刻。
 - cmp_<场景>.png：上一行原型、下一行 Windows，每列一个时刻；cmp_<场景>.mp4/.gif：左右并排的动画（20 帧/秒）。
 - 某一边没有这个场景（原型没有出错表情、网页里拖不了系统文件……）就画一块灰底并写明。
 """
-import glob, os, shutil, subprocess, sys, tempfile
+import bisect, glob, os, shutil, subprocess, sys, tempfile
 from PIL import Image, ImageDraw, ImageFont
 
 # 场景 → [(动作标记, 相对毫秒), …]
@@ -44,7 +45,7 @@ MISSING = {
 
 
 def load(d):
-    if not d or not os.path.isdir(d):
+    if not d or not os.path.isfile(os.path.join(d, "frames.tsv")):
         return None
     rows = [l.split("\t") for l in open(os.path.join(d, "frames.tsv")).read().split("\n") if l.strip()]
     marks = {}
@@ -57,10 +58,7 @@ def load(d):
 
 def frame_at(side, ms):
     """时刻 ms（相对录制开始）那一刻的帧：时间戳 ≤ ms 的最后一帧"""
-    ts = side["ts"]; i = 0
-    for k, t in enumerate(ts):
-        if t <= ms: i = k
-        else: break
+    ts = side["ts"]; i = max(0, bisect.bisect_right(ts, ms) - 1)
     return Image.open(fpath(side["dir"], i)).convert("RGB"), ts[i]
 
 
@@ -91,9 +89,12 @@ def main():
     fp = sys.argv[4] if len(sys.argv) > 4 else None
     os.makedirs(out, exist_ok=True)
     F, Fs = font(fp, 20), font(fp, 15)
-    ids = sorted({os.path.basename(p) for p in glob.glob(os.path.join(pdir, "s*")) + glob.glob(os.path.join(wdir, "s*")) if os.path.isdir(p)})
+    ids = sorted({os.path.basename(p) for p in glob.glob(os.path.join(pdir, "s*")) + glob.glob(os.path.join(wdir, "s*")) if os.path.isfile(os.path.join(p, "frames.tsv"))})
+    only = [o for o in os.environ.get("AUDIT_ONLY", "").split(",") if o]
     for sid in ids:
         key = sid.split("_")[0]
+        if only and key not in only:
+            continue
         P, Wn = load(os.path.join(pdir, sid)), load(os.path.join(wdir, sid))
         ref = Image.open(fpath((P or Wn)["dir"], 0))
         w, h = ref.size
@@ -118,6 +119,8 @@ def main():
                 miss = "" if mk in side["marks"] else "?"
                 d.text((x + 2, y + ch + 2), f"{mk}{'+' if off >= 0 else ''}{off}ms{miss}", font=Fs, fill=(200, 196, 210))
         sheet.save(os.path.join(out, f"cmp_{sid}.png"))
+        if os.environ.get("AUDIT_NOVIDEO"):
+            print("ok", sid); continue
         # 并排动画：以第一个关键帧的动作为零点，前 300ms 到两边都结束
         mk0 = keys[0][0]
         t0p = at(P, mk0, -300) if P else 0; t0w = at(Wn, mk0, -300) if Wn else 0

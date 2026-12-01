@@ -187,8 +187,8 @@ function Shot([string]$name) {
 function Wins { if ($script:appPid) { return , ([Audit.W]::WindowsOf([uint32]$script:appPid)) } else { return , (New-Object 'System.Collections.Generic.List[int[]]') } }
 function MainRect { $w = Wins; if ($w.Count -gt 0) { return $w[0] } else { return $null } }
 function Say([string]$label) {
-  $l = (Wins | ForEach-Object { "($($_[0]),$($_[1]) $($_[2])x$($_[3]))" }) -join ' '
-  Log "$label：窗口 $l"
+  $l = @(); foreach ($w in (Wins)) { $l += "($($w[0]),$($w[1]) $($w[2])x$($w[3]))" }
+  Log "$label：窗口 $($l -join ' ')"
 }
 function Ball {
   # 收起时小球窗口就是 96×96：取它的中心；展开了就返回 $null
@@ -197,7 +197,8 @@ function Ball {
   return $null
 }
 function CfgFiles {
-  $dirs = @((Join-Path $ExeDir 'data'), (Join-Path $env:APPDATA 'com.floatball.desktop'))
+  # 程序用 Tauri 的 app_config_dir：Windows 上是 %APPDATA%\com.floatball.desktop（安装版的 data\ 便携目录也一并照顾）
+  $dirs = @((Join-Path $env:APPDATA 'com.floatball.desktop'), (Join-Path $ExeDir 'data'))
   return $dirs | ForEach-Object { Join-Path $_ 'config.json' }
 }
 function Start-App {
@@ -219,8 +220,9 @@ function Stop-App {
 function Patch-Config {
   # 第一次启动后程序已经写好 config.json：在它上面改（交给 Python，写回不带 BOM，程序才读得了）
   $done = $false
-  foreach ($f in (CfgFiles)) {
-    if (-not (Test-Path $f)) { continue }
+  $files = @(CfgFiles | Where-Object { Test-Path $_ })
+  if ($files.Count -eq 0) { $files = @((CfgFiles)[0]) }   # 第一次启动程序不写 config.json：新建
+  foreach ($f in $files) {
     $ErrorActionPreference = 'Continue'   # 原生程序往 stderr 写字时不要当成出错停下
     $o = & $py (Join-Path $PSScriptRoot 'audit_patch_config.py') $f ($BX - 48) ($BY - 48) 2>&1
     $ErrorActionPreference = 'Stop'
@@ -235,10 +237,11 @@ function Ensure-Collapsed {
 }
 
 # ── 一个场景：开始录 → 动作 → 收尾等待 → 停 → 存帧 ──
-function Scene([string]$id, [string]$title, [string]$reg, [int]$fps, [int]$tail, [scriptblock]$act) {
+function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$tail, [scriptblock]$act) {
+  # 注意：PowerShell 变量名不分大小写，参数不能叫 $reg（会盖住 $REG）
   if (-not (Want $id)) { return }
   Log "场景 $id $title 开始"
-  $r = $REG[$reg]
+  $r = $REG[$region]
   $rec.Start($r[0], $r[1], $r[2], $r[3], $fps)
   Start-Sleep -Milliseconds 300
   $rec.Mark('start')
@@ -250,7 +253,7 @@ function Scene([string]$id, [string]$title, [string]$reg, [int]$fps, [int]$tail,
   $dir = Join-Path $Out $id
   $n = $rec.Save($dir)
   $dur = 0; if ($rec.Ts.Count -gt 0) { $dur = $rec.Ts[$rec.Ts.Count - 1] }
-  $meta = [pscustomobject]@{ id = $id; title = $title; region = $r; fps_target = $fps; frames = $n; ms = $dur; windows = @(Wins | ForEach-Object { , @($_[0], $_[1], $_[2], $_[3]) }); error = $err }
+  $meta = [pscustomobject]@{ id = $id; title = $title; region = $r; fps_target = $fps; frames = $n; ms = $dur; windows = @(foreach ($w in (Wins)) { , @($w[0], $w[1], $w[2], $w[3]) }); error = $err }
   $meta | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $dir 'meta.json')
   Log ("场景 {0} 录了 {1} 帧 / {2} 毫秒（{3:n1} 帧/秒）" -f $id, $n, $dur, ($n * 1000.0 / [Math]::Max(1, $dur)))
 }
@@ -443,6 +446,11 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
       Click ($sr[0] + $sr[2] - 41) ($sr[1] + 31); Start-Sleep -Milliseconds 800
     } else { Note 's23' '设置窗口没出现' }
   }
+} catch {
+  Write-Host "::error::审计脚本出错：$($_.Exception.Message)"
+  Write-Host $_.InvocationInfo.PositionMessage
+  Write-Host $_.ScriptStackTrace
+  Shot 'zz_出错时'
 } finally {
   if ($rec) { try { $rec.Stop() } catch { } }
   Stop-App
