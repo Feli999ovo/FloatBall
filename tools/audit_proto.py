@@ -173,9 +173,10 @@ async def main():
             await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 92, "maxWidth": VW, "maxHeight": VH, "everyNthFrame": 1})
             await asyncio.sleep(0.3); run.mark("start")
             err = None
+            print("…", sid, flush=True)
             try:
-                await act(run)
-            except Exception as e:  # 原型里没有这个入口等
+                await asyncio.wait_for(act(run), 30)
+            except Exception as e:  # 原型里没有这个入口、超时等
                 err = str(e)[:300]; print("  动作出错", sid, err)
             await asyncio.sleep(tail / 1000); run.mark("end")
             await cdp.send("Page.stopScreencast")
@@ -187,7 +188,7 @@ async def main():
                 os.makedirs(os.path.join(out, "shots"), exist_ok=True)
                 await page.screenshot(path=os.path.join(out, "shots", "s23_设置_0.png"))
                 for i, t in enumerate(tabs):
-                    await page.click(f".x-tabs [data-tab={t}]"); await page.wait_for_timeout(700)
+                    await page.evaluate("(t) => document.querySelector(`.x-tabs [data-tab=${t}]`).click()", t); await page.wait_for_timeout(700)
                     await page.screenshot(path=os.path.join(out, "shots", f"s23_设置_{i + 1}_{t}.png"))
             print("ok", sid, n, "帧", err or "", flush=True)
         await b.close()

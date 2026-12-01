@@ -6,6 +6,8 @@
 """
 import json, os, sys
 
+sys.stdout.reconfigure(encoding="utf-8")   # Windows 控制台默认 cp1252，打中文会报错
+
 path, x, y = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
 c = {"version": 3}
 if os.path.exists(path):
