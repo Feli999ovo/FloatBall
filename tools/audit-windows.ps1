@@ -44,6 +44,10 @@ public static class W {
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfoW(uint a, uint p, string v, uint f);
+  [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool SpiGet(uint a, uint p, ref int v, uint f);
+  [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool SpiSet(uint a, uint p, IntPtr v, uint f);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO ci);
   [DllImport("user32.dll")] public static extern bool DrawIcon(IntPtr hdc, int x, int y, IntPtr icon);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool repaint);
@@ -57,6 +61,19 @@ public static class W {
     }, IntPtr.Zero);
     list.Sort((a, b) => (b[2] * b[3]).CompareTo(a[2] * a[3]));
     return list;
+  }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  // 关掉桌面上所有可见的系统提示框（类名 #32770），返回它们的标题
+  public static string CloseDialogs() {
+    var names = new List<string>();
+    EnumWindows(delegate (IntPtr h, IntPtr l) {
+      if (!IsWindowVisible(h)) return true;
+      var c = new StringBuilder(64); GetClassNameW(h, c, 64);
+      if (c.ToString() == "#32770") { var t = new StringBuilder(256); GetWindowTextW(h, t, 256); names.Add(t.ToString()); PostMessageW(h, 0x0010, IntPtr.Zero, IntPtr.Zero); }
+      return true;
+    }, IntPtr.Zero);
+    return string.Join(" | ", names);
   }
   public static IntPtr MainWindowOf(uint pid) {
     var l = WindowsOf(pid);
@@ -242,6 +259,7 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
   # 注意：PowerShell 变量名不分大小写，参数不能叫 $reg（会盖住 $REG）
   if (-not (Want $id)) { return }
   Log "场景 $id $title 开始"
+  $dlg = [Audit.W]::CloseDialogs(); if ($dlg) { Log "关掉了提示框：$dlg"; Start-Sleep -Milliseconds 300 }
   $r = $REG[$region]
   $rec.Start($r[0], $r[1], $r[2], $r[3], $fps)
   Start-Sleep -Milliseconds 300
@@ -268,6 +286,17 @@ if ($Wallpaper) {
   Log "壁纸：$w 设置结果 $([Audit.W]::SystemParametersInfoW(0x0014, 0, $w, 3))"
   Start-Sleep -Seconds 2
 }
+# 云端 Windows Server 默认「调整为最佳性能」：关了「窗口内动画」（Chromium/WebView2 据此报告 prefers-reduced-motion: reduce，
+# 程序的呼吸、眨眼、过渡全被压成 0.01ms）和「拖动时显示窗口内容」（拖动只画一个框）。普通 Windows 桌面默认都是开的，这里先打开再录，
+# 并把原值记进日志，好判断录到的是不是用户会看到的样子。
+function Spi([string]$name, [uint32]$get) { $v = 0; [void][Audit.W]::SpiGet($get, 0, [ref]$v, 0); return "$name=$v" }
+Log ("视觉效果（改之前）：" + (@((Spi '窗口内动画' 0x1042), (Spi 'UI效果' 0x103E), (Spi '拖动显示内容' 0x0026)) -join ' '))
+[void][Audit.W]::SpiSet(0x1043, 0, [IntPtr]1, 3)   # SPI_SETCLIENTAREAANIMATION
+[void][Audit.W]::SpiSet(0x103F, 0, [IntPtr]1, 3)   # SPI_SETUIEFFECTS
+[void][Audit.W]::SpiSet(0x0025, 1, [IntPtr]::Zero, 3)   # SPI_SETDRAGFULLWINDOWS
+Log ("视觉效果（改之后）：" + (@((Spi '窗口内动画' 0x1042), (Spi 'UI效果' 0x103E), (Spi '拖动显示内容' 0x0026)) -join ' '))
+# 云端桌面开机会弹「系统属性：页面文件」之类的提示框，挡住左半边：关掉
+$dlg = [Audit.W]::CloseDialogs(); if ($dlg) { Log "关掉了提示框：$dlg" }
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep -Seconds 1
 $work = Join-Path $env:TEMP 'fb-audit'; New-Item -ItemType Directory -Force $work | Out-Null
@@ -351,6 +380,18 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
         Glide ($BX - 60) ($BY + 40) $BX $BY 300; M 'over'; Start-Sleep -Milliseconds 700
         M 'drop'; LUp
       }
+      # 对照：同一个辅助窗口把同一个文件拖进记事本。记事本打开了它 = 辅助窗口的拖放是好的，小球没接住就是程序的问题
+      Ensure-Collapsed
+      $np = Start-Process notepad -PassThru; Start-Sleep -Seconds 2
+      $nw = [Audit.W]::WindowsOf([uint32]$np.Id)
+      if ($nw.Count -gt 0) {
+        [void][Audit.W]::MoveWindow([IntPtr]$nw[0][4], 360, 80, 480, 320, $true); Start-Sleep -Milliseconds 500
+        MoveTo $sx $sy; Start-Sleep -Milliseconds 300; LDown; Start-Sleep -Milliseconds 100
+        Glide $sx $sy ($sx + 20) ($sy - 20) 150; Glide ($sx + 20) ($sy - 20) 600 240 900; Start-Sleep -Milliseconds 700
+        Shot 's10_对照_拖到记事本_松手前'; LUp; Start-Sleep -Seconds 2; Shot 's10_对照_拖到记事本_松手后'
+        $np.Refresh(); Log "对照：记事本标题「$($np.MainWindowTitle)」（含 季度复盘 = 辅助窗口拖放正常）"
+      }
+      Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
     } else { Note 's10' '拖文件用的辅助窗口没出现，跳过' }
     Stop-Process -Id $dp.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2; Ensure-Collapsed

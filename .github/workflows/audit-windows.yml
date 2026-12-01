@@ -9,6 +9,9 @@ on:
   workflow_dispatch:
   push:
     branches: [audit-windows]
+    paths:   # 只改文档（docs/ 差距表）时不重录
+      - "tools/audit*"
+      - ".github/workflows/audit-windows.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
