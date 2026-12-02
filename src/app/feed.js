@@ -23,7 +23,7 @@ const FLY = 300, // 文件卡飞到球心
   LEAVE_MS = 120; // 指针在 WebView 的几个子窗口之间移动时会先 leave 再 enter：等一下再算离开
 
 export let fp, busy;
-let card, raf, ex, ey, box, growing, leaveT;
+let card, raf, ex, ey, box, growing, leaveT, moving;
 
 const center = () => {
   const r = orb.getBoundingClientRect();
@@ -93,7 +93,9 @@ async function grow() {
     // 1 位置不动只往右下长：版面贴着左上，小球不动，不用藏
     await appWin.setSize(new LogicalSize(side, side));
     await sized(side, side);
-    // 2 藏着往左上挪 off、版面往右下推 off：小球回到屏幕上原来的地方
+    // 2 藏着往左上挪 off、版面往右下推 off：小球回到屏幕上原来的地方。
+    // 挪的过程中到的 over 还是旧窗口里的坐标（文件卡会往左上跳一下），先不用，挪完下一个 over 再跟上
+    moving = true;
     await shift(p.x - off, p.y - off, () => {
       body.classList.add("feeding");
       $("#app").style.padding = `${GROW - ORB / 2}px 0 0 ${GROW - ORB / 2}px`;
@@ -101,6 +103,7 @@ async function grow() {
       if (fp) fp = { x: fp.x + off, y: fp.y + off };
     });
   } finally {
+    moving = false;
     mutable.morphing = false;
   }
 }
@@ -152,7 +155,7 @@ export function feedOver(pos) {
     const [cx, cy] = center();
     pos = fp || { x: cx - 40, y: cy + 30 };
   }
-  fp = { x: pos.x, y: pos.y };
+  if (!moving || !fp) fp = { x: pos.x, y: pos.y };
   if (orb.classList.contains("s-feed")) return;
   mood("feed");
   card.getAnimations().forEach((a) => a.cancel());
@@ -254,5 +257,6 @@ export function initFeed() {
   box = null;
   growing = null;
   leaveT = 0;
+  moving = false;
   card = $("#feedCard");
 }
