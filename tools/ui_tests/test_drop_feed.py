@@ -13,6 +13,36 @@ STATE = """(() => { const o = document.querySelector('#orb'), r = o.getBoundingC
 EMIT = "([t, x, y, paths]) => __emit('filedrop', { type: t, paths, position: { x: x * 2, y: y * 2 } })"
 
 
+# 真机上改窗口大小 / 位置、读窗口位置要等 IPC 和系统（几十毫秒）：mock 是瞬间的，测不出内容藏了多久。这里给每次调用加上 LAG 毫秒
+LAG = 80
+SLOW = """(lag) => { const w = __TAURI__.window.getCurrentWindow();
+    for (const k of ['setSize', 'setPosition', 'outerPosition']) { const f = w[k]; w[k] = async (...v) => { await new Promise((r) => setTimeout(r, lag)); return f(...v); }; } }"""
+# 每帧记下：内容藏着没有、小球中心在屏幕上的位置（窗口位置 + 窗口里的位置）。没藏着的帧里小球跳到别处 = 真机上的闪烁
+REC = """(() => { const o = document.querySelector('#orb'); window.__rec = []; const f = (t) => { if (!window.__rec) return;
+    const r = o.getBoundingClientRect(); __rec.push({ t, hid: document.body.classList.contains('resizing'),
+      x: __mock.pos.x + r.left + r.width / 2, y: __mock.pos.y + r.top + r.height / 2 });
+    requestAnimationFrame(f); }; requestAnimationFrame(f); })()"""
+STOP = "(() => { const r = window.__rec; window.__rec = null; return r; })()"
+
+
+def spans(rec):
+    """藏着的连续几段，各多少毫秒"""
+    out, t0 = [], None
+    for f in rec:
+        if f["hid"] and t0 is None:
+            t0 = f["t"]
+        elif not f["hid"] and t0 is not None:
+            out.append(round(f["t"] - t0))
+            t0 = None
+    if t0 is not None:
+        out.append(round(rec[-1]["t"] - t0))
+    return out
+
+
+def jumps(rec, o):
+    return [f for f in rec if not f["hid"] and (abs(f["x"] - o[0]) > 1 or abs(f["y"] - o[1]) > 1)]
+
+
 async def emit(pg, t, x=0, y=0, paths=None):
     await pg.evaluate(EMIT, [t, x, y, paths or []])
 
@@ -23,11 +53,19 @@ async def test_drop_file_on_orb(orb_page):
     s0 = await pg.evaluate(STATE)
     check(s0["w"] == 96 and "s-feed" not in s0["cls"], f"收起时窗口是小球大小 {s0['w']}")
     p0 = dict(s0["pos"])
+    o0 = (p0["x"] + s0["cx"], p0["y"] + s0["cy"])
+    await pg.evaluate(SLOW, LAG)
 
     # 1 文件从左下进来：窗口扩成以小球为中心的方块（小球在屏幕上不动），球变大、眼睛看向左下
+    await pg.evaluate(REC)
     await emit(pg, "enter", s0["cx"] - 30, s0["cy"] + 30, ["/Users/j/季度复盘.txt"])
-    await pg.wait_for_timeout(700)
+    await pg.wait_for_timeout(900)
+    rec = await pg.evaluate(STOP)
     s = await pg.evaluate(STATE)
+    sp = spans(rec)
+    check(not jumps(rec, o0), f"扩窗口时每一帧小球要么在原地、要么藏着（不闪到别处） {jumps(rec, o0)[:2]}")
+    # 只有「挪窗口 + 版面推回去」那一步藏着：一次挪窗口（LAG）+ 前后几帧；先改大小（往右下长）时不藏
+    check(len(sp) == 1 and sp[0] < LAG + 90, f"扩窗口只藏挪窗口那一下 {sp}ms（一次调用 {LAG}ms）")
     check("s-feed" in s["cls"], f"文件进来小球进入喂食状态 {s['cls']}")
     check(s["w"] == 220 and s["h"] == 220, f"窗口扩成 220 方块放得下涟漪和文件卡 {s['w']}x{s['h']}")
     check(abs((s["pos"]["x"] + s["cx"]) - (p0["x"] + s0["cx"])) < 1 and abs((s["pos"]["y"] + s["cy"]) - (p0["y"] + s0["cy"])) < 1,
@@ -47,9 +85,13 @@ async def test_drop_file_on_orb(orb_page):
     check(abs(s2["lx"]) > 4, f"靠近时眼睛摆得更大（原型 9 → 8.1） {s2['lx']}")
 
     # 3 拖走：恢复原样，窗口缩回小球大小、回到原位
+    await pg.evaluate(REC)
     await emit(pg, "leave")
-    await pg.wait_for_timeout(700)
+    await pg.wait_for_timeout(900)
+    rec = await pg.evaluate(STOP)
     s3 = await pg.evaluate(STATE)
+    sp = spans(rec)
+    check(not jumps(rec, o0) and len(sp) == 1 and sp[0] < LAG + 90, f"缩回时也只藏挪窗口那一下、小球不闪到别处 {sp}ms {jumps(rec, o0)[:2]}")
     check("s-feed" not in s3["cls"] and not s3["card"], f"离开后小球恢复 {s3['cls']}")
     check(s3["w"] == 96 and s3["pos"] == p0, f"离开后窗口缩回原位 {s3['w']} {s3['pos']}")
     check(s3["lx"] == 0 and s3["ly"] == 0, "离开后眼睛回正")
@@ -60,6 +102,7 @@ async def test_drop_file_on_orb(orb_page):
     await emit(pg, "enter", s0["cx"] - 30, s0["cy"] + 30, ["/Users/j/季度复盘.txt"])
     await pg.wait_for_timeout(600)
     c = await pg.evaluate(STATE)
+    await pg.evaluate(REC)
     await emit(pg, "drop", c["cx"] - 20, c["cy"] + 20, ["/Users/j/季度复盘.txt"])
     t0 = await pg.evaluate("performance.now()")
     await emit(pg, "drop", c["cx"] - 20, c["cy"] + 20, ["/Users/j/季度复盘.txt"])  # 重复的事件不算第二次
@@ -74,8 +117,10 @@ async def test_drop_file_on_orb(orb_page):
     d = await pg.evaluate(STATE)
     check("digest" in d["cls"] and "happy" in d["cls"] and "gulp" not in d["cls"], f"吞下后消化、眯眼笑 {d['cls']}")
     check(d["chips"] == [], "动画放完之前附件还没出现")
-    await pg.wait_for_timeout(1200)
+    await pg.wait_for_timeout(1500)
+    rec = await pg.evaluate(STOP)
     e = await pg.evaluate(STATE)
+    check(len(spans(rec)) == 1, f"吞完直接从方块展开对话：只藏一次，小球不在缩回和展开之间闪出来一下 {spans(rec)}ms")
     check(not any(k in e["cls"].split() for k in ("gulp", "eat", "digest", "happy")), f"吞完表情恢复 {e['cls']}")
     check(e["chips"] == ["季度复盘.txt"], f"吞完文件进附件（只进一次） {e['chips']}")
     check(e["open"] and e["ph"] == "拿它做什么？", "吞完展开对话问拿它做什么")

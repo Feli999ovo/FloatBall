@@ -1,5 +1,5 @@
 import { errorMessage, isScreenPermission } from "../error-message.js";
-import { feedLeave, feedOver, feedSwallow } from "./feed.js";
+import { feedLeave, feedOver, feedRestore, feedSwallow } from "./feed.js";
 import { mood } from "./orb.js";
 import { peekBox, showPeek } from "./peek.js";
 import { $, appWin, ask, invoke, listen, orb, S, T } from "./state.js";
@@ -169,7 +169,8 @@ async function onDrop(p) {
   if (p.type === "leave") return feedLeave();
   if (p.type !== "drop") return;
   // 吞一口的动画和读文件一起开始；动画放完再把文件放进附件（读文件、附件、展开对话和以前一样）
-  const swallowed = feedSwallow(dropPos(p));
+  let opening;
+  const swallowed = feedSwallow(dropPos(p), new Promise((r) => (opening = r)));
   if (!swallowed) return; // 正在吞上一个：重复的事件
   const read = [];
   for (const path of p.paths || []) {
@@ -179,14 +180,19 @@ async function onDrop(p) {
       toastErr(err);
     }
   }
-  await swallowed;
+  opening(read.length > 0 && !S.open); // 要展开：吞完不缩回窗口，直接从方块展开（少藏一次）
+  const from = await swallowed;
   for (const f of read) S.attach.push({ kind: "file", name: f.name, text: f.text });
   renderAttach();
-  if (read.length) {
-    mood("done", 1200);
-    await expand("chat");
-    ask.placeholder = "拿它做什么？";
-  } else mood("idle");
+  try {
+    if (read.length) {
+      mood("done", 1200);
+      await expand("chat", from);
+      ask.placeholder = "拿它做什么？";
+    } else mood("idle");
+  } finally {
+    await feedRestore(from); // 展开没用上方块（被别的动画挡住等）：照常缩回小球
+  }
 }
 
 export function initAttach() {
