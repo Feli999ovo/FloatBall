@@ -112,7 +112,7 @@ export const commands = {
 	 *  小球透镜的底图：截球心周围一块（x、y、w、h，物理像素），窗口矩形（wx、wy、ww、wh）以外的指纹等于 known_sig 时
 	 *  只回指纹不回图。截图时窗口临时设成不进截图（约 50 毫秒），用户自己的屏幕上看不出来。拿不到就返回空，前端用原型的纯色底
 	 */
-	lensBackdrop: (x: number, y: number, w: number, h: number, wx: number, wy: number, ww: number, wh: number, knownSig: number | null, options?: InvokeOptions) => __TAURI_INVOKE<LensShot | null>("lens_backdrop", { x, y, w, h, wx, wy, ww, wh, knownSig }, options),
+	lensBackdrop: (x: number, y: number, w: number, h: number, wx: number, wy: number, ww: number, wh: number, knownSig: number | null, options?: InvokeOptions) => __TAURI_INVOKE<LensShot_Serialize | null>("lens_backdrop", { x, y, w, h, wx, wy, ww, wh, knownSig }, options),
 	readTextFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<TextFile>("read_text_file", { path }, options),
 	showContextMenu: (sharing: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("show_context_menu", { sharing }, options),
 	/**  菜单里点了一项（或点别处、Esc 关掉时 id 为空） */
@@ -424,7 +424,20 @@ export type Hover_Serialize = {
 };
 
 /**  透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图 */
-export type LensShot = {
+export type LensShot = LensShot_Serialize | LensShot_Deserialize;
+
+/**  透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图 */
+export type LensShot_Deserialize = {
+	url?: string | null,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	sig: number,
+};
+
+/**  透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图 */
+export type LensShot_Serialize = {
 	url: string | null,
 	x: number,
 	y: number,
