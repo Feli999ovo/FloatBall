@@ -95,6 +95,7 @@ mod commands;
 mod config;
 mod diag;
 mod error;
+mod filedrop;
 mod handoff;
 mod llm;
 mod mcp;
@@ -427,6 +428,9 @@ pub fn run() {
             if let Some(w) = app.get_webview_window("main") {
                 place_initial(&w, cfg.position);
                 w.show()?;
+                // Windows：拖文件到小球上要自己挂 OLE 拖放（见 filedrop.rs）
+                #[cfg(windows)]
+                filedrop::watch(&w);
             }
             // 命令行带 --settings：启动后直接打开设置窗口
             if std::env::args().any(|a| a == "--settings") {
