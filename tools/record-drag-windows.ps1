@@ -329,6 +329,3 @@ try {
 }
 $logs = Get-ChildItem (Split-Path (Resolve-Path $Exe)), $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
 foreach ($f in $logs) { Get-Content $f.FullName -Tail 120 | ForEach-Object { Write-Host "LOG $_" } }
-foreach ($f in @($logs) + @(Get-Item (Join-Path $Out 'floatball-stderr.txt') -ErrorAction SilentlyContinue)) {
-  Get-Content $f.FullName | Where-Object { $_ -match '\[jelly\]' } | ForEach-Object { Write-Host "JELLY $_" }
-}
