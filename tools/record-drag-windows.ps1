@@ -53,6 +53,22 @@ public static class DragRec {
   [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
   [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
 
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  // 关掉标题含 title 的可见顶层窗口（构建机开机弹的「System Properties / 临时分页文件」对话框会挡住录制区域），返回关了几个
+  public static int CloseByTitle(string title) {
+    int n = 0;
+    EnumWindows(delegate (IntPtr h, IntPtr l) {
+      if (IsWindowVisible(h)) {
+        var sb = new System.Text.StringBuilder(256);
+        GetWindowTextW(h, sb, 256);
+        if (sb.ToString().IndexOf(title, StringComparison.OrdinalIgnoreCase) >= 0) { PostMessageW(h, 0x0010, IntPtr.Zero, IntPtr.Zero); n++; }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return n;
+  }
+
   // 这个进程里面积最大的可见窗口（收起时就是小球窗口）
   public static IntPtr MainWindowOf(uint pid) {
     IntPtr best = IntPtr.Zero; long bestArea = 0;
@@ -206,6 +222,11 @@ $set = [DragRec]::SetClientAnim($true)
 Write-Host "系统「显示动画」：原来 $anim0，打开 $set，现在 $([DragRec]::ClientAnim())"
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep -Seconds 1
+function CloseDialogs {
+  $c = [DragRec]::CloseByTitle('System Properties') + [DragRec]::CloseByTitle('系统属性')
+  if ($c) { Write-Host "关掉了 $c 个系统对话框（分页文件提示）"; Start-Sleep -Milliseconds 500 }
+}
+CloseDialogs
 
 $p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError (Join-Path $Out 'floatball-stderr.txt') -RedirectStandardOutput (Join-Path $Out 'floatball-stdout.txt')
 $script:appPid = $p.Id
@@ -234,6 +255,7 @@ try {
   $r = WinRect
   $ww = $r.Right - $r.Left; $wh = $r.Bottom - $r.Top
   Write-Host "挪到中间后窗口 x=$($r.Left) y=$($r.Top) 宽=$ww 高=$wh"
+  CloseDialogs
   Shot '00_录制前'
 
   # 录：区域 = 起点左边 80 到终点右边 80、上下各多 70；第 200ms 按下，约 260ms 内向右甩 400 像素后马上松手
@@ -307,3 +329,6 @@ try {
 }
 $logs = Get-ChildItem (Split-Path (Resolve-Path $Exe)), $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
 foreach ($f in $logs) { Get-Content $f.FullName -Tail 120 | ForEach-Object { Write-Host "LOG $_" } }
+foreach ($f in @($logs) + @(Get-Item (Join-Path $Out 'floatball-stderr.txt') -ErrorAction SilentlyContinue)) {
+  Get-Content $f.FullName | Where-Object { $_ -match '\[jelly\]' } | ForEach-Object { Write-Host "JELLY $_" }
+}

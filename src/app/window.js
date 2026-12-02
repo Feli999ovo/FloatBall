@@ -1,6 +1,6 @@
 import { activeShare } from "./attach.js";
 import { hv, hvHide } from "./hover.js";
-import { jellyDragStart, jellyGrab, jellyRelease, jellySample } from "./jelly.js";
+import { calm, jellyDragStart, jellyGrab, jellyRelease, jellySample } from "./jelly.js";
 import { mood, poke } from "./orb.js";
 import { hidePeek, peekBox } from "./peek.js";
 import {
@@ -69,24 +69,95 @@ export function setDock(side) {
   }
 }
 
-// 指针是否在小球上（pointerenter / pointerleave 记下）。滑出、贴回的短动画期间指针进出会被挡掉，
-// 动画结束后按它补一次，免得指针已经离开、球却一直露在外面
+// 指针是否在小球上（pointerenter / pointerleave 记下）。滑出来以后，指针在球和屏幕边之间让出来的那一条里也算
+// （见 overPeel）。别的短动画挡掉了一次滑出 / 缩回时，滑动结束后按它补一次，免得指针已经离开、球却一直露在外面
 let inside = false;
 
+// CSS cubic-bezier(x1,y1,x2,y2) 缓动：按 x 二分求参数 t，返回 y
+function bezier(x1, y1, x2, y2) {
+  const c = (a, b, t) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3;
+  return (u) => {
+    if (u <= 0) return 0;
+    if (u >= 1) return 1;
+    let lo = 0,
+      hi = 1,
+      t = u;
+    for (let i = 0; i < 24; i++) {
+      t = (lo + hi) / 2;
+      if (c(x1, x2, t) < u) lo = t;
+      else hi = t;
+    }
+    return c(y1, y2, t);
+  };
+}
+// 原型 #orb 的位置过渡：transform .6s cubic-bezier(.34,1.56,.64,1)（滑出、缩回都是它，略冲过头再回来）
+const SLIDE_MS = 600,
+  slideEase = bezier(0.34, 1.56, 0.64, 1);
+// 贴边滑出 / 缩回时窗口的移动动画：{ at 当前 x, to 目标 x, y, out 是否滑出, busy 正在挪的那一步 }
+let glide = null;
+
+async function slideTo(from, to, y, out) {
+  const g = { at: from, to, y, out, busy: null };
+  glide = g;
+  const t0 = performance.now(),
+    quiet = calm();
+  while (glide === g) {
+    const u = quiet ? 1 : Math.min((performance.now() - t0) / SLIDE_MS, 1);
+    g.at = from + (to - from) * slideEase(u);
+    g.busy = appWin.setPosition(new LogicalPosition(g.at, y)).catch(() => {});
+    await g.busy;
+    if (u >= 1) break;
+    await frame();
+  }
+  if (glide !== g) return;
+  glide = null;
+  if (docked && !press && inside !== orb.classList.contains("peel")) peel(inside);
+}
+
+// 滑动还没完就要用窗口位置（展开、弹悬停小泡、拖动）：直接放到终点，或者（拖动）就地停下
+export async function stopGlide(jump = true) {
+  const g = glide;
+  if (!g) return;
+  glide = null;
+  await g.busy;
+  if (jump) await appWin.setPosition(new LogicalPosition(g.to, g.y)).catch(() => {});
+}
+export const gliding = () => !!glide;
+
+// 照原型的悬停（pointerenter / pointerleave）：滑出时整颗球露出来，离屏幕边留原型的 14px（按小球大小缩放），
+// 窗口按原型的过渡曲线滑过去；同时播一次剥离挤压（.peeling，原型 x-peel 0.6s）。滑到一半反悔就从当前位置折回
 export async function peel(out) {
   if (!docked || S.open || mutable.morphing || peekBox || hv.shown) return;
   if (orb.classList.contains("peel") === out) return;
-  const p = await winPos();
-  mutable.morphing = true;
+  const was = orb.classList.contains("peel");
   orb.classList.toggle("peel", out);
-  try {
-    await appWin.setPosition(new LogicalPosition(p.x - docked * tuckShift() * (out ? 1 : -1), p.y));
-  } finally {
-    setTimeout(() => {
-      mutable.morphing = false;
-      if (docked && !press && inside !== orb.classList.contains("peel")) peel(inside);
-    }, 80);
+  if (out && !calm()) {
+    orb.classList.remove("peeling");
+    void orb.offsetWidth;
+    orb.classList.add("peeling");
+    clearTimeout(peel.t);
+    peel.t = setTimeout(() => orb.classList.remove("peeling"), SLIDE_MS);
   }
+  let from, y, tucked;
+  if (glide) {
+    from = glide.at;
+    y = glide.y;
+    tucked = glide.out ? glide.to + docked * tuckShift() : glide.to;
+  } else {
+    const p = await winPos();
+    from = p.x;
+    y = p.y;
+    tucked = was ? p.x + docked * tuckShift() : p.x;
+  }
+  await slideTo(from, out ? tucked - docked * tuckShift() : tucked, y, out);
+}
+
+// 滑出来以后指针还算「在」：在球上，或在球和屏幕边之间让出来的那一条里（指针贴着屏幕边时，
+// 球滑开就算离开、缩回又算进来，会来回抖）
+function overPeel(e) {
+  const r = orb.getBoundingClientRect();
+  if (e.clientY < r.top || e.clientY > r.bottom) return false;
+  return docked > 0 ? e.clientX >= r.left : e.clientX <= r.right;
 }
 
 // 拖动结束了却没收到松手（系统拖动时 Windows 会吞掉 pointerup）：按下状态不能留着，
@@ -185,7 +256,8 @@ export function grabBackdrop(r, a) {
 export async function expand(view) {
   if (hv.shown || hv.hiding) await hvHide();
   if (peekBox) await hidePeek();
-  // 贴边的球刚滑出来（或别的短动画）时点下去：等它停稳再展开，不要吞掉这次点击
+  // 贴边的球正在滑出 / 缩回：直接放到终点再按它换算；别的短动画时点下去：等它停稳再展开，不要吞掉这次点击
+  await stopGlide();
   for (let i = 0; mutable.morphing && i < 20; i++) await new Promise((r) => setTimeout(r, 25));
   if (mutable.morphing) {
     jslog("展开被动画挡住");
@@ -324,14 +396,29 @@ export function initWindow() {
   // 贴边：side -1 左、1 右、0 不贴。贴着时窗口有一截在屏幕外，小球外侧被裁平；指针移上去时滑出来露出整颗球
   docked = 0;
   dragEndAt = 0;
-  // 从贴边位置换算出完整露出来的位置（展开、指针移上来时用）
-  tuckShift = () => (mutable.SMALL - PAD * 2) * 0.1 + 2;
+  // 贴边位置 → 完整露出来的位置要挪多少（展开、指针移上来时用）。照原型 dockX 与悬停位置：
+  // 贴边时小球盒子有 10% 在屏幕外（平边贴住屏幕边），滑出后盒子离屏幕边 14px（原型 96px 小球的值，按大小缩放）
+  tuckShift = () => (mutable.SMALL - PAD * 2) * (0.1 + 14 / 96);
   inside = false;
+  glide = null;
   orb.addEventListener("pointerenter", () => {
     inside = true;
     if (docked && !orb.classList.contains("peel") && !press) peel(true);
   });
-  orb.addEventListener("pointerleave", () => {
+  orb.addEventListener("pointerleave", (e) => {
+    inside = !!docked && orb.classList.contains("peel") && overPeel(e);
+    if (!inside && docked && orb.classList.contains("peel") && !press) peel(false);
+  });
+  // 指针在让出来的那一条里，再离开它（或离开窗口）才缩回
+  window.addEventListener("pointermove", (e) => {
+    if (!inside || press || !docked || !orb.classList.contains("peel") || orb.contains(e.target)) return;
+    if (!overPeel(e)) {
+      inside = false;
+      peel(false);
+    }
+  });
+  document.documentElement.addEventListener("pointerleave", (e) => {
+    if (e.target !== document.documentElement || !inside || orb.matches(":hover")) return;
     inside = false;
     if (docked && orb.classList.contains("peel") && !press) peel(false);
   });
@@ -349,7 +436,16 @@ export function initWindow() {
   orb.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     // cx/cy：按下点在窗口里的位置（逻辑像素）；拖动时程序让光标一直按在小球的这一点上
-    press = { x: e.screenX, y: e.screenY, cx: e.clientX, cy: e.clientY, dragged: false, voice: false, lt: 0 };
+    press = {
+      x: e.screenX,
+      y: e.screenY,
+      cx: e.clientX,
+      cy: e.clientY,
+      t: performance.now(),
+      dragged: false,
+      voice: false,
+      lt: 0,
+    };
     jellyGrab();
     try {
       orb.setPointerCapture(e.pointerId);
@@ -370,6 +466,7 @@ export function initWindow() {
       press.dragged = true;
       clearTimeout(press.lt);
       S.userMoved = true;
+      stopGlide(false); // 正在滑出 / 缩回：就地停下，由拖动接管窗口
       if (docked) {
         orb.classList.remove("peel");
         setDock(0);
@@ -379,7 +476,7 @@ export function initWindow() {
       // 小球就没有弹性。程序那边拿不到光标位置（如 Linux Wayland）时退回系统拖动，只是没有弹性。
       const p = press;
       p.own = true;
-      jellyDragStart();
+      jellyDragStart({ dx: e.screenX - p.x, dy: e.screenY - p.y, dt: Math.max(performance.now() - p.t, 1) });
       invoke("orb_drag_begin", { x: p.cx, y: p.cy }).catch(() => {
         // 系统拖动：没有速度，也就没有弹性；Windows 上它还会吞掉松手事件，弹簧别一直等着
         p.own = false;
@@ -422,13 +519,14 @@ export function initWindow() {
       return;
     }
     if (!own) return jellyRelease(false); // 系统拖动：照旧等窗口停下 350ms 后吸边（onMoved）
-    // 松手：等程序停止跟随，马上吸边、记住位置（照原型：松手即吸附），同时开始落定晃动
+    // 松手：照原型（pointerup 时 drag = null、马上开始落定晃动）先停掉速度拉伸、开始晃动，
+    // 再等程序停止跟随，马上吸边、记住位置（照原型：松手即吸附）
+    jellyRelease(true);
     try {
       await invoke("orb_drag_end");
     } catch (_) {}
     dragEndAt = performance.now();
     clearTimeout(moveTimer);
-    jellyRelease(true);
     for (let i = 0; mutable.morphing && i < 20; i++) await new Promise((r) => setTimeout(r, 25)); // 贴边滑出等短动画
     settle();
   }
@@ -445,7 +543,7 @@ export function initWindow() {
   // 拖完停下 350ms 后：贴边吸附 + 记住位置
   moveTimer = 0;
   appWin.onMoved(() => {
-    if (mutable.morphing || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出来露脸、弹出小泡不算拖动
+    if (mutable.morphing || glide || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出 / 缩回、弹出小泡不算拖动
     // 自己接管的拖动：松手时已经吸过边；拖动中和刚松手时程序挪窗口发来的 moved 不再重复处理
     if ((press && press.own) || performance.now() - (dragEndAt || -1e9) < 300) {
       if (S.open) $("#card").classList.remove("glassy");

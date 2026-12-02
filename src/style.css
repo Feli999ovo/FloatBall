@@ -552,6 +552,12 @@ html.calm .float, html.calm .breath { animation: none !important; }
    眼睛往里让一点。指针移上去时滑出来、恢复圆形。裁切路径由 window.js 的 setDock 按小球大小写进 --flat / --free */
 #orb .jelly { clip-path: var(--free, none); transition: clip-path 0.45s ease; }
 #orb.docked:not(.peel) .jelly { clip-path: var(--flat, none); }
+/* 悬停剥离（原型 x-peel）：从屏幕边剥下来时先横向拉长、再回弹，0.6s；支点在远离屏幕边的一侧 */
+#orb.peeling .breath { animation: peel 0.6s cubic-bezier(0.3, 1.4, 0.5, 1); }
+#orb.peeling[data-side=r] .breath { transform-origin: 0 50%; }
+#orb.peeling[data-side=l] .breath { transform-origin: 100% 50%; }
+@keyframes peel { 0% { transform: scale(1.16, 0.9); } 40% { transform: scale(0.94, 1.05); } 70% { transform: scale(1.03, 0.98); } }
+@media (prefers-reduced-motion: reduce) { #orb.peeling .breath { animation: none; } }
 body:not(.collapsed) #orb .jelly { clip-path: none; transition: none; }
 #orb .face { transition: translate 0.45s ease; }
 #orb.docked[data-edge=r]:not(.peel) .face { translate: calc(var(--orb) * -0.073) 0; }

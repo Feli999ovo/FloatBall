@@ -1,4 +1,4 @@
-import { mutable, orb, S } from "./state.js";
+import { jslog, mutable, orb, S } from "./state.js";
 
 /* ───────── 拖动弹性（照原型 design-reference/index.html 的动画循环）─────────
    拖动时：按速度沿运动方向拉长、垂直方向变窄（弹簧跟随，有过冲），高光按速度反向滞后；
@@ -27,7 +27,8 @@ let jel,
   hxPrev = 0,
   hyPrev = 0,
   wob = 0,
-  drag = null;
+  drag = null,
+  DBG = null; // DEBUG-JELLY
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -40,9 +41,12 @@ export function jellyGrab() {
   wob = 0;
 }
 
-// 越过 4 像素开始拖动
-export function jellyDragStart() {
+// 越过 4 像素开始拖动。first：越过阈值的那一步（从按下点算起的位移、从按下算起的毫秒），
+// 和原型一样当作第一个 pointermove 算进速度（原型 drag.px / drag.t 记的是按下时的位置和时间）
+export function jellyDragStart(first) {
   drag = { vx: 0, vy: 0, t: performance.now(), dx: 0, dy: 0, dt: 0 };
+  DBG = { t0: performance.now(), rows: [], n: 0 }; // DEBUG-JELLY
+  if (first) jellySample(first);
   kick();
 }
 
@@ -53,10 +57,21 @@ export function jellySample(p) {
   drag.dy += +p.dy || 0;
   drag.dt += +p.dt || 0;
   drag.t = performance.now();
+  if (DBG && DBG.rows.length < 400)
+    DBG.n++, DBG.rows.push(`s${Math.round(performance.now() - DBG.t0)}:${(+p.dx).toFixed(1)}/${(+p.dt).toFixed(1)}`); // DEBUG-JELLY
 }
 
 // 松手：形变弹回 0；吸边后的落定晃动
 export function jellyRelease(settled) {
+  if (DBG && drag) {
+    // DEBUG-JELLY
+    const d = DBG; // DEBUG-JELLY
+    d.rows.push("REL@" + Math.round(performance.now() - d.t0)); // DEBUG-JELLY
+    setTimeout(() => {
+      jslog(`[jelly] dpr=${devicePixelRatio} samples=${d.n} ` + d.rows.join(" "));
+      if (DBG === d) DBG = null;
+    }, 900); // DEBUG-JELLY
+  } // DEBUG-JELLY
   drag = null;
   if (settled && !calm() && !S.open) wob = performance.now();
   kick();
@@ -100,6 +115,13 @@ function step(now) {
   if (drag && target > 0.02) ang = Math.atan2(drag.vy, drag.vx);
   sv = (sv + (target - st) * 0.18) * 0.78;
   st += sv;
+  if (DBG && DBG.rows.length < 400) {
+    // DEBUG-JELLY
+    const v = drag ? Math.hypot(drag.vx, drag.vy) : 0; // DEBUG-JELLY
+    DBG.rows.push(
+      `${Math.round(now - DBG.t0)}:${v.toFixed(3)}:${st.toFixed(4)}:${(1 + st).toFixed(3)}x${(1 - st * 0.6).toFixed(3)}${wob ? "w" + (0.04 * Math.exp((-4.6 * (now - wob)) / 650) * Math.sin((2 * Math.PI * 2.5 * (now - wob)) / 650)).toFixed(4) : ""}`,
+    ); // DEBUG-JELLY
+  } // DEBUG-JELLY
 }
 
 // 窗口四周只有 PAD 宽的透明边：过冲的峰值超出时柔和地压一下，不让玻璃被窗口边裁掉

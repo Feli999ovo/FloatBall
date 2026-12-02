@@ -74,6 +74,24 @@ fn primary_down() -> bool {
     }
 }
 
+/// Windows：拖动期间把本进程的系统计时器精度调到 1ms（离开作用域时还原）。
+/// 默认约 15.6ms，sleep(8ms) 实际要睡 15.6ms，窗口跟手和速度采样都只有约 64 次/秒
+#[cfg(windows)]
+struct FineTimer;
+#[cfg(windows)]
+impl FineTimer {
+    fn new() -> Self {
+        unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
+        FineTimer
+    }
+}
+#[cfg(windows)]
+impl Drop for FineTimer {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
+    }
+}
+
 impl OrbDrag {
     /// 开始拖动 win：grab 是按下时光标在窗口里的位置（逻辑像素）
     pub(crate) fn begin<R: Runtime>(
@@ -87,6 +105,8 @@ impl OrbDrag {
         let me = self.clone();
         self.running.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
+            #[cfg(windows)]
+            let _fine = FineTimer::new();
             let label = win.label().to_string();
             let mut prev = (c0.x, c0.y);
             let mut t = Instant::now();

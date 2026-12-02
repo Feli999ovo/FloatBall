@@ -60,6 +60,38 @@ async def test_orb_drag(orb_page):
     check(lx == "0px", f"拖动中眼睛回到正中、不看指针 {lx}")
     await shot("drag_stretch")
 
+    # 1b 同样的速度下拉伸量和原型参数公式一致：原型每帧 v = v·0.6 + (dx/dt)·0.4，目标 min(|v|·0.12, 0.28)，
+    # 弹簧 sv = (sv + (目标 − st)·0.18)·0.78。匀速 1.5 px/ms 时稳态 st = 0.18，按帧模拟的过冲峰值约 0.2275；
+    # 渲染的缩放 = (1 + st, 1 − 0.6·st)
+    def proto_peak(v_px_ms, frames=90):
+        v = st = sv = peak = 0.0
+        for _ in range(frames):
+            v = v * 0.6 + v_px_ms * 0.4
+            t = min(v * 0.12, 0.28)
+            sv = (sv + (t - st) * 0.18) * 0.78
+            st += sv
+            peak = max(peak, st)
+        return peak, st
+    await pg.mouse.up()
+    await reset(pg, (700, 400))
+    await start_drag(pg)
+    await pg.evaluate("""() => { window.__pk = 0; const t0 = performance.now(); (function f() {
+        window.__pk = Math.max(window.__pk, jellyState().st);
+        if (performance.now() - t0 < 900) requestAnimationFrame(f);
+    })(); }""")
+    await pg.evaluate(STEPS, [24, 0, 16, 45])  # 1.5 px/ms，约 720ms：过冲之后回到稳态
+    peak, steady = proto_peak(1.5)
+    js = await pg.evaluate("jellyState()")
+    mx = await pg.evaluate(MATRIX)
+    pk = await pg.evaluate("window.__pk")
+    check(abs(js["st"] - steady) < 0.01, f"1.5 px/ms 匀速：稳态拉伸与原型公式一致 st={js['st']:.4f}（原型 {steady:.4f}）")
+    check(abs(pk - peak) < 0.08 * peak, f"1.5 px/ms 匀速：过冲峰值与原型逐帧模拟一致 {pk:.4f}（原型 {peak:.4f}）")
+    check(mx and abs(mx[0] - (1 + js["st"])) < 0.003 and abs(mx[3] - (1 - 0.6 * js["st"])) < 0.003,
+          f"缩放 = (1 + st, 1 − 0.6·st)：{mx[0] if mx else None:.4f} × {mx[3] if mx else None:.4f}，st={js['st']:.4f}")
+    await pg.evaluate(STEPS, [48, 0, 16, 30])  # 3 px/ms：目标封顶 0.28（原型 min(|v|·0.12, 0.28)）
+    js = await pg.evaluate("jellyState()")
+    check(abs(js["st"] - 0.28) < 0.01, f"3 px/ms：拉伸封顶在原型的 0.28 st={js['st']:.4f}")
+
     # 2 斜着拖：拉伸方向跟着速度方向转
     await pg.evaluate(STEPS, [0, 24, 16, 16])
     await pg.evaluate(STEPS, [17, 17, 16, 14])
@@ -125,22 +157,49 @@ async def test_orb_drag(orb_page):
     m = await pg.evaluate("__mock")
     check(abs(m["pos"]["x"] - docked_x) < 0.01, f"拖到右边松手：贴边位置 x={m['pos']['x']}")
     await pg.mouse.move(5, 5)
-    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(200)
+    # 照原型：贴边时小球盒子 10% 在屏幕外，悬停滑出后盒子离屏幕边 14px（96px 小球的值，72px 按 0.75 缩放 = 10.5px）；
+    # 窗口按原型的过渡 .6s cubic-bezier(.34,1.56,.64,1) 滑过去（略冲过头再回来），同时播一次剥离挤压
+    peek_x = 1440 - 12 - 72 - 14 * 72 / 96
+    await pg.evaluate("""() => { window.__gl = []; const t0 = performance.now(); (function f() {
+        window.__gl.push([performance.now() - t0, __mock.pos.x, getComputedStyle(document.querySelector('#orb .breath')).animationName]);
+        if (performance.now() - t0 < 800) requestAnimationFrame(f);
+    })(); }""")
+    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(60)
+    check(await pg.evaluate("orb.classList.contains('peel') && orb.classList.contains('peeling')")
+          and await pg.evaluate("getComputedStyle(document.querySelector('#orb .breath')).animationName") == "peel",
+          "悬停：开始滑出，播剥离挤压（原型 x-peel）")
+    await pg.wait_for_timeout(800)
     m = await pg.evaluate("__mock")
-    check(abs(m["pos"]["x"] - (docked_x - 9.2)) < 0.01 and await pg.evaluate("orb.classList.contains('peel')"), f"悬停：滑出来 x={m['pos']['x']}")
-    await pg.wait_for_timeout(500)
+    gl = await pg.evaluate("window.__gl")
+    xs = [g[1] for g in gl]
+    check(abs(m["pos"]["x"] - peek_x) < 0.01, f"悬停：整球滑出，离屏幕边 10.5px x={m['pos']['x']:.2f}（应 {peek_x:.2f}），滑出 {docked_x - m['pos']['x']:.2f}px")
+    mid = [g[1] for g in gl if 60 < g[0] < 250]
+    check(mid and all(peek_x < x < docked_x for x in mid), f"滑出是动画，不是一步跳过去（60–250ms 间 {len(mid)} 帧在中途）")
+    over = peek_x - min(xs)
+    check(0.5 < over < 3.5, f"滑出略冲过头再回来（原型曲线约 10%）：冲过 {over:.2f}px")
+    check(not await pg.evaluate("orb.classList.contains('peeling')"), "剥离挤压 0.6s 后结束")
     clip = " ".join((await pg.evaluate("getComputedStyle(document.querySelector('#orb .jelly')).clipPath")).replace(",", " ").split())
     check("A 112.5 112.5" in clip, f"滑出来后恢复圆形（同构的大路径，不裁） {clip[:60]}")
     rim = await pg.evaluate("[parseFloat(getComputedStyle(orb, '::after').left), +getComputedStyle(orb, '::after').opacity]")
     check(abs(rim[0] - 62.8) < 0.1 and rim[1] < 0.05, f"滑出来时平边亮线留在原处淡出，不跳到另一侧（left {rim[0]}px，透明度 {rim[1]}）")
-    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(300)
+    # 指针离开小球、但还在球和屏幕边之间让出来的那一条里：不缩回（不然指针贴着屏幕边时会来回抖）
+    r = await pg.evaluate("(() => { const r = orb.getBoundingClientRect(); return [r.right, r.top + r.height / 2]; })()")
+    await pg.dispatch_event("#orb", "pointerleave", {"clientX": r[0] + 4, "clientY": r[1]}); await pg.wait_for_timeout(200)
+    check(await pg.evaluate("orb.classList.contains('peel')"), "指针在球和屏幕边之间：还算在，不缩回")
+    await pg.mouse.move(5, 40); await pg.wait_for_timeout(750)
+    m = await pg.evaluate("__mock")
+    check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"指针离开那一条：缩回贴边 x={m['pos']['x']}")
+    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(750)
+    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(750)
     m = await pg.evaluate("__mock")
     check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"指针离开：缩回贴边 x={m['pos']['x']}")
-    # 滑出的短动画还没完就离开：动画完了补一次缩回
-    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(20)
-    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(400)
+    # 滑出还没完就离开：从当前位置折回去
+    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(120)
+    x1 = (await pg.evaluate("__mock"))["pos"]["x"]
+    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(750)
     m = await pg.evaluate("__mock")
-    check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"刚滑出就离开：动画完后缩回 x={m['pos']['x']}")
+    check(x1 < docked_x - 1 and abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"),
+          f"滑到一半就离开：从中途（x={x1:.1f}）折回贴边 x={m['pos']['x']}")
 
     # 4d 系统拖动（拿不到光标位置时的退路）且松手事件被吞：窗口停下吸边后按下状态清掉，悬停滑出 → 离开照样缩回
     await reset(pg, (1300, 300))
@@ -153,9 +212,9 @@ async def test_orb_drag(orb_page):
     m = await pg.evaluate("__mock")
     check(abs(m["pos"]["x"] - docked_x) < 0.01 and await pg.evaluate("orb.classList.contains('docked') && orbPress === null"),
           f"系统拖动停下：吸边，残留的按下状态清掉 x={m['pos']['x']}")
-    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(250)
-    check(await pg.evaluate("orb.classList.contains('peel')"), "系统拖动后悬停：滑出来")
-    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(300)
+    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(700)
+    check(await pg.evaluate("orb.classList.contains('peel')") and abs((await pg.evaluate("__mock"))["pos"]["x"] - peek_x) < 0.01, "系统拖动后悬停：滑出来")
+    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(750)
     m = await pg.evaluate("__mock")
     check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"系统拖动后指针离开：缩回 x={m['pos']['x']}")
     await pg.mouse.up(); await pg.wait_for_timeout(100)
