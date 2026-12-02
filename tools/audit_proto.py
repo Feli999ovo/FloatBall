@@ -154,7 +154,14 @@ SCENES = [
 async def main():
     out = sys.argv[1]; only = [s for s in (sys.argv[2] if len(sys.argv) > 2 else "").split(",") if s]
     os.makedirs(out, exist_ok=True)
-    url = "file://" + os.path.join(ROOT, "design-reference", "index.html")
+    # 用本地 http 服务打开原型：file:// 下壁纸画进 canvas 会污染画布，折射读不到像素，玻璃退回纯色深蓝，和 J 看的托管版不一样
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from local_http import serve
+    with serve(os.path.join(ROOT, "design-reference")) as base:
+        await record(out, only, base + "/index.html")
+
+
+async def record(out, only, url):
     async with async_playwright() as p:
         b = await p.chromium.launch(args=["--disable-gpu-vsync"])
         page = cdp = run = None
