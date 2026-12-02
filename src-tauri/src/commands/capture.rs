@@ -66,8 +66,9 @@ mod lens {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
 
-    /// 设成不进截图后等多久再截：DWM / WindowServer 要合成一帧才生效（Windows CI 实测见 PR 说明）
-    const WAIT_MS: u64 = 50;
+    /// 设成不进截图后等多久再截。Windows CI 实测（FLOATBALL_LENS_PROBE）：设完立刻截就已经排除了，
+    /// 留一帧（16ms）余量；截一张 162×162 在 CI 上要 30ms 左右，所以别人的录屏里小球约消失 50ms
+    const WAIT_MS: u64 = 16;
     /// 排除自身不生效（老系统截出全黑块）：这次运行不再截
     static OFF: AtomicBool = AtomicBool::new(false);
     static CHECKS: AtomicU32 = AtomicU32::new(0);
@@ -105,7 +106,7 @@ mod lens {
         let sig = capture::sig_outside(&plain, win_img);
         let n = CHECKS.fetch_add(1, Ordering::Relaxed);
         if known == Some(sig) {
-            if n.is_multiple_of(50) {
+            if n < 4 || n.is_multiple_of(50) {
                 log::info!(
                     "透镜底图：桌面没变（第 {n} 次检查，{}µs）",
                     t0.elapsed().as_micros()
@@ -122,9 +123,20 @@ mod lens {
         }
         let probe = std::env::var_os("FLOATBALL_LENS_PROBE").is_some()
             && !PROBED.swap(true, Ordering::Relaxed);
-        window
-            .set_content_protected(true)
-            .map_err(|e| e.to_string())?;
+        // 小球周围的其它窗口（悬停菜单、气泡）也一起不进截图：透镜里只折射桌面
+        let wins: Vec<_> = app
+            .webview_windows()
+            .into_values()
+            .filter(|w| w.is_visible().unwrap_or(false))
+            .collect();
+        for w in &wins {
+            if let Err(e) = w.set_content_protected(true) {
+                for w in &wins {
+                    let _ = w.set_content_protected(false);
+                }
+                return Err(e.to_string());
+            }
+        }
         let t1 = Instant::now();
         let res = if probe {
             probe_wait(region, &plain, win_img).await
@@ -132,7 +144,9 @@ mod lens {
             tokio::time::sleep(Duration::from_millis(WAIT_MS)).await;
             grab(region).await
         };
-        let _ = window.set_content_protected(false);
+        for w in &wins {
+            let _ = w.set_content_protected(false);
+        }
         let hidden_ms = t1.elapsed().as_millis();
         let Some((rect2, img)) = res? else {
             return Ok(None);
