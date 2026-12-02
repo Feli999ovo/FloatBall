@@ -18,8 +18,10 @@ LAG = 80
 SLOW = """(lag) => { const w = __TAURI__.window.getCurrentWindow();
     for (const k of ['setSize', 'setPosition', 'outerPosition']) { const f = w[k]; w[k] = async (...v) => { await new Promise((r) => setTimeout(r, lag)); return f(...v); }; } }"""
 # 每帧记下：内容藏着没有、小球中心在屏幕上的位置（窗口位置 + 窗口里的位置）。没藏着的帧里小球跳到别处 = 真机上的闪烁
-REC = """(() => { const o = document.querySelector('#orb'); window.__rec = []; const f = (t) => { if (!window.__rec) return;
+REC = """(() => { const o = document.querySelector('#orb'), a = document.querySelector('#app'), c = document.querySelector('#feedCard');
+    window.__rec = []; const f = (t) => { if (!window.__rec) return;
     const r = o.getBoundingClientRect(); __rec.push({ t, hid: document.body.classList.contains('resizing'),
+      op: getComputedStyle(a).opacity, cv: getComputedStyle(c).visibility,
       x: __mock.pos.x + r.left + r.width / 2, y: __mock.pos.y + r.top + r.height / 2 });
     requestAnimationFrame(f); }; requestAnimationFrame(f); })()"""
 STOP = "(() => { const r = window.__rec; window.__rec = null; return r; })()"
@@ -66,6 +68,9 @@ async def test_drop_file_on_orb(orb_page):
     check(not jumps(rec, o0), f"扩窗口时每一帧小球要么在原地、要么藏着（不闪到别处） {jumps(rec, o0)[:2]}")
     # 只有「挪窗口 + 版面推回去」那一步藏着：一次挪窗口（LAG）+ 前后几帧；先改大小（往右下长）时不藏
     check(len(sp) == 1 and sp[0] < LAG + 90, f"扩窗口只藏挪窗口那一下 {sp}ms（一次调用 {LAG}ms）")
+    hid = [f for f in rec if f["hid"]]
+    check(all(f["op"] == "0" and f["cv"] == "hidden" for f in hid),
+          f"藏着时整块内容透明（不用 visibility：眼睛的过渡会把它拖成可见）、文件卡也藏 {[(f['op'], f['cv']) for f in hid][:3]}")
     check("s-feed" in s["cls"], f"文件进来小球进入喂食状态 {s['cls']}")
     check(s["w"] == 220 and s["h"] == 220, f"窗口扩成 220 方块放得下涟漪和文件卡 {s['w']}x{s['h']}")
     check(abs((s["pos"]["x"] + s["cx"]) - (p0["x"] + s0["cx"])) < 1 and abs((s["pos"]["y"] + s["cy"]) - (p0["y"] + s0["cy"])) < 1,

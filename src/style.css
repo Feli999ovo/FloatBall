@@ -34,7 +34,10 @@ body.flip-x #bar { align-self: flex-end; }
 body.big #bar { width: 288px; margin-left: 26px; }
 body.big.flip-x #bar { margin: 0 26px 0 0; }
 body.big.collapsed #bar { width: var(--orb); }
-body.resizing #app { visibility: hidden; }
+/* 改窗口时藏内容用 opacity：用 visibility 的话，带 transition: all 的子元素（眼睛）会把 visible 拖到过渡结束，
+   真机上藏起来那一帧只剩两只眼睛飘着（拖文件扩窗口的录制里见过）；里面 .cmdd.on 这种自己写 visibility: visible 的也照样显示 */
+body.resizing #app { opacity: 0; }
+body.resizing #feedCard { visibility: hidden; }
 /* 裁成胶囊形：缩回小球的途中，玻璃边两头不能再缩，会比底宽出一截，不裁就露出一个空心的圈 */
 .cap { position: absolute; inset: 0; pointer-events: none; overflow: hidden; border-radius: 99px; opacity: 0; transition: opacity 0.15s 0.3s; }
 body:not(.collapsed) .cap { opacity: 1; transition: opacity 0.1s; }
