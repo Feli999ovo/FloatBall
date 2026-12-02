@@ -160,6 +160,13 @@ function overPeel(e) {
   return docked > 0 ? e.clientX >= r.left : e.clientX <= r.right;
 }
 
+// 指针事件发生的时刻（系统收到输入时；和 performance.now() 同一时间轴）。拿不到或不合理时用现在
+function evTime(e) {
+  const now = performance.now(),
+    t = e && e.timeStamp;
+  return t > now - 500 && t <= now ? t : now;
+}
+
 // 拖动结束了却没收到松手（系统拖动时 Windows 会吞掉 pointerup）：按下状态不能留着，
 // 否则 pointerleave 看到 press 还在，贴边露出来的球就不会缩回去
 function dropStalePress() {
@@ -441,7 +448,7 @@ export function initWindow() {
       y: e.screenY,
       cx: e.clientX,
       cy: e.clientY,
-      t: performance.now(),
+      t: evTime(e),
       dragged: false,
       voice: false,
       lt: 0,
@@ -476,7 +483,23 @@ export function initWindow() {
       // 小球就没有弹性。程序那边拿不到光标位置（如 Linux Wayland）时退回系统拖动，只是没有弹性。
       const p = press;
       p.own = true;
-      jellyDragStart({ dx: e.screenX - p.x, dy: e.screenY - p.y, dt: Math.max(performance.now() - p.t, 1) });
+      // 这一个 pointermove 里合并了的每一小步（各带系统收到输入的时刻）：从越过 4 像素的那一小步起交给弹簧，
+      // 弹簧从那一刻算起（见 jelly.js jellyDragStart）
+      const subs = (e.getCoalescedEvents && e.getCoalescedEvents().length ? e.getCoalescedEvents() : [e]).map((c) => ({
+        x: c.screenX,
+        y: c.screenY,
+        t: evTime(c),
+      }));
+      let k = subs.findIndex((c) => Math.hypot(c.x - p.x, c.y - p.y) > 4);
+      if (k < 0) k = subs.length - 1;
+      const firsts = [];
+      let prev = { x: p.x, y: p.y, t: p.t };
+      for (const c of subs.slice(k)) {
+        if (c.x !== prev.x || c.y !== prev.y)
+          firsts.push({ dx: c.x - prev.x, dy: c.y - prev.y, dt: Math.max(c.t - prev.t, 1), t: c.t });
+        prev = c;
+      }
+      jellyDragStart(firsts, subs[k].t);
       invoke("orb_drag_begin", { x: p.cx, y: p.cy }).catch(() => {
         // 系统拖动：没有速度，也就没有弹性；Windows 上它还会吞掉松手事件，弹簧别一直等着
         p.own = false;

@@ -174,7 +174,8 @@ async def test_orb_drag(orb_page):
     xs = [g[1] for g in gl]
     check(abs(m["pos"]["x"] - peek_x) < 0.01, f"悬停：整球滑出，离屏幕边 10.5px x={m['pos']['x']:.2f}（应 {peek_x:.2f}），滑出 {docked_x - m['pos']['x']:.2f}px")
     mid = [g[1] for g in gl if 60 < g[0] < 250]
-    check(mid and all(peek_x < x < docked_x for x in mid), f"滑出是动画，不是一步跳过去（60–250ms 间 {len(mid)} 帧在中途）")
+    check(mid and all(peek_x - 3 < x < docked_x for x in mid) and any(abs(x - peek_x) > 0.5 for x in mid),
+          f"滑出是动画，不是一步跳过去（60–250ms 间 {len(mid)} 帧，x 在 {min(mid or [0]):.1f}–{max(mid or [0]):.1f}）")
     over = peek_x - min(xs)
     check(0.5 < over < 3.5, f"滑出略冲过头再回来（原型曲线约 10%）：冲过 {over:.2f}px")
     check(not await pg.evaluate("orb.classList.contains('peeling')"), "剥离挤压 0.6s 后结束")

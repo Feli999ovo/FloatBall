@@ -41,22 +41,35 @@ export function jellyGrab() {
   wob = 0;
 }
 
-// 越过 4 像素开始拖动。first：越过阈值的那一步（从按下点算起的位移、从按下算起的毫秒），
-// 和原型一样当作第一个 pointermove 算进速度（原型 drag.px / drag.t 记的是按下时的位置和时间）
-export function jellyDragStart(first) {
-  drag = { vx: 0, vy: 0, t: performance.now(), dx: 0, dy: 0, dt: 0 };
-  DBG = { t0: performance.now(), rows: [], n: 0 }; // DEBUG-JELLY
-  if (first) jellySample(first);
-  kick();
+// 越过 4 像素开始拖动。firsts：网页自己收到的指针移动（越过阈值的那一步从按下点算起，之后合并在同一事件里的每一小步），
+// 各带系统收到输入的时刻 t；和原型一样算进速度（原型 drag.px / drag.t 记的是按下时的位置和时间）。
+// t0：越过阈值那一下的时刻。网页拿到指针事件常比输入晚一两帧，而松手由程序的拖动线程几毫秒内报来，
+// 弹簧要是从网页拿到事件时才起步，拖动在弹簧里就比实际短了这一截，松手时弹簧所处的相位和原型不同（回弹更大）；
+// 所以弹簧从 t0 算起：补跑这段时间的步子，每一小步按它自己的时刻进到对应的那一步里
+export function jellyDragStart(firsts, t0) {
+  const now = performance.now();
+  drag = { vx: 0, vy: 0, t: now, dx: 0, dy: 0, dt: 0, q: [] };
+  const back = t0 > now - 120 && t0 < now ? now - t0 : 0;
+  DBG = { t0: now - back, rows: [`back=${back.toFixed(1)} n=${(firsts || []).length}`], n: 0 }; // DEBUG-JELLY
+  for (const p of firsts || []) jellySample(p, p.t);
+  if (raf) acc += back;
+  else {
+    kick();
+    acc = back;
+  }
 }
 
-// 程序发来的一步（逻辑像素、毫秒）：先攒着，下一个 60Hz 步里当作一次 pointermove 用
-export function jellySample(p) {
+// 一步移动（逻辑像素、毫秒）。程序发来的（没有 t）先攒着，下一个 60Hz 步里当作一次 pointermove 用；
+// 带时刻 t 的（网页自己的指针事件）进到 t 所在的那一步
+export function jellySample(p, t) {
   if (!drag || !p) return;
-  drag.dx += +p.dx || 0;
-  drag.dy += +p.dy || 0;
-  drag.dt += +p.dt || 0;
-  drag.t = performance.now();
+  if (t !== undefined) drag.q.push({ dx: +p.dx || 0, dy: +p.dy || 0, dt: +p.dt || 0, t });
+  else {
+    drag.dx += +p.dx || 0;
+    drag.dy += +p.dy || 0;
+    drag.dt += +p.dt || 0;
+    drag.t = performance.now();
+  }
   if (DBG && DBG.rows.length < 400)
     DBG.n++, DBG.rows.push(`s${Math.round(performance.now() - DBG.t0)}:${(+p.dx).toFixed(1)}/${(+p.dt).toFixed(1)}`); // DEBUG-JELLY
 }
@@ -94,6 +107,13 @@ function step(now) {
   hxPrev = hx;
   hyPrev = hy;
   const quiet = calm() || S.open;
+  while (drag && drag.q.length && drag.q[0].t <= now + 0.5) {
+    const p = drag.q.shift();
+    drag.dx += p.dx;
+    drag.dy += p.dy;
+    drag.dt += p.dt;
+    drag.t = p.t;
+  }
   if (drag && drag.dt > 0) {
     const dt = Math.max(drag.dt, 1);
     drag.vx = drag.vx * 0.6 + (drag.dx / dt) * 0.4;
@@ -161,9 +181,9 @@ function loop(now) {
   acc += Math.min(now - last, 100);
   last = now;
   let n = 0;
-  while (acc >= STEP && n < 6) {
-    step(now);
+  while (acc >= STEP && n < 10) {
     acc -= STEP;
+    step(now - acc);
     n++;
   }
   if (acc >= STEP) acc = 0;
