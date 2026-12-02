@@ -131,6 +131,8 @@ async def test_orb_drag(orb_page):
     await pg.wait_for_timeout(500)
     clip = " ".join((await pg.evaluate("getComputedStyle(document.querySelector('#orb .jelly')).clipPath")).replace(",", " ").split())
     check("A 112.5 112.5" in clip, f"滑出来后恢复圆形（同构的大路径，不裁） {clip[:60]}")
+    rim = await pg.evaluate("[parseFloat(getComputedStyle(orb, '::after').left), +getComputedStyle(orb, '::after').opacity]")
+    check(abs(rim[0] - 62.8) < 0.1 and rim[1] < 0.05, f"滑出来时平边亮线留在原处淡出，不跳到另一侧（left {rim[0]}px，透明度 {rim[1]}）")
     await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(300)
     m = await pg.evaluate("__mock")
     check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"指针离开：缩回贴边 x={m['pos']['x']}")

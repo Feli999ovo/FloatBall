@@ -60,9 +60,10 @@ export function setDock(side) {
   orb.dataset.edge = side < 0 ? "l" : side > 0 ? "r" : "";
   orb.classList.toggle("docked", !!side);
   if (side) {
-    // 不贴边时保留上一次的边：从压平到圆形的过渡要在同一侧的同构路径之间插值
+    // 不贴边时保留上一次的边（data-side、--free）：从压平到圆形的过渡要在同一侧的同构路径之间插值，亮线也不换边
     const e = side < 0 ? "l" : "r",
       size = orb.offsetWidth || 72;
+    orb.dataset.side = e;
     orb.style.setProperty("--free", orbPath(FREE[e], e, size));
     orb.style.setProperty("--flat", orbPath(flatPath(1, e), e, size));
   }

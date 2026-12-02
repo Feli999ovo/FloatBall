@@ -558,12 +558,15 @@ body:not(.collapsed) #orb .jelly { clip-path: none; transition: none; }
 #orb.docked[data-edge=l]:not(.peel) .face { translate: calc(var(--orb) * 0.073) 0; }
 #orb::before { content: ""; position: absolute; left: 75.4%; top: -22.9%; width: 29.2%; height: 145.8%; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
   background: radial-gradient(closest-side, rgba(255, 232, 200, 0.5), rgba(255, 190, 160, 0.18) 60%, rgba(255, 190, 160, 0)); filter: blur(3px); }
-#orb[data-edge=l]::before { left: -4.6%; }
+#orb[data-side=l]::before { left: -4.6%; }
 #orb.docked:not(.peel)::before { opacity: 1; }
 #orb::after { content: ""; position: absolute; top: 24%; height: 52%; width: 2px; border-radius: 1px; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
   background: linear-gradient(rgba(255, 252, 244, 0), #fffcf4 8%, #fffcf4 92%, rgba(255, 252, 244, 0)); }
-#orb.docked[data-edge=r]:not(.peel)::after { opacity: 1; right: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), -3px 0 9px rgba(255, 212, 150, 0.8); }
-#orb.docked[data-edge=l]:not(.peel)::after { opacity: 1; left: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), 3px 0 9px rgba(255, 212, 150, 0.8); }
+/* 亮线和溢光的位置按上一次贴的边（data-side，离开边也不清），只有透明度随贴边变：
+   位置写在「贴着」的条件里时，一滑出来亮线就跳到小球另一侧再慢慢淡出（真机录制里见过一道竖线） */
+#orb::after { right: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), -3px 0 9px rgba(255, 212, 150, 0.8); }
+#orb[data-side=l]::after { right: auto; left: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), 3px 0 9px rgba(255, 212, 150, 0.8); }
+#orb.docked:not(.peel)::after { opacity: 1; }
 
 /* ───────── 悬停快捷入口（原型 .x-hvq / .x-hvb / .x-hvtip 原样，变量换成数值） ───────── */
 .x-hvq { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
