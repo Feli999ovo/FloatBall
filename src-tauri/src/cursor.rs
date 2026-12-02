@@ -135,6 +135,8 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
 
 fn run<R: Runtime>(app: AppHandle<R>) {
     let mut pace = Pace::new();
+    // Windows 上 Source 有字段，其他平台是空结构体：统一用 default()
+    #[allow(clippy::default_constructed_unit_structs)]
     let mut src = Source::default();
     loop {
         let w = {
