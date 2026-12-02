@@ -6,8 +6,8 @@ import { $, appWin, ask, S, T } from "./state.js";
 import { showView } from "./views.js";
 import { collapse } from "./window.js";
 
-// 小球和胶囊的玻璃不再按身后亮度加深：材质照原型拿不到底图时的退化外观，是不透明的深海军蓝（lens.js），
-// 白底上也看得清，用不着每次停稳都截一次桌面来量亮度。展开卡片的毛玻璃底图（window.js grabBackdrop）不受影响。
+// 小球和胶囊的玻璃不再按身后亮度加深：材质照原型（lens.js），中心压暗 + 深海军蓝偏色 + 厚边带，白底上也看得清。
+// 球身后的桌面由 lens.js 截（lens_backdrop），胶囊用展开卡片的毛玻璃底图（window.js grabBackdrop）。
 
 export function initWindowGlass() {
   // 点别处：没在生成、没固定、输入框是空的 → 收起

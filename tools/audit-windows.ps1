@@ -254,6 +254,21 @@ function Ensure-Collapsed {
   for ($k = 0; $k -lt 3 -and -not (Ball); $k++) { Esc; Start-Sleep -Milliseconds 700 }
 }
 
+# 资源：程序和它的 WebView2 子进程，$sec 秒内的 CPU（占一个核的百分比）和结束时的工作集
+function AppProcs {
+  $all = @(Get-CimInstance Win32_Process)
+  $ids = @([uint32]$script:appPid); $more = $true
+  while ($more) { $more = $false; foreach ($p in $all) { if (($ids -contains $p.ParentProcessId) -and -not ($ids -contains $p.ProcessId)) { $ids += $p.ProcessId; $more = $true } } }
+  return @($ids | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+}
+function Res([string]$label, [int]$sec) {
+  $ps = AppProcs; $c0 = 0; foreach ($p in $ps) { $c0 += $p.TotalProcessorTime.TotalMilliseconds }
+  $t0 = Get-Date; Start-Sleep -Seconds $sec
+  $c1 = 0; $ws = 0; foreach ($p in $ps) { try { $p.Refresh(); $c1 += $p.TotalProcessorTime.TotalMilliseconds; $ws += $p.WorkingSet64 } catch {} }
+  $ms = ((Get-Date) - $t0).TotalMilliseconds
+  Note 'res' ("{0}：{1} 个进程，{2} 秒内 CPU {3:n2}%（一个核），工作集 {4:n0} MB" -f $label, $ps.Count, $sec, (100 * ($c1 - $c0) / $ms), ($ws / 1MB))
+}
+
 # ── 一个场景：开始录 → 动作 → 收尾等待 → 停 → 存帧 ──
 function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$tail, [scriptblock]$act) {
   # 注意：PowerShell 变量名不分大小写，参数不能叫 $reg（会盖住 $REG）
@@ -308,11 +323,14 @@ Start-Sleep -Seconds 2
 try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; Log '假模型已启动' } catch { Note 'setup' "假模型没起来：$($_.Exception.Message)" }
 
 $script:starts = 0
+# 小球透镜底图：第一次截图时探测「窗口不进截图」要等多久才生效，写进 floatball.log（见 commands/capture.rs lens::probe_wait）
+$env:FLOATBALL_LENS_PROBE = '1'
 try {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
 
   Scene 's01_待机呼吸' '待机：呼吸、漂浮、眨眼' 'orb' 30 3000 { MoveTo 120 700 }
+  if (Want 's01') { Shot '01b_小球透镜'; Res '待机（收起、桌面不变：每 3 秒按指纹查一次）' 30 }
 
   Scene 's02_悬停眼睛跟随' '指针绕球一圈再移到球上：眼睛跟随、高光视差、好奇' 'orb' 30 1200 {
     MoveTo ($BX - 150) $BY; M 'circle'

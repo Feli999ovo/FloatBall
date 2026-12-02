@@ -38,7 +38,7 @@ body.resizing #app { visibility: hidden; }
 /* 裁成胶囊形：缩回小球的途中，玻璃边两头不能再缩，会比底宽出一截，不裁就露出一个空心的圈 */
 .cap { position: absolute; inset: 0; pointer-events: none; overflow: hidden; border-radius: 99px; opacity: 0; transition: opacity 0.15s 0.3s; }
 body:not(.collapsed) .cap { opacity: 1; transition: opacity 0.1s; }
-/* 胶囊的材质（照原型 core = 0 的「清透胶囊」，lens.js renderCap 逐像素着色；身后用原型拿不到底图时的纯色 #1a1640）。
+/* 胶囊的材质（照原型 core = 0 的「清透胶囊」，lens.js renderCap 逐像素折射展开时截的桌面底图；拿不到底图时用原型的纯色 #1a1640）。
    细边（照原型 .x-thick--c）：1px 亮顶边 + 淡底边 + 很淡的深色内边，画在透镜上面 */
 .cap-lens { position: absolute; inset: calc(var(--orb) * 0.05); width: calc(100% - var(--orb) * 0.1); height: calc(100% - var(--orb) * 0.1); border-radius: 99px; display: block; }
 .cap-body { position: absolute; inset: calc(var(--orb) * 0.05); border-radius: 99px;
@@ -61,8 +61,8 @@ body.calm #orb.sharing .share-arc { animation: none; }
 @keyframes breath { 50% { transform: scale(1.025, 0.985); } }
 /* 玻璃球的材质（照原型）：原型 .x-shade 的层叠 —— 15% 暗底（.shade = .x-shade i）→ 逐像素透镜画布（.lens = .x-refr 里的 canvas，
    lens.js renderOrb：中心压暗 1−0.372·(1−r²)、向深海军蓝 #0E1030 偏 15%·(1−r)、Fresnel 混入程序化房间反射）→ 焦散 .caus →
-   厚水晶 .thick（深色边带 + 色散细线 .disp + 左上新月高光 .hl）。程序窗口透明、网页拿不到桌面像素，
-   所以透镜的「身后」用原型拿不到底图时的退化底色 #1a1640：深海军蓝内核，不透出身后的桌面。 */
+   厚水晶 .thick（深色边带 + 色散细线 .disp + 左上新月高光 .hl）。透镜的「身后」是程序截的球周围那块桌面（lens_backdrop），
+   折射进球里；拿不到（macOS 没授权、老系统）时退回原型的纯色 #1a1640，即深海军蓝内核。 */
 .shade { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 50%; pointer-events: none;
   background: radial-gradient(closest-side, rgba(0, 0, 0, 0.15) 65%, transparent); transition: opacity 0.15s 0.22s; }
 .body { position: absolute; inset: 2.5%; border-radius: 50%; transition: opacity 0.15s 0.22s; }

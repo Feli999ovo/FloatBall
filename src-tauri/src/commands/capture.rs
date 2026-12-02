@@ -19,6 +19,185 @@ pub async fn backdrop(px: i32, py: i32, x: i32, y: i32, w: u32, h: u32) -> Optio
     }
 }
 
+/// 小球透镜的底图：截球心周围一块（x、y、w、h，物理像素），窗口矩形（wx、wy、ww、wh）以外的指纹等于 known_sig 时
+/// 只回指纹不回图。截图时窗口临时设成不进截图（约 50 毫秒），用户自己的屏幕上看不出来。拿不到就返回空，前端用原型的纯色底
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+#[allow(clippy::too_many_arguments)]
+pub async fn lens_backdrop(
+    app: AppHandle,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    wx: i32,
+    wy: i32,
+    ww: u32,
+    wh: u32,
+    known_sig: Option<u64>,
+) -> Option<capture::LensShot> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let region = capture::Rect { x, y, w, h };
+        let win = capture::Rect {
+            x: wx,
+            y: wy,
+            w: ww,
+            h: wh,
+        };
+        match lens::shot(&app, region, win, known_sig).await {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("透镜底图没截到：{e}");
+                None
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, x, y, w, h, wx, wy, ww, wh, known_sig);
+        None
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+mod lens {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// 设成不进截图后等多久再截：DWM / WindowServer 要合成一帧才生效（Windows CI 实测见 PR 说明）
+    const WAIT_MS: u64 = 50;
+    /// 排除自身不生效（老系统截出全黑块）：这次运行不再截
+    static OFF: AtomicBool = AtomicBool::new(false);
+    static CHECKS: AtomicU32 = AtomicU32::new(0);
+    static PROBED: AtomicBool = AtomicBool::new(false);
+
+    async fn grab(
+        region: capture::Rect,
+    ) -> Result<Option<(capture::Rect, image::RgbaImage)>, String> {
+        tauri::async_runtime::spawn_blocking(move || capture::grab_region(region))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    pub async fn shot(
+        app: &AppHandle,
+        region: capture::Rect,
+        win: capture::Rect,
+        known: Option<u64>,
+    ) -> Result<Option<capture::LensShot>, String> {
+        if OFF.load(Ordering::Relaxed) || !capture::screen_access() {
+            return Ok(None);
+        }
+        let state = app.state::<AppState>();
+        let _guard = state.screen_capture.lock().await;
+        let window = main_window(app).ok_or("no window")?;
+        if !window.is_visible().unwrap_or(true) {
+            return Ok(None); // 小球藏起来了（托盘里「隐藏」）
+        }
+        let t0 = Instant::now();
+        // 先照常截一次（会截到小球自己），只看窗口以外的桌面变没变
+        let Some((rect, plain)) = grab(region).await? else {
+            return Ok(None);
+        };
+        let win_img = capture::win_in_image(win, rect, plain.width(), plain.height());
+        let sig = capture::sig_outside(&plain, win_img);
+        let n = CHECKS.fetch_add(1, Ordering::Relaxed);
+        if known == Some(sig) {
+            if n.is_multiple_of(50) {
+                log::info!(
+                    "透镜底图：桌面没变（第 {n} 次检查，{}µs）",
+                    t0.elapsed().as_micros()
+                );
+            }
+            return Ok(Some(capture::LensShot {
+                url: None,
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: rect.h,
+                sig,
+            }));
+        }
+        let probe = std::env::var_os("FLOATBALL_LENS_PROBE").is_some()
+            && !PROBED.swap(true, Ordering::Relaxed);
+        window
+            .set_content_protected(true)
+            .map_err(|e| e.to_string())?;
+        let t1 = Instant::now();
+        let res = if probe {
+            probe_wait(region, &plain, win_img).await
+        } else {
+            tokio::time::sleep(Duration::from_millis(WAIT_MS)).await;
+            grab(region).await
+        };
+        let _ = window.set_content_protected(false);
+        let hidden_ms = t1.elapsed().as_millis();
+        let Some((rect2, img)) = res? else {
+            return Ok(None);
+        };
+        if rect2 != rect || img.dimensions() != plain.dimensions() {
+            return Ok(None);
+        }
+        if capture::window_blacked_out(&img, win_img)
+            && !capture::window_blacked_out(&plain, win_img)
+        {
+            OFF.store(true, Ordering::Relaxed);
+            log::warn!("透镜底图：系统不支持让窗口不进截图（截出全黑），小球改用纯色底");
+            return Ok(None);
+        }
+        let ball = capture::window_diff(&plain, &img, win_img);
+        let url = capture::encode_png(img)?;
+        log::info!(
+            "透镜底图 {}×{}：共 {}ms，窗口不进截图 {hidden_ms}ms，窗口那块和带小球的截图差 {ball:.1}，PNG {} KB",
+            rect.w,
+            rect.h,
+            t0.elapsed().as_millis(),
+            url.len() / 1024
+        );
+        Ok(Some(capture::LensShot {
+            url: Some(url),
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: rect.h,
+            sig,
+        }))
+    }
+
+    /// 探测（设了 FLOATBALL_LENS_PROBE 时第一次截图）：设成不进截图后每隔一会儿截一次，
+    /// 和 240ms 后那张比窗口那块的差，看要等多久才生效；日志里也给出没排除时的差
+    async fn probe_wait(
+        region: capture::Rect,
+        plain: &image::RgbaImage,
+        win: capture::Rect,
+    ) -> Result<Option<(capture::Rect, image::RgbaImage)>, String> {
+        let t = Instant::now();
+        let mut shots = Vec::new();
+        for at in [0u64, 8, 16, 33, 50, 80, 120, 240] {
+            let left = Duration::from_millis(at).saturating_sub(t.elapsed());
+            tokio::time::sleep(left).await;
+            if let Some((_, img)) = grab(region).await? {
+                shots.push((t.elapsed().as_millis(), img));
+            }
+        }
+        let Some((_, last)) = shots.pop() else {
+            return Ok(None);
+        };
+        let line: Vec<String> = shots
+            .iter()
+            .map(|(ms, img)| format!("{ms}ms 差 {:.1}", capture::window_diff(img, &last, win)))
+            .collect();
+        log::info!(
+            "透镜底图探测：和 240ms 那张比窗口那块 —— {}；带小球的截图差 {:.1}",
+            line.join("，"),
+            capture::window_diff(plain, &last, win)
+        );
+        grab(region).await
+    }
+}
+
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub async fn capture_screen(app: AppHandle) -> Result<String, AppError> {

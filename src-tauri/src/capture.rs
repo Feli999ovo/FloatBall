@@ -347,6 +347,225 @@ pub fn saturate(img: DynamicImage, s: f32) -> DynamicImage {
     DynamicImage::ImageRgb8(rgb)
 }
 
+// ── 小球透镜的底图（照原型：透镜把球身后的桌面折射进球里）──
+// 截球心周围一块（物理像素），截之前先让窗口不进截图（见 commands::capture::lens_backdrop），
+// 再按「窗口以外的像素」算指纹，桌面没变就不用重截。图只在内存里，不落盘、不上传。
+
+/// 一块矩形：物理像素（macOS 上换算前是 point）
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+impl Rect {
+    fn right(&self) -> i64 {
+        self.x as i64 + self.w as i64
+    }
+    fn bottom(&self) -> i64 {
+        self.y as i64 + self.h as i64
+    }
+    fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && (x as i64) < self.right() && y >= self.y && (y as i64) < self.bottom()
+    }
+}
+
+/// 透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图
+#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct LensShot {
+    pub url: Option<String>,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub sig: u64,
+}
+
+/// 区域裁到显示器里（同一坐标系）；剩下不到 8×8 就不截
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn clip_rect(r: Rect, m: Rect) -> Option<Rect> {
+    let x0 = (r.x as i64).max(m.x as i64);
+    let y0 = (r.y as i64).max(m.y as i64);
+    let x1 = r.right().min(m.right());
+    let y1 = r.bottom().min(m.bottom());
+    (x1 - x0 >= 8 && y1 - y0 >= 8).then_some(Rect {
+        x: x0 as i32,
+        y: y0 as i32,
+        w: (x1 - x0) as u32,
+        h: (y1 - y0) as u32,
+    })
+}
+
+/// 窗口矩形换算到截图里（截图可能比物理区域大，比如 Retina 屏按 point 截出 2 倍图）
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn win_in_image(win: Rect, shot: Rect, iw: u32, ih: u32) -> Rect {
+    let kx = iw as f64 / shot.w.max(1) as f64;
+    let ky = ih as f64 / shot.h.max(1) as f64;
+    let x0 = ((win.x - shot.x) as f64 * kx).floor();
+    let y0 = ((win.y - shot.y) as f64 * ky).floor();
+    let x1 = ((win.right() - shot.x as i64) as f64 * kx).ceil();
+    let y1 = ((win.bottom() - shot.y as i64) as f64 * ky).ceil();
+    Rect {
+        x: x0 as i32,
+        y: y0 as i32,
+        w: (x1 - x0).max(0.0) as u32,
+        h: (y1 - y0).max(0.0) as u32,
+    }
+}
+
+/// 截图里窗口以外像素的指纹（FNV-1a）。win 是截图里的窗口矩形：小球自己在动（呼吸、眨眼），不能算进去。
+/// 只留低 53 位：前端的 number 能原样带回来
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn sig_outside(img: &image::RgbaImage, win: Rect) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |b: u8| {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    for b in img
+        .width()
+        .to_le_bytes()
+        .into_iter()
+        .chain(img.height().to_le_bytes())
+    {
+        eat(b);
+    }
+    for (x, y, p) in img.enumerate_pixels() {
+        if win.contains(x as i32, y as i32) {
+            continue;
+        }
+        for b in &p.0[..3] {
+            eat(*b);
+        }
+    }
+    h & ((1u64 << 53) - 1)
+}
+
+/// 排除自身没生效的样子：老系统（Windows 10 2004 之前）不认「不进截图」，窗口那块截出来是全黑
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn window_blacked_out(img: &image::RgbaImage, win: Rect) -> bool {
+    let mut n = 0;
+    for (x, y, p) in img.enumerate_pixels() {
+        if win.contains(x as i32, y as i32) {
+            if p.0[..3].iter().any(|&c| c > 3) {
+                return false;
+            }
+            n += 1;
+        }
+    }
+    n > 0
+}
+
+/// 两张同样大小的截图在窗口那块的平均差（0–255），探测排除自身要等多久时用
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn window_diff(a: &image::RgbaImage, b: &image::RgbaImage, win: Rect) -> f64 {
+    if a.dimensions() != b.dimensions() {
+        return 255.0;
+    }
+    let (mut t, mut n) = (0u64, 0u64);
+    for (x, y, p) in a.enumerate_pixels() {
+        if win.contains(x as i32, y as i32) {
+            let q = b.get_pixel(x, y);
+            for (u, v) in p.0[..3].iter().zip(&q.0[..3]) {
+                t += u.abs_diff(*v) as u64;
+            }
+            n += 3;
+        }
+    }
+    if n == 0 {
+        0.0
+    } else {
+        t as f64 / n as f64
+    }
+}
+
+/// 截下一块（物理像素，整个虚拟桌面的坐标）：找到区域中心所在的显示器，裁到显示器里再截。
+/// 返回实际截下的那块（物理像素）和图。macOS 的显示器坐标是 point，换算时除以 scale_factor
+#[cfg(any(windows, target_os = "macos"))]
+pub fn grab_region(r: Rect) -> Result<Option<(Rect, image::RgbaImage)>, String> {
+    let (cx, cy) = (r.x + r.w as i32 / 2, r.y + r.h as i32 / 2);
+    for m in xcap::Monitor::all().map_err(|e| e.to_string())? {
+        let s = if cfg!(target_os = "macos") {
+            m.scale_factor().unwrap_or(1.0).max(0.5) as f64
+        } else {
+            1.0
+        };
+        let (mx, my, mw, mh) = (
+            m.x().map_err(|e| e.to_string())?,
+            m.y().map_err(|e| e.to_string())?,
+            m.width().map_err(|e| e.to_string())?,
+            m.height().map_err(|e| e.to_string())?,
+        );
+        let phys = Rect {
+            x: (mx as f64 * s).round() as i32,
+            y: (my as f64 * s).round() as i32,
+            w: (mw as f64 * s).round() as u32,
+            h: (mh as f64 * s).round() as u32,
+        };
+        if !phys.contains(cx, cy) {
+            continue;
+        }
+        let Some(c) = clip_rect(r, phys) else {
+            return Ok(None);
+        };
+        // 换成相对显示器的坐标（macOS 是 point），向外取整后再裁一次
+        let px0 = (((c.x - phys.x) as f64) / s).floor().max(0.0) as u32;
+        let py0 = (((c.y - phys.y) as f64) / s).floor().max(0.0) as u32;
+        let px1 = ((((c.right() - phys.x as i64) as f64) / s).ceil() as u32).min(mw);
+        let py1 = ((((c.bottom() - phys.y as i64) as f64) / s).ceil() as u32).min(mh);
+        if px1 <= px0 || py1 <= py0 {
+            return Ok(None);
+        }
+        let img = m
+            .capture_region(px0, py0, px1 - px0, py1 - py0)
+            .map_err(|e| e.to_string())?;
+        let actual = Rect {
+            x: phys.x + (px0 as f64 * s).round() as i32,
+            y: phys.y + (py0 as f64 * s).round() as i32,
+            w: ((px1 - px0) as f64 * s).round() as u32,
+            h: ((py1 - py0) as f64 * s).round() as u32,
+        };
+        return Ok(Some((actual, img)));
+    }
+    Ok(None)
+}
+
+/// 透镜底图转成 PNG data URL（无损：透镜逐像素取样，JPEG 的方块在球里会被放大）
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn encode_png(img: image::RgbaImage) -> Result<String, String> {
+    let mut buf = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(img)
+        .to_rgb8()
+        .write_to(&mut buf, ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(buf.into_inner())
+    ))
+}
+
+/// macOS：只看有没有屏幕录制权限，不弹授权（不为了好看去要权限）；Windows 不需要
+#[cfg(any(windows, target_os = "macos"))]
+pub fn screen_access() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGPreflightScreenCaptureAccess() -> bool;
+        }
+        unsafe { CGPreflightScreenCaptureAccess() }
+    }
+    #[cfg(windows)]
+    {
+        true
+    }
+}
+
 pub fn encode(img: DynamicImage) -> Result<String, String> {
     let (w, h) = (img.width(), img.height());
     let img = if w.max(h) > MAX_SIDE {
@@ -456,6 +675,188 @@ mod tests {
         assert!(blur_region(img.clone(), 300, 40, 160, 80).is_err());
         assert!(blur_region(img.clone(), -1, 0, 160, 80).is_err());
         assert!(blur_region(img, 0, 0, 4, 4).is_err());
+    }
+
+    fn solid(w: u32, h: u32, c: [u8; 4]) -> image::RgbaImage {
+        image::RgbaImage::from_pixel(w, h, image::Rgba(c))
+    }
+
+    #[test]
+    fn lens_region_clips_to_monitor() {
+        let m = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let inside = Rect {
+            x: 100,
+            y: 100,
+            w: 340,
+            h: 340,
+        };
+        assert_eq!(clip_rect(inside, m), Some(inside));
+        assert_eq!(
+            clip_rect(
+                Rect {
+                    x: -100,
+                    y: 900,
+                    w: 340,
+                    h: 340
+                },
+                m
+            ),
+            Some(Rect {
+                x: 0,
+                y: 900,
+                w: 240,
+                h: 180
+            })
+        );
+        // 第二块屏幕在左边（负坐标）
+        let left = Rect {
+            x: -2560,
+            y: 0,
+            w: 2560,
+            h: 1440,
+        };
+        assert_eq!(
+            clip_rect(
+                Rect {
+                    x: -100,
+                    y: 10,
+                    w: 340,
+                    h: 340
+                },
+                left
+            ),
+            Some(Rect {
+                x: -100,
+                y: 10,
+                w: 100,
+                h: 340
+            })
+        );
+        assert_eq!(
+            clip_rect(
+                Rect {
+                    x: 1915,
+                    y: 0,
+                    w: 340,
+                    h: 340
+                },
+                m
+            ),
+            None
+        );
+        assert_eq!(
+            clip_rect(
+                Rect {
+                    x: 5000,
+                    y: 0,
+                    w: 340,
+                    h: 340
+                },
+                m
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn lens_window_maps_into_retina_image() {
+        let shot = Rect {
+            x: 100,
+            y: 200,
+            w: 340,
+            h: 340,
+        };
+        let win = Rect {
+            x: 222,
+            y: 322,
+            w: 96,
+            h: 96,
+        };
+        assert_eq!(
+            win_in_image(win, shot, 340, 340),
+            Rect {
+                x: 122,
+                y: 122,
+                w: 96,
+                h: 96
+            }
+        );
+        assert_eq!(
+            win_in_image(win, shot, 680, 680),
+            Rect {
+                x: 244,
+                y: 244,
+                w: 192,
+                h: 192
+            }
+        );
+    }
+
+    #[test]
+    fn lens_sig_ignores_the_window_itself() {
+        let win = Rect {
+            x: 10,
+            y: 10,
+            w: 20,
+            h: 20,
+        };
+        let a = solid(40, 40, [200, 120, 90, 255]);
+        let mut b = a.clone();
+        b.put_pixel(15, 15, image::Rgba([0, 0, 0, 255])); // 小球在呼吸：窗口里变了
+        assert_eq!(sig_outside(&a, win), sig_outside(&b, win));
+        let mut c = a.clone();
+        c.put_pixel(2, 35, image::Rgba([201, 120, 90, 255])); // 桌面变了一个像素
+        assert_ne!(sig_outside(&a, win), sig_outside(&c, win));
+        assert!(sig_outside(&a, win) < (1u64 << 53));
+    }
+
+    #[test]
+    fn lens_sig_is_stable() {
+        let mut img = solid(64, 48, [0, 0, 0, 255]);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgba([(x * 3) as u8, (y * 5) as u8, (x ^ y) as u8, 255]);
+        }
+        let win = Rect {
+            x: 20,
+            y: 10,
+            w: 24,
+            h: 24,
+        };
+        let s = sig_outside(&img, win);
+        assert_eq!(s, sig_outside(&img.clone(), win));
+        // 大小不同（裁到屏幕边）就是另一张图
+        assert_ne!(
+            sig_outside(&solid(10, 10, [1, 2, 3, 255]), win),
+            sig_outside(&solid(10, 11, [1, 2, 3, 255]), win)
+        );
+    }
+
+    #[test]
+    fn lens_detects_blacked_out_window_and_diffs() {
+        let win = Rect {
+            x: 4,
+            y: 4,
+            w: 8,
+            h: 8,
+        };
+        let mut img = solid(16, 16, [180, 90, 70, 255]);
+        assert!(!window_blacked_out(&img, win));
+        for y in 4..12 {
+            for x in 4..12 {
+                img.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        assert!(window_blacked_out(&img, win));
+        let back = solid(16, 16, [180, 90, 70, 255]);
+        assert!(window_diff(&img, &back, win) > 100.0);
+        assert_eq!(window_diff(&back, &back, win), 0.0);
+        let url = encode_png(back).unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
     }
 
     #[test]

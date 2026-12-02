@@ -1,5 +1,6 @@
 import { activeShare } from "./attach.js";
 import { hv, hvHide } from "./hover.js";
+import { lensSoon, setCapBackdrop } from "./lens.js";
 import { mood, poke } from "./orb.js";
 import { hidePeek, peekBox } from "./peek.js";
 import {
@@ -167,6 +168,9 @@ export async function expand(view) {
     const card = $("#card");
     card.classList.remove("glassy");
     const bd = await grabBackdrop({ x, y, w: BIG_W, h }, a);
+    // 胶囊的透镜也用这张底图（窗口将要盖住的那一块）；拿不到就是原型的纯色底
+    const k = a.mon ? a.mon.s : 1;
+    setCapBackdrop(bd, { x: Math.round(x * k), y: Math.round(y * k), w: Math.round(BIG_W * k), h: Math.round(h * k) });
     await reshape(BIG_W, h, x, y, flipX || flipY, () => {
       body.classList.toggle("flip-x", flipX);
       body.classList.toggle("flip-y", flipY);
@@ -206,6 +210,7 @@ export async function collapse() {
   } finally {
     mutable.morphing = false;
   }
+  lensSoon(); // 收起后重截球身后的桌面（展开期间可能变了）
   if (S.redock) {
     S.redock = 0;
     settle();
@@ -260,6 +265,7 @@ export async function settle() {
     setTimeout(() => (mutable.morphing = false), 60);
   }
   invoke("save_position", { x, y }).catch(() => {});
+  lensSoon(); // 停稳了：截一张新位置身后的桌面
 }
 
 export function initWindow() {
