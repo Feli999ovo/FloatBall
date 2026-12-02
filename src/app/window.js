@@ -260,7 +260,8 @@ export function grabBackdrop(r, a) {
   return Promise.race([shot, new Promise((res) => setTimeout(() => res(null), 250))]);
 }
 
-export async function expand(view) {
+// from：拖文件吞完时小球窗口还是方块（feed.js 的 handoff）—— 照小球原来的位置算，藏着改窗口，排版面时换回小球版面
+export async function expand(view, from) {
   if (hv.shown || hv.hiding) await hvHide();
   if (peekBox) await hidePeek();
   // 贴边的球正在滑出 / 缩回：直接放到终点再按它换算；别的短动画时点下去：等它停稳再展开，不要吞掉这次点击
@@ -276,8 +277,9 @@ export async function expand(view) {
     return;
   }
   mutable.morphing = true;
+  if (from) from.used = true;
   try {
-    S.anchor = await winPos();
+    S.anchor = from ? { ...from.p } : await winPos();
     // 贴着边：先换算成完整露出来的位置，收起时再贴回去
     if (docked) {
       if (!orb.classList.contains("peel")) S.anchor.x -= docked * tuckShift();
@@ -300,7 +302,8 @@ export async function expand(view) {
     const card = $("#card");
     card.classList.remove("glassy");
     const bd = await grabBackdrop({ x, y, w: BIG_W, h }, a);
-    await reshape(BIG_W, h, x, y, flipX || flipY, () => {
+    await reshape(BIG_W, h, x, y, flipX || flipY || !!from, () => {
+      from?.relayout();
       body.classList.toggle("flip-x", flipX);
       body.classList.toggle("flip-y", flipY);
       body.classList.add("big");
