@@ -159,7 +159,11 @@ impl OrbDrag {
                 let now = Instant::now();
                 let scale = win.scale_factor().unwrap_or(1.0);
                 if let Some((dx, dy)) = crossed(press, (c.x, c.y), scale) {
-                    let start = DragStart { dx, dy, at: ms(now) };
+                    let start = DragStart {
+                        dx,
+                        dy,
+                        at: ms(now),
+                    };
                     let _ = win.emit_to(label.as_str(), "orb-drag-start", start);
                     prev = Some(((c.x, c.y), now));
                     break;
@@ -267,7 +271,10 @@ mod tests {
     fn crossing_is_more_than_4_logical_pixels_from_the_press_point() {
         // 100%：正好 4px 不算，4.1 算，返回位移
         assert_eq!(crossed((100.0, 100.0), (104.0, 100.0), 1.0), None);
-        assert_eq!(crossed((100.0, 100.0), (103.0, 103.0), 1.0), Some((3.0, 3.0)));
+        assert_eq!(
+            crossed((100.0, 100.0), (103.0, 103.0), 1.0),
+            Some((3.0, 3.0))
+        );
         // 200%：物理 8px = 逻辑 4px 不算，物理 10px = 逻辑 5px 算
         assert_eq!(crossed((0.0, 0.0), (8.0, 0.0), 2.0), None);
         assert_eq!(crossed((0.0, 0.0), (-10.0, 0.0), 2.0), Some((-5.0, 0.0)));
