@@ -1,4 +1,7 @@
-import { mutable, orb, S } from "./state.js";
+import { jslog, mutable, orb, S } from "./state.js";
+
+// 临时诊断（录制后删）
+const DBG = { t0: 0, back: 0, tr: 0, s: [] };
 
 /* ───────── 拖动弹性（照原型 design-reference/index.html 的动画循环）─────────
    拖动时：按速度沿运动方向拉长、垂直方向变窄（弹簧跟随，有过冲），高光按速度反向滞后；
@@ -48,6 +51,10 @@ export function jellyDragStart(firsts, t0) {
   const now = performance.now();
   drag = { vx: 0, vy: 0, t: now, dx: 0, dy: 0, dt: 0, q: [] };
   const back = t0 > now - 120 && t0 < now ? now - t0 : 0;
+  DBG.t0 = t0;
+  DBG.back = now - t0;
+  DBG.s = [];
+  DBG.f = (firsts || []).map((p) => [Math.round(p.dx), Math.round(p.dt)]);
   for (const p of firsts || []) jellySample(p, p.t);
   if (raf) acc += back;
   else {
@@ -71,6 +78,16 @@ export function jellySample(p, t) {
 
 // 松手：形变弹回 0；吸边后的落定晃动
 export function jellyRelease(settled) {
+  if (drag && DBG.t0) {
+    DBG.tr = performance.now();
+    setTimeout(() => {
+      const r = DBG.tr;
+      jslog(
+        `DRAGDBG ${JSON.stringify({ t0: Math.round(DBG.t0 - r), back: Math.round(DBG.back), f: DBG.f, s: DBG.s.filter((x) => x[0] < r + 900).map((x) => [Math.round(x[0] - r), +x[1].toFixed(3), +x[2].toFixed(3)]) })}`,
+      );
+      DBG.t0 = 0;
+    }, 1000);
+  }
   drag = null;
   if (settled && !calm() && !S.open) wob = performance.now();
   kick();
@@ -121,6 +138,7 @@ function step(now) {
   if (drag && target > 0.02) ang = Math.atan2(drag.vy, drag.vx);
   sv = (sv + (target - st) * 0.18) * 0.78;
   st += sv;
+  if (DBG.t0) DBG.s.push([now, st, drag ? Math.hypot(drag.vx, drag.vy) : -1]);
 }
 
 // 窗口四周只有 PAD 宽的透明边：过冲的峰值超出时柔和地压一下，不让玻璃被窗口边裁掉
