@@ -181,7 +181,7 @@ async def test_orb_drag(orb_page):
     check(not await pg.evaluate("orb.classList.contains('peeling')"), "剥离挤压 0.6s 后结束")
     clip = " ".join((await pg.evaluate("getComputedStyle(document.querySelector('#orb .jelly')).clipPath")).replace(",", " ").split())
     check("A 112.5 112.5" in clip, f"滑出来后恢复圆形（同构的大路径，不裁） {clip[:60]}")
-    rim = await pg.evaluate("[parseFloat(getComputedStyle(orb, '::after').left), +getComputedStyle(orb, '::after').opacity]")
+    rim = await pg.evaluate("(() => { const s = getComputedStyle(document.querySelector('#orb .jelly .rim')); return [parseFloat(s.left), +s.opacity]; })()")
     check(abs(rim[0] - 62.8) < 0.1 and rim[1] < 0.05, f"滑出来时平边亮线留在原处淡出，不跳到另一侧（left {rim[0]}px，透明度 {rim[1]}）")
     # 指针离开小球、但还在球和屏幕边之间让出来的那一条里：不缩回（不然指针贴着屏幕边时会来回抖）
     r = await pg.evaluate("(() => { const r = orb.getBoundingClientRect(); return [r.right, r.top + r.height / 2]; })()")
