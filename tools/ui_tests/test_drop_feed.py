@@ -115,12 +115,15 @@ async def test_drop_file_on_orb(stage_page):
     await emit(pg, "drop", c["cx"] - 20, c["cy"] + 20, ["/Users/j/季度复盘.txt"])
     t0 = await pg.evaluate("performance.now()")
     await emit(pg, "drop", c["cx"] - 20, c["cy"] + 20, ["/Users/j/季度复盘.txt"])  # 重复的事件不算第二次
+    # 系统拖放结束后指针回到网页、落在球上（pointerenter）：吞的过程中不弹悬停小泡（真机录到过：小泡按方块的左上角排版面，球跳到左上 60 多像素）
+    await pg.mouse.move(c["cx"], c["cy"])
     await pg.wait_for_timeout(150)
     fly = await pg.evaluate("document.querySelector('#feedCard').getAnimations().length")
     check(fly == 1, f"放下后文件卡沿弧线飞向球心 {fly}")
     await pg.wait_for_timeout(450)  # 450ms 飞完
     g = await pg.evaluate(STATE)
     check("gulp" in g["cls"] and "eat" in g["cls"] and not g["card"], f"文件飞进球心后吞一口 {g['cls']}")
+    check(not await pg.evaluate("hv.shown || document.querySelector('#hvq').classList.contains('on')"), "指针停在球上也不弹悬停小泡（吞的过程中）")
     await pg.screenshot(path=f"{OUT}/drop_feed_gulp.png", omit_background=True)
     await pg.wait_for_timeout(max(0, 1350 - int(await pg.evaluate("performance.now()") - t0)))
     d = await pg.evaluate(STATE)

@@ -167,6 +167,10 @@ export function initHover() {
     !mutable.morphing &&
     !peekBox &&
     !press &&
+    // 拖文件进来、吞的过程中不弹：「窗口」这时是以小球为中心的方块，小泡按方块排版面，球会跳到左上（真机 s10 录到过）
+    !body.classList.contains("feeding") &&
+    !orb.classList.contains("s-feed") &&
+    !orb.classList.contains("eat") &&
     !orb.className.includes("s-sleep");
   orb.addEventListener("pointerenter", () => {
     clearTimeout(hv.hideT);
