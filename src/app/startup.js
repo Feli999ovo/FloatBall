@@ -2,6 +2,7 @@ import { applyLook, needsSetup } from "./appearance.js";
 import { updateEmpty } from "./conversation.js";
 import { screenCheck } from "./monitors.js";
 import { mood } from "./orb.js";
+import { stage } from "./stage.js";
 import { invoke, jslog, S } from "./state.js";
 import { settle } from "./window.js";
 
@@ -18,6 +19,7 @@ export function initStartup() {
         await new Promise((r) => setTimeout(r, 200));
       }
     }
+    await stage.ready;
     applyLook();
     updateEmpty();
     mood("idle");

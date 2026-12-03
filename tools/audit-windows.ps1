@@ -51,12 +51,20 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO ci);
   [DllImport("user32.dll")] public static extern bool DrawIcon(IntPtr hdc, int x, int y, IntPtr icon);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool repaint);
-  // 这个进程的可见窗口（面积从大到小）：x,y,宽,高
+  [DllImport("user32.dll")] public static extern int GetWindowRgnBox(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  // 这个进程的可见窗口（面积从大到小）：x,y,宽,高,句柄,真窗口宽,真窗口高。
+  // 小球窗口是「舞台」（一直是最大尺寸，只有窗口区域那块收鼠标、看得见，见 src-tauri/src/stage.rs）：按窗口区域算，和以前的窗口一样
   public static List<int[]> WindowsOf(uint pid) {
     var list = new List<int[]>();
     EnumWindows(delegate (IntPtr h, IntPtr l) {
       uint p; GetWindowThreadProcessId(h, out p);
-      if (p == pid && IsWindowVisible(h)) { RECT r; GetWindowRect(h, out r); list.Add(new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, (int)h }); }
+      if (p == pid && IsWindowVisible(h)) {
+        RECT r; GetWindowRect(h, out r); RECT b;
+        if (GetWindowRgnBox(h, out b) > 1) list.Add(new int[] { r.Left + b.Left, r.Top + b.Top, b.Right - b.Left, b.Bottom - b.Top, (int)h, r.Right - r.Left, r.Bottom - r.Top });
+        else list.Add(new int[] { r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, (int)h, r.Right - r.Left, r.Bottom - r.Top });
+      }
       return true;
     }, IntPtr.Zero);
     list.Sort((a, b) => (b[2] * b[3]).CompareTo(a[2] * a[3]));
@@ -74,6 +82,18 @@ public static class W {
       return true;
     }, IntPtr.Zero);
     return string.Join(" | ", names);
+  }
+  // 屏幕上这一点由哪个顶层窗口接鼠标：进程号 + 类名 + 标题
+  public static string Who(int x, int y) {
+    var pt = new POINT(); pt.X = x; pt.Y = y;
+    IntPtr h = WindowFromPoint(pt);
+    if (h == IntPtr.Zero) return "0||";
+    IntPtr top = GetAncestor(h, 2);
+    if (top != IntPtr.Zero) h = top;
+    uint pid; GetWindowThreadProcessId(h, out pid);
+    var c = new StringBuilder(64); GetClassNameW(h, c, 64);
+    var t = new StringBuilder(128); GetWindowTextW(h, t, 128);
+    return pid + "|" + c + "|" + t;
   }
   public static IntPtr MainWindowOf(uint pid) {
     var l = WindowsOf(pid);
@@ -204,7 +224,7 @@ function Shot([string]$name) {
 function Wins { if ($script:appPid) { return , ([Audit.W]::WindowsOf([uint32]$script:appPid)) } else { return , (New-Object 'System.Collections.Generic.List[int[]]') } }
 function MainRect { $w = Wins; if ($w.Count -gt 0) { return $w[0] } else { return $null } }
 function Say([string]$label) {
-  $l = @(); foreach ($w in (Wins)) { $l += "($($w[0]),$($w[1]) $($w[2])x$($w[3]))" }
+  $l = @(); foreach ($w in (Wins)) { $l += "($($w[0]),$($w[1]) $($w[2])x$($w[3]) 真窗口 $($w[5])x$($w[6]))" }
   Log "$label：窗口 $($l -join ' ')"
 }
 function Ball {
@@ -396,6 +416,51 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     Stop-Process -Id $dp.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2; Ensure-Collapsed
     Reset-App
+  }
+
+  if (Want 's30') {
+    # 点击穿透：小球窗口是一直保持最大尺寸的「舞台」，小球四周大块透明（src-tauri/src/stage.rs）。
+    # 在透明的地方后面放一个普通窗口，看系统把这一点交给谁（WindowFromPoint）、真点一下它收不收得到（写进 behind-clicks.txt）
+    $hp = Join-Path $work 'behind.ps1'; $hl = Join-Path $work 'behind-clicks.txt'; Remove-Item $hl -ErrorAction SilentlyContinue
+    @"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+`$f = New-Object System.Windows.Forms.Form
+`$f.Text = 'behind'; `$f.FormBorderStyle = 'FixedToolWindow'; `$f.StartPosition = 'Manual'; `$f.BackColor = [System.Drawing.Color]::FromArgb(60, 140, 90)
+`$f.Location = New-Object System.Drawing.Point(500, 290); `$f.Size = New-Object System.Drawing.Size(200, 160)
+`$f.Add_MouseDown({ param(`$s, `$e) Add-Content -Encoding UTF8 '$hl' ('click ' + `$e.X + ',' + `$e.Y) })
+[void]`$f.ShowDialog()
+"@ | Set-Content -Encoding UTF8 $hp
+    $bp = Start-Process powershell -ArgumentList @('-STA', '-NoProfile', '-WindowStyle', 'Hidden', '-File', "`"$hp`"") -PassThru
+    Start-Sleep -Seconds 3
+    $bw = [Audit.W]::WindowsOf([uint32]$bp.Id)
+    if ($bw.Count -gt 0) {
+      $mr = MainRect
+      Log "点击穿透：辅助窗口 $($bw[0][0]),$($bw[0][1]) $($bw[0][2])x$($bw[0][3])；小球窗口区域 $($mr[0]),$($mr[1]) $($mr[2])x$($mr[3])，真窗口 $($mr[5])x$($mr[6])"
+      function Probe([string]$when, [int]$x, [int]$y, [string]$want) {
+        $w = [Audit.W]::Who($x, $y); $pid0 = [int]($w.Split('|')[0])
+        $who = if ($pid0 -eq $script:appPid) { '小球窗口' } elseif ($pid0 -eq $bp.Id) { '辅助窗口' } else { "别的（$w）" }
+        Log ("点击穿透 {0} ({1},{2})：系统交给 {3}，应为 {4} → {5}" -f $when, $x, $y, $who, $want, $(if ($who -eq $want) { '对' } else { '不对' }))
+      }
+      function Clicks { if (Test-Path $hl) { return @(Get-Content $hl).Count } else { return 0 } }
+      Scene 's30_点击穿透' '小球四周透明的地方：点到后面的窗口' 'wide' 10 800 {
+        MoveTo 120 700; Start-Sleep -Milliseconds 300
+        Probe '收起' 600 370 '辅助窗口'; Probe '收起·小球上' $BX $BY '小球窗口'
+        M 'click-behind'; $c0 = Clicks; Click 600 370; Start-Sleep -Milliseconds 600
+        Log "点击穿透 收起：点 (600,370) 后辅助窗口收到 $((Clicks) - $c0) 次点击（应为 1）"
+        M 'expand'; Click $BX $BY; Start-Sleep -Milliseconds 1500
+        $mr = MainRect; Log "点击穿透 展开后小球窗口区域 $($mr[0]),$($mr[1]) $($mr[2])x$($mr[3])"
+        Probe '展开·卡片外' 560 370 '辅助窗口'; Probe '展开·卡片里' 700 200 '小球窗口'
+        M 'click-behind-open'; $c0 = Clicks; Click 560 370; Start-Sleep -Milliseconds 1500
+        Log "点击穿透 展开：点卡片外 (560,370) 后辅助窗口收到 $((Clicks) - $c0) 次点击（应为 1）"
+        Ensure-Collapsed; Start-Sleep -Milliseconds 800
+        $mr = MainRect; Log "点击穿透 收起后小球窗口区域 $($mr[0]),$($mr[1]) $($mr[2])x$($mr[3])"
+        Probe '再收起' 600 370 '辅助窗口'
+        $c0 = Clicks; Click 600 370; Start-Sleep -Milliseconds 600
+        Log "点击穿透 再收起：点 (600,370) 后辅助窗口收到 $((Clicks) - $c0) 次点击（应为 1）"
+      }
+    } else { Note 's30' '点击穿透的辅助窗口没出现，跳过' }
+    Stop-Process -Id $bp.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 800; Ensure-Collapsed
   }
 
   Scene 's11_睡眠与唤醒' '右键 → 睡眠；再把指针移到球上唤醒' 'orb' 30 1500 {

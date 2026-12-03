@@ -444,3 +444,18 @@ pub async fn orb_drag_end(state: State<'_, AppState>) -> Result<(), String> {
     state.orb_drag.end().await;
     Ok(())
 }
+
+/// 舞台窗口（见 stage.rs）：这个平台上小球窗口能不能一直保持最大尺寸、透明的地方让鼠标穿过去
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn stage_supported() -> bool {
+    crate::stage::supported()
+}
+
+/// 舞台窗口里收鼠标的矩形（窗口里的逻辑像素，"x,y,w,h;x,y,w,h"）：只有这些地方挡住后面的窗口，别处的点击穿过去
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn stage_hit(window: WebviewWindow, rects: String) -> Result<(), String> {
+    let r = crate::stage::parse(&rects)?;
+    crate::stage::apply(&window, &r)
+}

@@ -50,6 +50,8 @@ macro_rules! floatball_commands {
             commands::window::save_position,
             commands::window::orb_drag_begin,
             commands::window::orb_drag_end,
+            commands::window::stage_supported,
+            commands::window::stage_hit,
             commands::config::test_connection,
             commands::config::set_autostart,
             commands::chat::chat,
@@ -104,6 +106,7 @@ mod mcp;
 mod orb_drag;
 mod routine;
 mod selection;
+mod stage;
 mod store;
 mod stt;
 mod update;

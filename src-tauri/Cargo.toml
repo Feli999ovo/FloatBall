@@ -64,7 +64,7 @@ active-win-pos-rs = "0.8"
 arboard = "3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry", "Win32_Media"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry", "Win32_Media"] }
 
 # windows 0.62：process-wrap 的 CreationFlags 用它的类型（CREATE_NO_WINDOW）；
 # 拖文件到小球上的 OLE 拖放（filedrop.rs）也用它，和 wry 同一个版本，不多编一份。#[implement] 宏要直接依赖 windows-core

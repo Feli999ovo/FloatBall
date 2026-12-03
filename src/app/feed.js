@@ -1,13 +1,13 @@
 import { hv, hvHide } from "./hover.js";
 import { mood } from "./orb.js";
-import { $, appWin, body, LogicalPosition, LogicalSize, mutable, orb, PAD, S } from "./state.js";
-import { frame, winPos } from "./window.js";
+import { toBox } from "./stage.js";
+import { $, body, mutable, orb, PAD, S } from "./state.js";
+import { reshape, winPos } from "./window.js";
 
 /* ───────── 拖文件到球上：靠近变大、眼睛盯着文件，放下后文件飞进球心「吞一口」（照原型 startFeed / endFeed / swallow） ─────────
    原型的球 96 像素，这里 72：球上的尺寸（文件卡、「近」的距离、眼睛摆幅）都 ×0.75，时长和曲线照搬。
-   收起时窗口只有小球那么大，放不下涟漪和文件卡：文件一进来就把窗口扩成以小球为中心的方块，小球留在原地；结束后缩回。
-   不直接用 reshape（悬停入口那样改大小 + 挪位置全程藏着）：只往右下长 / 缩的那一步版面不变、小球不动，不用藏，
-   只有「挪窗口 + 版面推回去」这一步要藏，而且窗口大小不变、不用等网页拿到新尺寸 —— 藏着的时间短很多（真机录制里那一帧小球不见）。 */
+   收起时「窗口」只有小球那么大，放不下涟漪和文件卡：文件一进来就把它扩成以小球为中心的方块，小球留在原地；结束后缩回。
+   和展开、悬停小泡一样走 reshape：有舞台窗口（Windows / macOS）时只是网页里挪个框，真窗口不动，不会空帧（见 stage.js）。 */
 const FLY = 300, // 文件卡飞到球心
   SHRINK = 150, // 在球里从 1 缩到 0.2
   D = FLY + SHRINK,
@@ -44,39 +44,9 @@ function tick() {
   ey += ((dy / d) * amp * k - ey) * 0.12;
   orb.style.setProperty("--lx", ex.toFixed(2) + "px");
   orb.style.setProperty("--ly", ey.toFixed(2) + "px");
-  card.style.transform = `translate(${fp.x - CW / 2}px,${fp.y - CH / 2}px) rotate(-8deg) scale(${near ? 1.1 : 1})`;
+  const b = toBox(fp.x, fp.y); // 文件卡在虚拟窗口里定位，fp 是网页坐标
+  card.style.transform = `translate(${b.x - CW / 2}px,${b.y - CH / 2}px) rotate(-8deg) scale(${near ? 1.1 : 1})`;
   raf = requestAnimationFrame(tick);
-}
-
-// 窗口往左上挪 / 往右下挪，同时把版面反方向推：先藏起来（等两帧，确认藏住的那一帧画出来了），挪完再等一帧显示。
-// 窗口大小不变，网页不用等新尺寸，藏着的只有一次挪窗口的时间
-async function shift(x, y, relayout) {
-  body.classList.add("resizing");
-  relayout();
-  try {
-    await frame();
-    await frame();
-    await appWin.setPosition(new LogicalPosition(x, y));
-    await frame();
-  } finally {
-    body.classList.remove("resizing");
-  }
-}
-
-// 等网页拿到新的窗口尺寸，最多 300 毫秒
-function sized(w, h) {
-  return new Promise((r) => {
-    const ok = () => Math.abs(innerWidth - w) < 2 && Math.abs(innerHeight - h) < 2;
-    if (ok()) return r();
-    const done = () => {
-      removeEventListener("resize", f);
-      clearTimeout(t);
-      r();
-    };
-    const f = () => ok() && done();
-    const t = setTimeout(done, 300);
-    addEventListener("resize", f);
-  });
 }
 
 async function grow() {
@@ -90,18 +60,14 @@ async function grow() {
       off = GROW - mutable.SMALL / 2,
       side = GROW * 2;
     box = { p };
-    // 1 位置不动只往右下长：版面贴着左上，小球不动，不用藏
-    await appWin.setSize(new LogicalSize(side, side));
-    await sized(side, side);
-    // 2 藏着往左上挪 off、版面往右下推 off：小球回到屏幕上原来的地方。
-    // 挪的过程中到的 over 还是旧窗口里的坐标（文件卡会往左上跳一下），先不用，挪完下一个 over 再跟上
+    // 改真窗口时（没有舞台窗口）挪的过程中到的 over 还是旧窗口里的坐标，先不用，挪完下一个 over 再跟上
     moving = true;
-    await shift(p.x - off, p.y - off, () => {
+    const d = await reshape(side, side, p.x - off, p.y - off, true, () => {
       body.classList.add("feeding");
       $("#app").style.padding = `${GROW - ORB / 2}px 0 0 ${GROW - ORB / 2}px`;
-      // 文件位置是旧窗口里的坐标：窗口往左上长了 off，跟着挪
-      if (fp) fp = { x: fp.x + off, y: fp.y + off };
     });
+    // 文件位置是网页坐标：真窗口挪了的话跟着挪（舞台窗口时不动）
+    if (fp && (d.dx || d.dy)) fp = { x: fp.x + d.dx, y: fp.y + d.dy };
   } finally {
     moving = false;
     mutable.morphing = false;
@@ -121,11 +87,7 @@ async function shrink() {
   box = null;
   mutable.morphing = true;
   try {
-    // 1 藏着挪回原位、版面推回左上（窗口还是方块）
-    await shift(p.x, p.y, unfeed);
-    // 2 位置不动往左上缩回小球大小：只裁掉右下的空白，不用藏
-    await appWin.setSize(new LogicalSize(mutable.SMALL, mutable.SMALL));
-    await sized(mutable.SMALL, mutable.SMALL);
+    await reshape(mutable.SMALL, mutable.SMALL, p.x, p.y, true, unfeed);
   } finally {
     mutable.morphing = false;
   }
@@ -191,8 +153,10 @@ export function feedSwallow(pos, willOpen) {
   if (!fp || !orb.classList.contains("s-feed")) return endFeed();
   busy = true;
   if (pos) fp = { x: pos.x, y: pos.y };
-  const [cx, cy] = center(),
-    { x: sx, y: sy } = fp,
+  // 文件卡在虚拟窗口里定位：起点、球心都换成虚拟窗口里的坐标
+  const c = center(),
+    { x: cx, y: cy } = toBox(c[0], c[1]),
+    { x: sx, y: sy } = toBox(fp.x, fp.y),
     qx = (sx + cx) / 2 + (cy - sy) * 0.35,
     qy = (sy + cy) / 2 - (cx - sx) * 0.35,
     f = [];

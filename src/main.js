@@ -18,6 +18,7 @@ import { initRoutineForm } from "./app/routine-form.js";
 import { initRoutines } from "./app/routines.js";
 import { initSelection } from "./app/selection.js";
 import { initSend } from "./app/send.js";
+import { initStage, stage } from "./app/stage.js";
 import { initStartup } from "./app/startup.js";
 import { ask, initState, mutable, orb, S } from "./app/state.js";
 import { initTasks, pendingCards } from "./app/tasks.js";
@@ -30,6 +31,7 @@ import { collapse, expand, initWindow, press } from "./app/window.js";
 import { initWindowGlass } from "./app/window-glass.js";
 
 initState();
+stage.ready = initStage();
 initOrb();
 initJelly();
 initWindow();
@@ -82,5 +84,6 @@ if (window.__mock) {
     saveMsg,
     setTmp,
     showPeek,
+    stage,
   });
 }

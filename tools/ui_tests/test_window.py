@@ -94,7 +94,7 @@ async def test_window(orb_page):
         __mock.backdrop = c.toDataURL("image/jpeg");
         __mock.pos = { x: 300, y: 700 };
     }""", wall)
-    await pg.click("#orb"); await pg.wait_for_timeout(900)
+    await pg.click("#orb"); await pg.wait_for_timeout(1300)  # 形变 900ms（原型时间轴）走完
     g = await pg.evaluate("""() => {
         const bar = document.querySelector('#bar').getBoundingClientRect(), card = document.querySelector('#card');
         const cr = card.getBoundingClientRect();

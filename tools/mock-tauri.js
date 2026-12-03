@@ -556,6 +556,13 @@
         st.dragStop = () => window.removeEventListener("pointermove", mv, true);
         return null;
       }
+      // 舞台窗口（src-tauri/src/stage.rs）：__mock.stage = true 时当作支持；收鼠标的区域记在 hit / hits 里
+      case "stage_supported":
+        return !!st.stage;
+      case "stage_hit":
+        st.hit = a.rects;
+        (st.hits ||= []).push([performance.now(), a.rects]);
+        return null;
       case "orb_drag_end":
         if (st.dragStop) st.dragStop();
         st.dragStop = null;
@@ -1130,11 +1137,16 @@
     outerPosition: async () => ({ x: st.pos.x * 2, y: st.pos.y * 2 }),
     outerSize: async () => ({ width: st.size.w * 2, height: st.size.h * 2 }),
     scaleFactor: async () => 2,
+    // __mock.winDelay：模拟真窗口改大小 / 位置要过一会儿才生效（毫秒）；__mock.winHang：一直不返回（程序主线程被占住）
     setSize: async (s) => {
+      if (st.winHang) await new Promise(() => {});
+      if (st.winDelay) await new Promise((r) => setTimeout(r, st.winDelay));
       st.size = { w: s.width, h: s.height };
       if (window.__resize) await window.__resize(s.width, s.height);
     },
     setPosition: async (p) => {
+      if (st.winHang) await new Promise(() => {});
+      if (st.winDelay) await new Promise((r) => setTimeout(r, st.winDelay));
       st.pos = p.phys ? { x: p.x / 2, y: p.y / 2 } : { x: p.x, y: p.y };
       (st.posLog ||= []).push(st.pos);
     },

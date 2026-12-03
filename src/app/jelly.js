@@ -93,6 +93,13 @@ export function jellyRelease(settled) {
   kick();
 }
 
+// 展开 / 收起走到头时的落定晃动（原型形变时间轴走完后 settle()）
+export function jellyWobble() {
+  if (calm()) return;
+  wob = performance.now();
+  kick();
+}
+
 export function jellyState() {
   return { st, sv, ang, hx, hy, wob, drag: !!drag };
 }

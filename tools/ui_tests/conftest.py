@@ -45,6 +45,18 @@ async def b():
 
 @pytest_asyncio.fixture
 async def orb_page(b, base_url):
+    async for x in _orb_page(b, base_url, False):
+        yield x
+
+
+@pytest_asyncio.fixture
+async def stage_page(b, base_url):
+    """舞台窗口（Windows / macOS 的做法，见 src/app/stage.js）：真窗口一直是最大尺寸，小球在正中"""
+    async for x in _orb_page(b, base_url, True):
+        yield x
+
+
+async def _orb_page(b, base_url, stage):
     ctx = await b.new_context(viewport={'width': 96, 'height': 96}, device_scale_factor=2)
     try:
         await ctx.grant_permissions(['clipboard-read', 'clipboard-write'])
@@ -55,6 +67,8 @@ async def orb_page(b, base_url):
         await pg.expose_function('__resize', lambda w, h: asyncio.ensure_future(
             pg.set_viewport_size({'width': int(w), 'height': int(h)})))
         await pg.add_init_script(path=os.path.join(ROOT, 'tools', 'mock-tauri.js'))
+        if stage:
+            await pg.add_init_script('window.__mock.stage = true;')
         await pg.goto(base_url + '/index.html')
         await pg.wait_for_timeout(400)
 
