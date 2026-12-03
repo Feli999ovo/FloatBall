@@ -147,7 +147,7 @@ SCENES = [
     ("s16_多Agent卡", "wide", 4500, s16, False), ("s16b_工作与进度环", "orb", 9000, s16b, True),
     ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 2500, s18, False), ("s19_共享屏幕弧", "orb", 3500, s19, False),
     ("s20_定时任务", "wide", 2500, s20, False), ("s21_交给终端", "wide", 3000, s21, False), ("s22_划词工具栏", "sel", 1800, s22, False),
-    ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "wide", 2500, s24, False),
+    ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "full", 2500, s24, False),
 ]
 
 

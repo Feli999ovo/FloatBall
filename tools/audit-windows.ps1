@@ -200,6 +200,24 @@ function Shot([string]$name) {
   $bmp.Save((Join-Path $shots "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
 }
 
+# 按无障碍名字找程序里的一个按钮（WebView2 会把页面的 aria-label 交给 UI Automation），点它的中心。找不到返回 $false
+function UiaClick([string]$name) {
+  try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $pc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$script:appPid)
+    foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pc)) {
+      $nc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+      $el = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nc)
+      if ($el) {
+        $r = $el.Current.BoundingRectangle
+        Click ([int]($r.X + $r.Width / 2)) ([int]($r.Y + $r.Height / 2)); return $true
+      }
+    }
+  } catch { Log "UiaClick $name：$($_.Exception.Message)" }
+  return $false
+}
+
 # ── 程序 ──
 function Wins { if ($script:appPid) { return , ([Audit.W]::WindowsOf([uint32]$script:appPid)) } else { return , (New-Object 'System.Collections.Generic.List[int[]]') } }
 function MainRect { $w = Wins; if ($w.Count -gt 0) { return $w[0] } else { return $null } }
@@ -451,9 +469,19 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   Shot 's20_定时任务'
   Esc; Start-Sleep -Milliseconds 700; Ensure-Collapsed
 
-  Scene 's21_交给终端' '右键 → 交给终端' 'wide' 25 3000 { RClick $BX $BY; Start-Sleep -Milliseconds 900; for ($k = 0; $k -lt 7; $k++) { Key 0x28 }; M 'enter'; Key 0x0D }
+  # 交给终端照原型在对话卡片的「⋯」里（不在右键菜单里）：展开 → 点「⋯」→ 交给终端
+  Scene 's21_交给终端' '对话卡片「⋯」→ 交给终端' 'wide' 25 3000 {
+    TypeText '% '; Start-Sleep -Milliseconds 1200
+    if (UiaClick '更多：钉住、临时对话、交给终端') { Start-Sleep -Milliseconds 400; M 'enter'; [void](UiaClick '交给终端') } else { Note 's21' '没找到「⋯」按钮' }
+  }
   Shot 's21_交给终端'
   Esc; Start-Sleep -Milliseconds 700; Esc; Start-Sleep -Milliseconds 500; Ensure-Collapsed
+
+  # 技能库：右键 → 技能（第 7 项）→ 技能库窗口；再点「+ 新建技能」看编辑态
+  Scene 's24_技能库' '右键 → 技能 → 技能库窗口' 'full' 15 2500 { RClick $BX $BY; Start-Sleep -Milliseconds 900; for ($k = 0; $k -lt 7; $k++) { Key 0x28 }; M 'enter'; Key 0x0D }
+  Shot 's24_技能库'
+  if (UiaClick '+ 新建技能') { Start-Sleep -Milliseconds 700; Shot 's24_技能库_新建' } else { Note 's24' '没找到「+ 新建技能」' }
+  Esc; Start-Sleep -Milliseconds 400; Esc; Start-Sleep -Milliseconds 700; Ensure-Collapsed
 
   if (Want 's22') {
     $txt = Join-Path $work '划词测试.txt'

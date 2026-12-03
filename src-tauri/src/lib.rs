@@ -12,6 +12,10 @@ macro_rules! floatball_commands {
             commands::config::save_prefs,
             commands::window::settings_backdrop,
             commands::window::settings_goto,
+            commands::window::open_skills,
+            commands::window::skills_backdrop,
+            commands::window::skills_goto,
+            commands::window::skill_try,
             commands::config::screens,
             commands::selection::sel_status,
             commands::selection::sel_place,
@@ -25,6 +29,8 @@ macro_rules! floatball_commands {
             commands::config::delete_agent,
             commands::config::save_skill,
             commands::config::delete_skill,
+            commands::config::set_skill_agents,
+            commands::config::skill_file_put,
             commands::config::save_limits,
             commands::config::save_memory_prefs,
             commands::config::save_handoff_prefs,
@@ -150,6 +156,9 @@ pub struct AppState {
     settings_bd: Mutex<Option<capture::ScreenBackdrop>>,
     /// 打开设置时直接去编辑哪个 Agent（对话里 Agent 弹卡的「更换」）
     settings_goto: Mutex<Option<String>>,
+    /// 技能库窗口的玻璃底图、打开时要选中的技能（同设置窗口）
+    skills_bd: Mutex<Option<capture::ScreenBackdrop>>,
+    skills_goto: Mutex<Option<String>>,
     /// 用户拖进来的文件（canonical）：下一次提问时交给 Agent，读它们不用再问
     dropped: Mutex<Vec<PathBuf>>,
     /// MCP 服务器的连接（设置里的列表变了就 sync）
@@ -392,6 +401,8 @@ pub fn run() {
                 sel_recent: Mutex::new(vec![]),
                 settings_bd: Mutex::new(None),
                 settings_goto: Mutex::new(None),
+                skills_bd: Mutex::new(None),
+                skills_goto: Mutex::new(None),
                 dropped: Mutex::new(vec![]),
                 mcp,
             });

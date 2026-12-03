@@ -139,7 +139,18 @@ async def test_window(orb_page):
     await pg.evaluate("__emit('menu','toggle')"); await pg.wait_for_timeout(800)
     check((await pg.evaluate("__mock"))["size"]["w"] == 96, "快捷键收起")
     await pg.click("#orb", button="right")
-    check((await pg.evaluate("__mock")).get("menuShown"), "右键弹出菜单（自绘玻璃窗口，由程序放到鼠标旁）")
+    check((await pg.evaluate("__mock")).get("menuShown"), "右键弹出菜单（自绘玻璃窗口，由程序放在小球旁）")
+    ob = (await pg.evaluate("__mock"))["menuOrb"]
+    r = await pg.evaluate("(() => { const r = orb.getBoundingClientRect(); return {l: r.left, t: r.top, r: r.right, b: r.bottom}; })()")
+    check(ob == r, f"右键把小球的矩形交给程序，菜单放在球外不压住它（原型 orbBox）{ob}")
+    # 原型：菜单开着时眼睛瞥向菜单（菜单在球左上方 → 眼睛往左上看），关掉后回正
+    await pg.evaluate("__emit('ctx', true); __emit('ctx:glance', {x: -120, y: -200})"); await pg.wait_for_timeout(100)
+    lx, ly = await pg.evaluate("[parseFloat(orb.style.getPropertyValue('--lx')), parseFloat(orb.style.getPropertyValue('--ly'))]")
+    check(lx < -1 and ly < -2 and abs((lx * lx + ly * ly) ** 0.5 - 3) < 0.2, f"右键菜单开着：眼睛瞥向菜单 ({lx}, {ly})")
+    await pg.mouse.move(90, 90); await pg.wait_for_timeout(50)
+    check(await pg.evaluate("parseFloat(orb.style.getPropertyValue('--lx'))") == lx, "菜单开着时眼睛不跟鼠标")
+    await pg.evaluate("__emit('ctx', false)"); await pg.wait_for_timeout(50)
+    check(await pg.evaluate("orb.style.getPropertyValue('--lx')") == "0px", "菜单关掉后眼睛回正")
 
     # 13 拖动：贴边吸附
     await pg.evaluate("__mock.pos = {x: 1355, y: 400}; __mock.moved.forEach(f=>f())")

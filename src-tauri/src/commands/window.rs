@@ -11,9 +11,44 @@ pub fn save_position(state: State<'_, AppState>, x: f64, y: f64) -> Result<(), S
 /// 设置是一个单独的普通窗口，已经开着就把它带到前面。
 /// 另起一个线程来建：在 Windows 上，从菜单事件或同步命令里直接建窗口会卡死。
 pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
+    open_glass_window(
+        app,
+        GlassWin {
+            label: "settings",
+            url: "settings.html",
+            title: "悬浮球设置",
+            size: (480.0, 600.0),
+            min: (440.0, 480.0),
+        },
+    );
+}
+
+/// 技能库（原型右键「技能」）：和设置窗口同一族的独立窗口，原型 .x-lbw 780×560
+pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
+    open_glass_window(
+        app,
+        GlassWin {
+            label: "skills",
+            url: "skills.html",
+            title: "技能库",
+            size: (780.0, 560.0),
+            min: (600.0, 440.0),
+        },
+    );
+}
+
+pub(crate) struct GlassWin {
+    label: &'static str,
+    url: &'static str,
+    title: &'static str,
+    size: (f64, f64),
+    min: (f64, f64),
+}
+
+fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
     let app = app.clone();
     std::thread::spawn(move || {
-        if let Some(w) = app.get_webview_window("settings") {
+        if let Some(w) = app.get_webview_window(spec.label) {
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -29,21 +64,26 @@ pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
                 .map(|p| (p.x as i32, p.y as i32))
                 .unwrap_or((0, 0));
             let bd = capture::screen_backdrop(at.0, at.1)
-                .map_err(|e| log::warn!("设置窗口底图：{e}"))
+                .map_err(|e| log::warn!("{}窗口底图：{e}", spec.title))
                 .ok();
             if let Some(st) = app.try_state::<AppState>() {
-                *st.settings_bd.lock().unwrap() = bd;
+                let slot = if spec.label == "skills" {
+                    &st.skills_bd
+                } else {
+                    &st.settings_bd
+                };
+                *slot.lock().unwrap() = bd;
             }
         }
         // 去掉系统标题栏（界面里自己画），窗口透明。macOS 后面铺系统材质；Linux 保留系统标题栏和不透明的底。
         let b = tauri::WebviewWindowBuilder::new(
             &app,
-            "settings",
-            tauri::WebviewUrl::App("settings.html".into()),
+            spec.label,
+            tauri::WebviewUrl::App(spec.url.into()),
         )
-        .title("悬浮球设置")
-        .inner_size(480.0, 600.0)
-        .min_inner_size(440.0, 480.0)
+        .title(spec.title)
+        .inner_size(spec.size.0, spec.size.1)
+        .min_inner_size(spec.min.0, spec.min.1)
         .center();
         #[cfg(any(windows, target_os = "macos"))]
         let b = b.decorations(false).transparent(true).shadow(true);
@@ -60,7 +100,7 @@ pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
         };
         let built = b.build();
         if let Err(e) = built {
-            log::error!("settings window: {e}");
+            log::error!("{} window: {e}", spec.label);
         }
     });
 }
@@ -93,6 +133,46 @@ pub fn open_settings(app: AppHandle, agent: Option<String>) {
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn settings_goto(state: State<'_, AppState>) -> Option<String> {
     state.settings_goto.lock().unwrap().take()
+}
+
+/// 打开技能库；id：直接选中这个技能（对话里「存为技能」存好后、Agent 编辑页「技能库 ›」）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn open_skills(app: AppHandle, id: Option<String>) {
+    if let Some(id) = id.filter(|x| !x.is_empty()) {
+        if let Some(st) = app.try_state::<AppState>() {
+            *st.skills_goto.lock().unwrap() = Some(id.clone());
+        }
+        if app.get_webview_window("skills").is_some() {
+            let _ = app.emit_to("skills", "skills:goto", id);
+        }
+    }
+    open_skills_window(&app);
+}
+
+/// 技能库窗口取走它的玻璃底图（只取一次）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn skills_backdrop(state: State<'_, AppState>) -> Option<capture::ScreenBackdrop> {
+    state.skills_bd.lock().unwrap().take()
+}
+
+/// 技能库窗口启动时取走「要选中的技能」
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn skills_goto(state: State<'_, AppState>) -> Option<String> {
+    state.skills_goto.lock().unwrap().take()
+}
+
+/// 技能库「在对话里试试」：关掉技能库，展开对话，输入框里带上这个技能
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn skill_try(app: AppHandle, name: String) {
+    if let Some(w) = app.get_webview_window("skills") {
+        let _ = w.close();
+    }
+    show_ball(&app);
+    let _ = app.emit_to("main", "skill:try", name);
 }
 
 pub(crate) fn build_menu<R: Runtime>(app: &AppHandle<R>, for_tray: bool) -> tauri::Result<Menu<R>> {
@@ -192,6 +272,7 @@ pub(crate) fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
             refresh_menus(app);
         }
         "settings" => open_settings_window(app),
+        "skills" => open_skills_window(app),
         "capture_window" => {
             let state = app.state::<AppState>();
             let key = state
@@ -212,7 +293,7 @@ pub(crate) fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
 }
 
 /// 右键菜单：照原型 .x-menu，自绘在一个透明小窗口（ctxmenu.html）里，和卡片同一种玻璃。
-/// 项目先放程序已有的功能；以后的功能 PR 再往 ctx_items 里加。
+/// 菜单项和顺序照原型 #menu；「交给终端」照原型放在对话卡片的「⋯」里，不在这里。
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
 #[derive(Serialize, Clone)]
 pub(crate) struct CtxItem {
@@ -244,7 +325,7 @@ pub(crate) fn ctx_items<R: Runtime>(app: &AppHandle<R>, sharing: bool) -> Vec<Ct
                 "共享屏幕"
             },
         ),
-        it("handoff", "交给终端"),
+        it("skills", "技能"),
         it("routines", "定时任务"),
         it("settings", "设置"),
         it("sleep", "睡眠"),
@@ -296,6 +377,60 @@ pub(crate) fn ctx_rect(cx: f64, cy: f64, w: f64, h: f64, mon: (f64, f64, f64, f6
 pub(crate) struct CtxShow {
     items: Vec<CtxItem>,
     bd: Option<String>,
+    /// 弹出动画的缩放原点（原型：菜单在球左边就从右边长出来，向上翻就从下边）
+    origin: String,
+}
+
+/// 小球（展开时连同胶囊）在主窗口里的矩形，逻辑像素：菜单要避开它（原型 orbBox）
+#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
+#[derive(Deserialize, Clone, Copy)]
+pub struct OrbBox {
+    l: f64,
+    t: f64,
+    r: f64,
+    b: f64,
+}
+
+/// 照原型 openMenu 放菜单（坐标都是物理像素，m = 8 个逻辑像素）：
+/// 不压小球，放在球外 ≥ m；左边放得下就放左边，否则右边，竖直对齐鼠标，下面放不下就往上翻；
+/// 左右都放不下就放到球的下方，下方不够就上方。返回菜单本身（不含阴影边）的左上角，和是否向左 / 向上
+pub(crate) fn ctx_place(
+    cur: (f64, f64),
+    orb: (f64, f64, f64, f64),
+    mw: f64,
+    mh: f64,
+    m: f64,
+    work: (f64, f64, f64, f64),
+) -> (f64, f64, bool, bool) {
+    let (wx, wy, ww, wh) = work;
+    let (ol, ot, or, ob) = orb;
+    let clamp = |v: f64, lo: f64, hi: f64| v.min(hi).max(lo);
+    let fl = ol - m - mw >= wx + m;
+    let side = fl || or + m + mw <= wx + ww - m;
+    let fu = cur.1 + mh > wy + wh - m;
+    let lx = clamp(
+        if fl {
+            ol - m - mw
+        } else if side {
+            or + m
+        } else {
+            cur.0 - mw / 2.0
+        },
+        wx + m,
+        wx + ww - mw - m,
+    );
+    let ty = if side {
+        clamp(
+            if fu { cur.1 - mh } else { cur.1 },
+            wy + m,
+            wy + wh - mh - m,
+        )
+    } else if ob + m + mh <= wy + wh - m {
+        ob + m
+    } else {
+        clamp(ot - m - mh, wy + m, wy + wh - mh - m)
+    };
+    (lx, ty, fl, fu)
 }
 
 #[tauri::command]
@@ -304,6 +439,7 @@ pub async fn show_context_menu(
     app: AppHandle,
     window: WebviewWindow,
     sharing: bool,
+    orb: Option<OrbBox>,
 ) -> Result<(), String> {
     let key = capture::foreground_window();
     *app.state::<AppState>().menu_window.lock().unwrap() = key;
@@ -338,8 +474,31 @@ pub async fn show_context_menu(
     };
     let (lw, lh) = ctx_size(&items);
     let (w, h) = (lw * sf, lh * sf);
-    // 菜单的左上角（不含阴影边）对准鼠标
-    let (x, y) = ctx_rect(c.x - CTX_PAD * sf, c.y - CTX_PAD * sf, w, h, work);
+    let pad = CTX_PAD * sf;
+    let (mw, mh) = (w - pad * 2.0, h - pad * 2.0);
+    // 小球在屏幕上的矩形（物理像素）：主窗口内容区的位置 + 页面量出来的球
+    let ws = window.scale_factor().unwrap_or(sf);
+    let inner = window
+        .inner_position()
+        .map(|p| (p.x as f64, p.y as f64))
+        .ok();
+    let (x, y, origin) = match (orb, inner) {
+        (Some(o), Some((ix, iy))) => {
+            let rect = (ix + o.l * ws, iy + o.t * ws, ix + o.r * ws, iy + o.b * ws);
+            let (mx, my, fl, fu) = ctx_place((c.x, c.y), rect, mw, mh, 8.0 * sf, work);
+            let origin = format!(
+                "{} {}",
+                if fl { "100%" } else { "0" },
+                if fu { "100%" } else { "0" }
+            );
+            (mx - pad, my - pad, origin)
+        }
+        // 量不到小球：放在鼠标右下方
+        _ => {
+            let (x, y) = ctx_rect(c.x - pad, c.y - pad, w, h, work);
+            (x, y, "0 0".to_string())
+        }
+    };
     let _ = menu.set_size(tauri::PhysicalSize::new(w.round() as u32, h.round() as u32));
     let _ = menu.set_position(tauri::PhysicalPosition::new(
         x.round() as i32,
@@ -360,8 +519,13 @@ pub async fn show_context_menu(
     };
     #[cfg(not(windows))]
     let bd = None;
-    let _ = app.emit_to("ctxmenu", "ctx:show", CtxShow { items, bd });
+    let _ = app.emit_to("ctxmenu", "ctx:show", CtxShow { items, bd, origin });
     let _ = app.emit_to("main", "ctx", true);
+    // 原型：菜单开着时眼睛瞥向菜单中心。换算成主窗口页面里的坐标交给小球
+    if let Some((ix, iy)) = inner {
+        let (gx, gy) = ((x + w / 2.0 - ix) / ws, (y + h / 2.0 - iy) / ws);
+        let _ = app.emit_to("main", "ctx:glance", json!({ "x": gx, "y": gy }));
+    }
     menu.show().map_err(|e| e.to_string())?;
     let _ = menu.set_focus();
     Ok(())
@@ -404,6 +568,59 @@ mod ctx_tests {
             ctx_rect(-50.0, 10.0, 216.0, 300.0, (-1920.0, 0.0, 1920.0, 1080.0)),
             (-266.0, 10.0)
         );
+    }
+    #[test]
+    fn ctx_menu_sits_beside_orb_like_prototype() {
+        // 1024×768、无菜单栏；小球 (874,322)–(970,418)，鼠标在球心；菜单 200×517（14 项）
+        let work = (0.0, 0.0, 1024.0, 768.0);
+        let orb = (874.0, 322.0, 970.0, 418.0);
+        // 球左边放得下：放左边，离球 8；下面放不下 → 往上翻，顶到工作区顶边 + 8
+        assert_eq!(
+            ctx_place((922.0, 370.0), orb, 200.0, 517.0, 8.0, work),
+            (666.0, 8.0, true, true)
+        );
+        // 球在左边缘：放右边；下面放得下就对齐鼠标
+        let orb = (10.0, 100.0, 106.0, 196.0);
+        assert_eq!(
+            ctx_place((58.0, 148.0), orb, 200.0, 300.0, 8.0, work),
+            (114.0, 148.0, false, false)
+        );
+        // 窄屏左右都放不下：放到球的下方
+        let narrow = (0.0, 0.0, 300.0, 768.0);
+        let orb = (100.0, 50.0, 196.0, 146.0);
+        assert_eq!(
+            ctx_place((148.0, 98.0), orb, 200.0, 300.0, 8.0, narrow),
+            (48.0, 154.0, false, false)
+        );
+    }
+    #[test]
+    fn ctx_menu_items_follow_prototype() {
+        let ids = [
+            "new_chat",
+            "new_tmp",
+            "history",
+            "capture",
+            "capture_window",
+            "share",
+            "skills",
+            "routines",
+            "settings",
+            "sleep",
+            "toggle_ball",
+            "autostart",
+            "quit",
+        ];
+        let src = include_str!("window.rs");
+        let body =
+            &src[src.find("fn ctx_items").unwrap()..src.find("/// 菜单窗口的逻辑大小").unwrap()];
+        let mut at = 0;
+        for id in ids {
+            let i = body[at..]
+                .find(&format!("\"{id}\""))
+                .unwrap_or_else(|| panic!("缺 {id} 或顺序不对"));
+            at += i + 1;
+        }
+        assert!(!body.contains("\"handoff\""));
     }
     #[test]
     fn ctx_menu_size_matches_prototype() {

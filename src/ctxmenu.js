@@ -10,7 +10,8 @@ function close(id) {
   invoke("ctx_act", { id: id || "" }).catch(() => {});
 }
 T.event.listen("ctx:show", (e) => {
-  const { items, bd } = e.payload;
+  const { items, bd, origin } = e.payload;
+  menu.style.transformOrigin = origin || "0 0";
   menu.innerHTML = "";
   for (const it of items) {
     if (it.sep) menu.appendChild(document.createElement("hr"));
