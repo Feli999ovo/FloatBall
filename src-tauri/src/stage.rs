@@ -48,7 +48,9 @@ pub(crate) fn to_px(r: &Rect, scale: f64) -> (i32, i32, i32, i32) {
 /// 点（窗口里的逻辑像素）在不在任何一个矩形里
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn hits(rects: &[Rect], x: f64, y: f64) -> bool {
-    rects.iter().any(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
+    rects
+        .iter()
+        .any(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
 }
 
 pub(crate) fn supported() -> bool {
@@ -143,7 +145,10 @@ mod tests {
     #[test]
     fn parses_rect_lists() {
         assert_eq!(parse("").unwrap(), Vec::<Rect>::new());
-        assert_eq!(parse("308,316,96,96").unwrap(), vec![[308.0, 316.0, 96.0, 96.0]]);
+        assert_eq!(
+            parse("308,316,96,96").unwrap(),
+            vec![[308.0, 316.0, 96.0, 96.0]]
+        );
         assert_eq!(
             parse(" 1.5,2,3,4 ; 0,0,10,10;").unwrap(),
             vec![[1.5, 2.0, 3.0, 4.0], [0.0, 0.0, 10.0, 10.0]]
@@ -156,7 +161,10 @@ mod tests {
 
     #[test]
     fn rounds_outwards_to_physical_pixels() {
-        assert_eq!(to_px(&[308.0, 316.0, 96.0, 96.0], 1.0), (308, 316, 404, 412));
+        assert_eq!(
+            to_px(&[308.0, 316.0, 96.0, 96.0], 1.0),
+            (308, 316, 404, 412)
+        );
         // 125%：左上往下取整、右下往上取整
         assert_eq!(to_px(&[10.3, 10.3, 20.0, 20.0], 1.25), (12, 12, 38, 38));
         // 缩放读不到按 1
