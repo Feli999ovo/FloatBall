@@ -73,6 +73,16 @@ mod lens {
     static OFF: AtomicBool = AtomicBool::new(false);
     static CHECKS: AtomicU32 = AtomicU32::new(0);
     static PROBED: AtomicBool = AtomicBool::new(false);
+    /// 指纹变了、但变化面积太小没重截的次数（日志里给出，审计看效果）
+    static DROPPED: AtomicU32 = AtomicU32::new(0);
+    /// 桌面变了多少才重截：窗口以外超过 2% 的像素有通道差 > 16。
+    /// 162×162 的一块里 2% 约 520 像素（23×23）：时钟秒数、托盘图标闪一下不会触发，窗口挪过来、视频画面、换壁纸会
+    const CHANGE_TOL: u8 = 16;
+    const CHANGE_AREA: f64 = 0.02;
+    /// 上一张真截图时「带小球的那张」：指纹、区域、像素。下次检查拿它比变了多大一块
+    #[allow(clippy::type_complexity)]
+    static REF: std::sync::Mutex<Option<(u64, capture::Rect, image::RgbaImage)>> =
+        std::sync::Mutex::new(None);
 
     async fn grab(
         region: capture::Rect,
@@ -121,6 +131,37 @@ mod lens {
                 sig,
             }));
         }
+        // 指纹变了：和上一张真截图比变了多大一块，零星变化（时钟秒数等）不重截，指纹仍回上一张的，
+        // 这样慢慢累积的变化也是和同一张比，攒够了照样会重截
+        if let Some(k) = known {
+            let f = match REF.lock() {
+                Ok(g) => match g.as_ref() {
+                    Some((s, r, img)) if *s == k && *r == rect => {
+                        capture::changed_outside(img, &plain, win_img, CHANGE_TOL)
+                    }
+                    _ => 1.0,
+                },
+                Err(_) => 1.0,
+            };
+            if f < CHANGE_AREA {
+                let d = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+                if d <= 3 || d.is_multiple_of(20) {
+                    log::info!(
+                        "透镜底图：桌面只变了 {:.2}%（不到 {}%），不重截（第 {n} 次检查，累计 {d} 次）",
+                        f * 100.0,
+                        CHANGE_AREA * 100.0
+                    );
+                }
+                return Ok(Some(capture::LensShot {
+                    url: None,
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: rect.h,
+                    sig: k,
+                }));
+            }
+        }
         let probe = std::env::var_os("FLOATBALL_LENS_PROBE").is_some()
             && !PROBED.swap(true, Ordering::Relaxed);
         // 小球周围的其它窗口（悬停菜单、气泡）也一起不进截图：透镜里只折射桌面
@@ -162,6 +203,9 @@ mod lens {
             return Ok(None);
         }
         let ball = capture::window_diff(&plain, &img, win_img);
+        if let Ok(mut g) = REF.lock() {
+            *g = Some((sig, rect, plain));
+        }
         let url = capture::encode_png(img)?;
         log::info!(
             "透镜底图 {}×{}：共 {}ms，窗口不进截图 {hidden_ms}ms，窗口那块和带小球的截图差 {ball:.1}，PNG {} KB",

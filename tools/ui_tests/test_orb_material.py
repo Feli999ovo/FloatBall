@@ -109,23 +109,39 @@ async def test_orb_material(orb_page):
     o = await pg.evaluate(MID)
     check(o["n"] > n0 and o["last"]["knownSig"] is None, f"停稳后强制重截 {o['last']}")
 
-    # 6) 胶囊（core = 0 的清透胶囊）：用展开时截的卡片毛玻璃底图；没有底图退回纯色
+    # 6) 胶囊（core = 0 的清透胶囊）：照原型透出清晰的桌面 —— 展开前用 lens_backdrop 截胶囊那一行（不是卡片的毛玻璃底图）
     await enable_model(pg)
+    await pg.evaluate(SET_LENS, ["246,132,105", "246,132,105", 21])
     await pg.evaluate("""(() => { const c = document.createElement('canvas'); c.width = 91; c.height = 91;
-        const g = c.getContext('2d'); g.fillStyle = 'rgb(246,132,105)'; g.fillRect(0, 0, 91, 91);
+        const g = c.getContext('2d'); g.fillStyle = 'rgb(40,110,230)'; g.fillRect(0, 0, 91, 91);
         __mock.backdrop = c.toDataURL('image/jpeg'); })()""")
+    n0 = len(await pg.evaluate("__mock.lensArgs || []"))
     await pg.evaluate("expand()")
     await pg.wait_for_timeout(900)
     cap = """(() => { const c = document.querySelector('.cap-lens'), g = c.getContext('2d');
-        return { w: c.width, h: c.height, cw: c.offsetWidth, mid: [...g.getImageData(c.width >> 1, c.height >> 1, 1, 1).data] }; })()"""
+        return { w: c.width, h: c.height, cw: c.offsetWidth, mid: [...g.getImageData(c.width >> 1, c.height >> 1, 1, 1).data],
+                 end: [...g.getImageData(c.width - 6, c.height >> 1, 1, 1).data] }; })()"""
     c = await pg.evaluate(cap)
-    check(c["cw"] > 200 and c["mid"][3] == 255 and c["mid"][0] > c["mid"][2] + 60, f"胶囊透出展开时截的暖色底图 {c}")
+    la = await pg.evaluate("__mock.lensArgs")
+    a = la[-1] if len(la) > n0 else None
+    check(a and a["knownSig"] is None and a["w"] > 2 * a["h"] and a["h"] >= 2 * 72,
+          f"展开时用 lens_backdrop 截胶囊那一行（强制截，横向一条，上下留出折射余量）{a}")
+    check(c["cw"] > 200 and c["mid"][3] == 255 and c["mid"][0] > c["mid"][2] + 60 and c["end"][0] > c["end"][2] + 40,
+          f"胶囊透出 lens_backdrop 截的暖色桌面，而不是卡片的冷色毛玻璃底图 {c}")
     await shot("orb_material_capsule")
+    await pg.evaluate("collapse()")
+    await pg.wait_for_timeout(900)
+    # 截不到（老系统、macOS 没授权）：Windows 上退回卡片那张底图
+    await pg.evaluate("__mock.lens = null")
+    await pg.evaluate("expand()")
+    await pg.wait_for_timeout(900)
+    c = await pg.evaluate(cap)
+    check(c["mid"][3] == 255 and c["mid"][2] > c["mid"][0] + 60, f"截不到胶囊那一行时退回卡片的底图 {c}")
     await pg.evaluate("collapse()")
     await pg.wait_for_timeout(900)
     await pg.evaluate("__mock.backdrop = null")
     await pg.evaluate("expand()")
     await pg.wait_for_timeout(900)
     c = await pg.evaluate(cap)
-    check(c["mid"][3] == 255 and lum(c["mid"]) < 40 and c["mid"][2] > c["mid"][0], f"没有底图时胶囊退回深色玻璃 {c}")
+    check(c["mid"][3] == 255 and lum(c["mid"]) < 40 and c["mid"][2] > c["mid"][0], f"什么底图都没有时胶囊退回深色玻璃 {c}")
     check(not errs, f"没有报错 {errs}")

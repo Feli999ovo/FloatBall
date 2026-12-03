@@ -2,7 +2,7 @@
 // 原型拿整张壁纸做逐像素折射：取样点 = 球心 − n·R·k(r)，k = 0.55 + 1.6r⁴，所以球里看到的是身后桌面倒过来、
 // 边上压缩的影像，再叠中心压暗、深海军蓝偏色、Fresnel 房间反射和边缘色散。
 // 程序窗口是透明的、网页拿不到桌面像素，所以底图由程序截（lens_backdrop）：球心周围约 2.3R 见方的一块，
-// 截的时候窗口临时不进截图，图只在内存里。胶囊用展开时截的卡片毛玻璃底图（grabBackdrop）。
+// 截的时候窗口临时不进截图，图只在内存里。胶囊同样：展开前用 lens_backdrop 截胶囊将要盖住的那一条（清晰的桌面，不是卡片的毛玻璃图）。
 // 没有底图（macOS 没授权、老系统、截图失败）就退回原型画布被污染时的纯色 #1a1640（26,22,64），即深海军蓝内核。
 // 球 core = 1（深色内核），胶囊 core = 0（清透胶囊，同一种材质）。
 
@@ -295,7 +295,9 @@ const drawSoon = () => {
 // 取球心周围一块：原型取样最远约 2.15R（k(1)·R），留到 2.3R；窗口自己的矩形不算进指纹
 let sig = null,
   busy = false,
-  movedAt = 0;
+  movedAt = 0,
+  run = 0, // 连续几次检查都发现桌面变了（视频、动画）：检查间隔从 3 秒翻倍退到 24 秒，少让别人录屏里的小球闪
+  nextAt = 0;
 export async function refreshLens(force) {
   if (busy || !orbCv || S.open || mutable.morphing) return;
   busy = true;
@@ -323,7 +325,11 @@ export async function refreshLens(force) {
     });
     if (!res) return;
     sig = res.sig;
-    if (!res.url) return; // 桌面没变
+    if (!res.url) {
+      run = 0; // 桌面没变（或只变了零星一点，程序端按变化面积判断）
+      return;
+    }
+    if (!force) run++;
     const bd = await decode(res.url, { x: res.x, y: res.y, w: res.w, h: res.h });
     if (!bd) return;
     orbBd = bd;
@@ -346,7 +352,31 @@ export function lensSoon(ms = 150) {
   soonT = setTimeout(() => refreshLens(true), ms);
 }
 
-// 展开时截的卡片毛玻璃底图（窗口将要盖住的那一块，rect 是它在桌面上的位置，物理像素）给胶囊用；没有就用纯色
+// 胶囊的底图：展开前截胶囊将要盖住的那一条（r 是桌面上的逻辑像素，k 是缩放），和小球一样用 lens_backdrop：
+// 窗口临时不进截图，截到的是清晰的桌面，原型的胶囊就是这样透出壁纸再折射。拿不到返回空
+export async function grabCapLens(r, k) {
+  try {
+    const [p, sz] = await Promise.all([appWin.outerPosition(), appWin.outerSize()]);
+    const shot = invoke("lens_backdrop", {
+      x: Math.round(r.x * k),
+      y: Math.round(r.y * k),
+      w: Math.round(r.w * k),
+      h: Math.round(r.h * k),
+      wx: p.x,
+      wy: p.y,
+      ww: sz.width,
+      wh: sz.height,
+      knownSig: null,
+    }).catch(() => null);
+    // 平常 100ms 左右；截屏提问正占着截图锁之类的情况别让展开干等
+    const res = await Promise.race([shot, new Promise((ok) => setTimeout(() => ok(null), 500))]);
+    return res && res.url ? res : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// 胶囊的底图（rect 是它在桌面上的位置，物理像素）；没有就用纯色
 export async function setCapBackdrop(url, rect) {
   capBd = url ? await decode(url, rect) : null;
   ver++;
@@ -354,7 +384,18 @@ export async function setCapBackdrop(url, rect) {
   draw();
 }
 
-// 尺寸一变（设置里改小球大小、胶囊拉长 / 缩回）就重画；收起时每 3 秒按指纹看一眼身后变没变
+// 窗口换了位置和大小（展开 / 收起）之后：取样点按新的窗口位置算
+export async function syncLensWin() {
+  try {
+    const [p, s] = await Promise.all([appWin.outerPosition(), appWin.scaleFactor()]);
+    wpos = { x: p.x, y: p.y };
+    scale = s || 1;
+    drawSoon();
+  } catch (_) {}
+}
+
+// 尺寸一变（设置里改小球大小、胶囊拉长 / 缩回）就重画；收起时每 3 秒看一眼身后变没变（指纹 + 变化面积，见 lens_backdrop），
+// 连续变（视频、动画）就把间隔退到 6、12、24 秒
 export function initLens() {
   orbCv = document.querySelector("#orb .lens");
   capCv = document.querySelector(".cap-lens");
@@ -376,6 +417,9 @@ export function initLens() {
   setInterval(() => {
     if (document.hidden || S.open || !body.classList.contains("collapsed")) return;
     if (mutable.morphing || orb.classList.contains("dragging") || performance.now() - movedAt < 1000) return;
+    const now = performance.now();
+    if (now < nextAt) return;
+    nextAt = now + (run >= 2 ? Math.min(3000 * 2 ** (run - 1), 24000) : 0) - 100;
     refreshLens(false);
   }, 3000);
 }

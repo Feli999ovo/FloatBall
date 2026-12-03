@@ -331,6 +331,22 @@ try {
 
   Scene 's01_待机呼吸' '待机：呼吸、漂浮、眨眼' 'orb' 30 3000 { MoveTo 120 700 }
   if (Want 's01') { Shot '01b_小球透镜'; Res '待机（收起、桌面不变：每 3 秒按指纹查一次）' 30 }
+  # 小球左下角放一个走秒的小钟（26×16，在截图区域里、窗口外面）：只变零星几个像素，不该触发重截（日志「不重截」）
+  if (Want 's01') {
+    Log '走秒小钟开始'
+    $cf = New-Object System.Windows.Forms.Form
+    $cf.FormBorderStyle = 'None'; $cf.TopMost = $true; $cf.ShowInTaskbar = $false; $cf.StartPosition = 'Manual'
+    $cf.Location = New-Object System.Drawing.Point(($BX - 79), ($BY + 40)); $cf.Size = New-Object System.Drawing.Size(26, 16)
+    $cf.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 40)
+    $cl = New-Object System.Windows.Forms.Label; $cl.Dock = 'Fill'; $cl.ForeColor = [System.Drawing.Color]::White
+    $cl.Font = New-Object System.Drawing.Font('Consolas', 9); $cl.TextAlign = 'MiddleCenter'
+    $cf.Controls.Add($cl); $cl.Text = (Get-Date).ToString('ss'); $cf.Show()
+    $ct = Get-Date
+    while (((Get-Date) - $ct).TotalSeconds -lt 21) { $cl.Text = (Get-Date).ToString('ss'); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200 }
+    Shot '01c_走秒小钟'
+    $cf.Close(); $cf.Dispose()
+    Log '走秒小钟结束'
+  }
 
   Scene 's02_悬停眼睛跟随' '指针绕球一圈再移到球上：眼睛跟随、高光视差、好奇' 'orb' 30 1200 {
     MoveTo ($BX - 150) $BY; M 'circle'

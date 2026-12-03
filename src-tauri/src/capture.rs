@@ -446,6 +446,35 @@ pub fn sig_outside(img: &image::RgbaImage, win: Rect) -> u64 {
     h & ((1u64 << 53) - 1)
 }
 
+/// 窗口以外变了的像素（任一通道差超过 tol）占窗口以外像素的比例（0–1）；大小不同算全变。
+/// 透镜底图用它判断「桌面变了多少」：时钟秒数、光标旁的小提示这类零星变化不值得重截一次（重截时小球会从别人的录屏里消失约 50ms）
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+pub fn changed_outside(a: &image::RgbaImage, b: &image::RgbaImage, win: Rect, tol: u8) -> f64 {
+    if a.dimensions() != b.dimensions() {
+        return 1.0;
+    }
+    let (mut changed, mut n) = (0u64, 0u64);
+    for (x, y, p) in a.enumerate_pixels() {
+        if win.contains(x as i32, y as i32) {
+            continue;
+        }
+        n += 1;
+        let q = b.get_pixel(x, y);
+        let mut d = 0u8;
+        for (u, v) in p.0[..3].iter().zip(&q.0[..3]) {
+            d = d.max(u.abs_diff(*v));
+        }
+        if d > tol {
+            changed += 1;
+        }
+    }
+    if n == 0 {
+        0.0
+    } else {
+        changed as f64 / n as f64
+    }
+}
+
 /// 排除自身没生效的样子：老系统（Windows 10 2004 之前）不认「不进截图」，窗口那块截出来是全黑
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub fn window_blacked_out(img: &image::RgbaImage, win: Rect) -> bool {
@@ -834,6 +863,45 @@ mod tests {
             sig_outside(&solid(10, 10, [1, 2, 3, 255]), win),
             sig_outside(&solid(10, 11, [1, 2, 3, 255]), win)
         );
+    }
+
+    #[test]
+    fn lens_changed_area_ignores_window_and_small_changes() {
+        let win = Rect {
+            x: 40,
+            y: 40,
+            w: 80,
+            h: 80,
+        };
+        let a = solid(160, 160, [200, 120, 90, 255]);
+        // 窗口里（小球自己）全变了：不算
+        let mut b = a.clone();
+        for y in 40..120 {
+            for x in 40..120 {
+                b.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        assert_eq!(changed_outside(&a, &b, win, 16), 0.0);
+        // 时钟秒数那么大一块（12×10）变了：不到 1%
+        for y in 2..12 {
+            for x in 2..14 {
+                b.put_pixel(x, y, image::Rgba([20, 20, 20, 255]));
+            }
+        }
+        let f = changed_outside(&a, &b, win, 16);
+        assert!(f > 0.0 && f < 0.01, "{f}");
+        // 轻微噪声（每个通道差不超过 tol）不算
+        let mut c = a.clone();
+        for p in c.pixels_mut() {
+            p.0[0] += 10;
+        }
+        assert_eq!(changed_outside(&a, &c, win, 16), 0.0);
+        // 换了一大片（窗口挪过来、视频画面）：全变
+        let d = solid(160, 160, [40, 110, 230, 255]);
+        assert_eq!(changed_outside(&a, &d, win, 16), 1.0);
+        // 大小不同（裁到屏幕边）就是另一张图
+        let e = solid(160, 150, [200, 120, 90, 255]);
+        assert_eq!(changed_outside(&a, &e, win, 16), 1.0);
     }
 
     #[test]

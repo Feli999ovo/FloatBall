@@ -1,6 +1,6 @@
 import { activeShare } from "./attach.js";
 import { hv, hvHide } from "./hover.js";
-import { lensSoon, setCapBackdrop } from "./lens.js";
+import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
 import { mood, poke } from "./orb.js";
 import { hidePeek, peekBox } from "./peek.js";
 import {
@@ -167,15 +167,29 @@ export async function expand(view) {
     y = Math.max(a.y + 4, Math.min(y, a.y + a.h - h - 4));
     const card = $("#card");
     card.classList.remove("glassy");
-    const bd = await grabBackdrop({ x, y, w: BIG_W, h }, a);
-    // 胶囊的透镜也用这张底图（窗口将要盖住的那一块）；拿不到就是原型的纯色底
-    const k = a.mon ? a.mon.s : 1;
-    setCapBackdrop(bd, { x: Math.round(x * k), y: Math.round(y * k), w: Math.round(BIG_W * k), h: Math.round(h * k) });
+    // 胶囊透出它身后清晰的桌面（照原型）：截胶囊那一行，上下各留约 1 个球的余量（透镜取样最远到胶囊半高的 2.15 倍）。
+    // 和卡片的毛玻璃底图同时截；截不到（老系统、macOS 没授权）退回卡片那张（Windows），再不行就是原型的纯色底
+    const k = a.mon ? a.mon.s : 1,
+      S0 = mutable.SMALL,
+      row = flipY ? y + h - S0 : y;
+    const [bd, cl] = await Promise.all([
+      grabBackdrop({ x, y, w: BIG_W, h }, a),
+      grabCapLens({ x: x - S0 / 2, y: row - S0 * 0.5, w: BIG_W + S0, h: S0 * 2 }, k),
+    ]);
+    if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
+    else
+      setCapBackdrop(bd, {
+        x: Math.round(x * k),
+        y: Math.round(y * k),
+        w: Math.round(BIG_W * k),
+        h: Math.round(h * k),
+      });
     await reshape(BIG_W, h, x, y, flipX || flipY, () => {
       body.classList.toggle("flip-x", flipX);
       body.classList.toggle("flip-y", flipY);
       body.classList.add("big");
     });
+    syncLensWin();
     void body.offsetWidth; // 让小球先在新版面里排好，胶囊才是从小球的位置开始拉长
     S.open = true;
     body.classList.remove("collapsed");
