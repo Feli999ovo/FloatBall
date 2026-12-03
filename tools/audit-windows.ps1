@@ -14,7 +14,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [Parameter(Mandatory = $true)][string]$Out,
   [string]$Wallpaper,
-  [string]$Only = ''
+  [string]$Only = ''   # 只录这些场景（前缀，逗号分隔），如 s03,s04；写上 cpu 时另外量待机 CPU / GPU / 内存
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
@@ -168,6 +168,7 @@ $ExeDir = Split-Path $ExeFull
 $Root = Split-Path $PSScriptRoot
 $rec = New-Object Audit.Rec
 $script:appPid = 0
+$script:cpu = @()     # CPU 占用（-Only 里写了 cpu 时才量），写进 cpu.json
 $script:notes = @()   # 每个场景的备注（没做成、退回的办法……），写进 summary.json
 
 # 小球中心（和原型 1024×768 视口里一致）；窗口左上角 = 中心 − 48（小球 72 + 两边各 12 留白）
@@ -269,6 +270,49 @@ function Patch-Config {
   }
   if (-not $done) { Note 'setup' '没找到程序写的 config.json，假模型没配上：思考/工作/等确认等场景会失败' }
 }
+# ── CPU / GPU / 内存：程序进程 + 它的 WebView2 子进程（整棵进程树）。CPU = 一段时间里用掉的 CPU 时间 ÷ 墙钟时间（占一个核的百分之几）；
+#    GPU 同法，用性能计数器 GPU Engine 的 Running Time（各引擎累加，拿不到就不报）；内存 = 段末各进程工作集 / 专用内存之和 ──
+function TreePids([int]$root) {
+  $all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+  $ids = New-Object 'System.Collections.Generic.List[int]'; $ids.Add($root)
+  for ($i = 0; $i -lt $ids.Count; $i++) {
+    foreach ($p in $all) { if ([int]$p.ParentProcessId -eq $ids[$i] -and -not $ids.Contains([int]$p.ProcessId)) { $ids.Add([int]$p.ProcessId) } }
+  }
+  return , $ids
+}
+function CpuMs($ids) {
+  $t = 0.0
+  foreach ($id in $ids) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { $t += $p.TotalProcessorTime.TotalMilliseconds } catch { } } }
+  return $t
+}
+function GpuMs($ids) {
+  # GPU Engine 计数器的实例名是 pid_<进程号>_luid_..._engtype_...；Running Time 单位 100ns，累加
+  try {
+    $c = Get-Counter '\GPU Engine(*)\Running Time' -ErrorAction Stop
+    $t = 0.0
+    foreach ($smp in $c.CounterSamples) { if ($smp.InstanceName -match '^pid_(\d+)_' -and $ids.Contains([int]$Matches[1])) { $t += $smp.RawValue / 10000.0 } }
+    return $t
+  } catch { return $null }
+}
+function MemMb($ids) {
+  $ws = 0.0; $pv = 0.0
+  foreach ($id in $ids) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { $ws += $p.WorkingSet64; $pv += $p.PrivateMemorySize64 } }
+  return @([Math]::Round($ws / 1MB, 1), [Math]::Round($pv / 1MB, 1))
+}
+function CpuPhase([string]$name, [int]$ms, [scriptblock]$act) {
+  $ids = TreePids $script:appPid   # 先取好进程树，量的时候不再查（查进程树本身也费 CPU，但算在 PowerShell 头上）
+  # 计时器不能叫 $sw：PowerShell 变量名不分大小写，会盖住屏宽 $SW（MoveTo 里要用）
+  $g0 = GpuMs $ids; $c0 = CpuMs $ids; $clock = [Diagnostics.Stopwatch]::StartNew()
+  & $act
+  while ($clock.ElapsedMilliseconds -lt $ms) { Start-Sleep -Milliseconds 50 }
+  $c1 = CpuMs $ids; $wall = $clock.ElapsedMilliseconds; $g1 = GpuMs $ids
+  $pct = 100.0 * ($c1 - $c0) / [Math]::Max(1, $wall)
+  $gpu = if ($g0 -ne $null -and $g1 -ne $null) { [Math]::Round(100.0 * ($g1 - $g0) / [Math]::Max(1, $wall), 2) } else { $null }
+  $mem = MemMb $ids
+  Log ("CPU {0}：{1:n2}% 单核（{2:n0} ms CPU / {3} ms，进程树 {4} 个进程）GPU {5}% 工作集 {6} MB 专用 {7} MB" -f $name, $pct, ($c1 - $c0), $wall, $ids.Count, $gpu, $mem[0], $mem[1])
+  $script:cpu += [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $ids.Count; gpu_pct = $gpu; working_set_mb = $mem[0]; private_mb = $mem[1] }
+}
+
 function Reset-App { Stop-App; Patch-Config; Start-App; MoveTo 120 700; Start-Sleep -Milliseconds 600 }
 function Ensure-Collapsed {
   for ($k = 0; $k -lt 3 -and -not (Ball); $k++) { Esc; Start-Sleep -Milliseconds 700 }
@@ -340,6 +384,14 @@ try {
     M 'onto'; Glide ($BX - 140) $BY $BX $BY 400
   }
   MoveTo 120 700; Start-Sleep -Milliseconds 800
+
+  if ($Only -and ($Only.Split(',') -contains 'cpu')) {
+    # 小球收起、醒着、光标在远处不动：整棵进程树 30 秒（和 #81 同法，那边是 10 秒一段）。量两次
+    Ensure-Collapsed; MoveTo 120 700; Start-Sleep -Seconds 3
+    CpuPhase '待机·光标在远处不动' 30000 { MoveTo 120 700 }
+    CpuPhase '待机·光标在远处不动（第二次）' 30000 { MoveTo 120 700 }
+    $script:cpu | ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')
+  }
 
   Scene 's03_点击展开' '点击：poke 压扁 + 球拉成胶囊 + 卡片' 'wide' 25 1800 { MoveTo $BX $BY; Start-Sleep -Milliseconds 100; M 'click'; LDown; Start-Sleep -Milliseconds 90; LUp }
   Scene 's04_收起倒放' 'Esc 收起：胶囊倒放回球' 'wide' 25 1400 { M 'esc'; Esc }

@@ -213,8 +213,9 @@ export async function winPos() {
 
 // 卡片的毛玻璃底：网页画不出窗口后面的桌面，所以在展开之前让程序截下窗口将要盖住的那一块、模糊后垫在卡片下面。
 // 只有 Windows 有；拿不到（macOS、超时、出错）就用不透明的底。图只在内存里，不保存、不外传。
+// wait：最多等多少毫秒，过了就当拿不到。
 // shortcut: 底图是展开那一刻截的，之后后面的窗口变了、或者拖动了悬浮球，就退回不透明的底；要实时的话得换成系统原生的毛玻璃。
-export function grabBackdrop(r, a) {
+export function grabBackdrop(r, a, wait = 250) {
   if (!a.mon) return Promise.resolve(null);
   const s = a.mon.s,
     P = (v) => Math.round(v * s);
@@ -226,7 +227,7 @@ export function grabBackdrop(r, a) {
     w: P(r.w),
     h: P(r.h),
   }).catch(() => null);
-  return Promise.race([shot, new Promise((res) => setTimeout(() => res(null), 250))]);
+  return Promise.race([shot, new Promise((res) => setTimeout(() => res(null), wait))]);
 }
 
 /* 展开（照原型 expand()）：先把「窗口」换成展开的版面 —— 小球留在屏幕上原来的地方、还是收起的样子（有舞台窗口时只是网页里挪个框，
@@ -234,7 +235,36 @@ export function grabBackdrop(r, a) {
    （原型 openChat 的 .x-chat.on）。卡片被屏幕边推开、小球在新版面里不在原处时，先把整块版面反着推回去，
    照原型 250ms 后再用 0.6s 的弹簧曲线滑到位。
    from：拖文件吞完时「窗口」还是方块（feed.js 的 handoff）—— 照小球原来的位置算，排版面时换回小球版面。 */
+let opening = null;
 export async function expand(view, from) {
+  // 上一次展开还在取位置、换版面（这时 S.open 还没设上）：等它排好，再切到要的页面，不再排一次版面
+  if (opening) {
+    await opening;
+    if (S.open) {
+      showView(view || "chat");
+      focusAsk();
+    }
+    return;
+  }
+  const p = expandNow(view, from);
+  opening = p;
+  try {
+    await p;
+  } finally {
+    if (opening === p) opening = null;
+  }
+}
+
+async function expandNow(view, from) {
+  // 最常见的点开（收起着、没在动、没有小泡 / 气泡、没贴边）：形变的头一段 —— 压扁 + 腮红 + 眯眼，只动小球本身，
+  // 和往哪边长、版面都无关 —— 在这里就开始，不等下面取窗口位置、显示器、换版面这几次程序调用（真机上约 20–35ms）；
+  // 换好版面后 morphTo(true, dir) 从当前的 T 接着走，不跳
+  const early =
+    !from && !S.open && !mutable.morphing && !hv.shown && !hv.hiding && !peekBox && !glide && !docked && !calm();
+  if (early) {
+    mutable.morphing = true;
+    morphTo(true);
+  }
   if (hv.shown || hv.hiding) await hvHide();
   if (peekBox) await hidePeek();
   // 贴边的球正在滑出 / 缩回：直接放到终点再按它换算；别的短动画时点下去：等它停稳再展开，不要吞掉这次点击
@@ -291,7 +321,11 @@ export async function expand(view, from) {
     const card = $("#card"),
       app = $("#app");
     card.classList.remove("glassy");
-    const bd = await grabBackdrop({ x, y, w: BIG_W, h }, a);
+    // 截底图（整块屏幕截图 + 模糊，真机约 30–60ms，最多等 250ms）不等它：以前等它，松手到形变第一帧 103ms，现在约 14ms（压扁那段先开始）。
+    // 先发出截图再动：截到的还是展开前的桌面。卡片照原型的时刻裁切着长出来，底图到之前是卡片同款的不透明底，到了再淡入毛玻璃；
+    // 形变走完（900ms）还没到、或者这期间又收起 / 拖动了，就一直用不透明的底
+    const bdP = grabBackdrop({ x, y, w: BIG_W, h }, a, 900),
+      tok = (S.bdTok = {});
     await reshape(BIG_W, h, x, y, !stage.on && (flipX || flipY || !!from), () => {
       from?.relayout();
       body.classList.toggle("flip-x", flipX);
@@ -307,13 +341,15 @@ export async function expand(view, from) {
     body.classList.add("morph");
     body.classList.remove("collapsed");
     showView(view || "chat");
-    measureCap(bd, BIG_W);
-    if (bd) {
+    bdP.then((bd) => {
+      if (S.bdTok !== tok || !S.open) return;
+      measureCap(bd, BIG_W);
+      if (!bd) return;
       card.style.setProperty("--bd", 'url("' + bd + '")');
       card.style.setProperty("--bd-size", BIG_W + "px " + h + "px");
       card.style.setProperty("--bd-pos", -card.offsetLeft + "px " + -card.offsetTop + "px");
       card.classList.add("glassy");
-    }
+    });
     if (push.x || push.y)
       setTimeout(() => {
         if (!S.open) return;
@@ -328,7 +364,10 @@ export async function expand(view, from) {
     // 不等形变走完就返回：调用方（发送、填输入框）马上能用展开的版面；走完时再放开别的动画
     done.then((ok) => ok && (mutable.morphing = false));
   } finally {
-    if (!started) mutable.morphing = false;
+    if (!started) {
+      if (early && morphRunning()) morphTo(false); // 先开始的那一段倒回去
+      mutable.morphing = false;
+    }
   }
 }
 
@@ -339,6 +378,7 @@ export async function collapse() {
   if (!S.open || (mutable.morphing && !morphRunning())) return;
   mutable.morphing = true;
   S.open = false;
+  S.bdTok = null; // 还没到的底图不再用
   const t0 = performance.now();
   body.classList.add("morph", "collapsed");
   if (document.activeElement === ask) ask.blur();
@@ -627,12 +667,19 @@ export function initWindow() {
     if (mutable.morphing || glide || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出 / 缩回、弹出小泡不算拖动
     // 自己接管的拖动：松手时已经吸过边；拖动中和刚松手时程序挪窗口发来的 moved 不再重复处理
     if ((press && press.own) || performance.now() - (dragEndAt || -1e9) < 300) {
-      if (S.open) $("#card").classList.remove("glassy");
+      if (S.open) {
+        $("#card").classList.remove("glassy");
+        S.bdTok = null;
+      }
       return;
     }
     dropStalePress(); // 系统拖动的松手事件被吞了：窗口在动就说明按下已经交给系统，不再留着
     orb.classList.remove("dragging");
-    if (S.open) $("#card").classList.remove("glassy"); // 窗口挪了，底图对不上了
+    // 窗口挪了，底图对不上了（还没到的也不用了）
+    if (S.open) {
+      $("#card").classList.remove("glassy");
+      S.bdTok = null;
+    }
     clearTimeout(moveTimer);
     moveTimer = setTimeout(settle, 350);
   });

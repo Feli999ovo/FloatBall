@@ -145,6 +145,72 @@ async def test_stage_expand_collapse(stage_page):
     check(not errs, f"没有前端报错 {errs}")
 
 
+async def test_stage_backdrop_late(stage_page):
+    """截底图慢（真机整屏截图 + 模糊 100–250ms）：形变不等它，点下去下一帧就动；卡片先是不透明的底，底图到了再换毛玻璃；
+    形变走完还没到、或者这期间收起了，就不用它"""
+    pg, shot, errs = stage_page
+    await pg.wait_for_timeout(300)
+    await pg.evaluate("""() => { const c = document.createElement('canvas'); c.width = 52; c.height = 75;
+        const g = c.getContext('2d'); g.fillStyle = '#3a6ea5'; g.fillRect(0, 0, 52, 75); window.__bdUrl = c.toDataURL('image/jpeg');
+        window.__bdMs = 300; __mock.backdrop = () => new Promise((r) => setTimeout(() => r(__bdUrl), __bdMs)); }""")
+    await pg.evaluate("window.__up = 0; addEventListener('pointerup', () => (window.__up = performance.now()), true)")
+    await pg.evaluate(REC)
+    await pg.click("#orb")
+    await pg.wait_for_timeout(150)
+    early = await pg.evaluate("({ glassy: document.querySelector('#card').classList.contains('glassy'), card: +getComputedStyle(document.querySelector('#card')).opacity })")
+    await pg.wait_for_timeout(1250)
+    rec = await pg.evaluate(STOP)
+    up = await pg.evaluate("__up")
+    t_start = next((f["t"] for f in rec if f["T"] > 0), None)
+    lag = None if t_start is None else round(t_start - up)
+    check(lag is not None and lag <= 40, f"点下去不等底图，下一两帧就开始形变（底图要 300ms） 起步 {lag}ms")
+    check(not early["glassy"] and early["card"] > 0.5, f"底图没到时卡片照常长出来、用不透明的底 {early}")
+    check(await pg.evaluate("document.querySelector('#card').classList.contains('glassy')"), "底图到了换成毛玻璃")
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(900)
+    # 形变走完还没到：不用（免得卡片已经展开好了底突然变）
+    await pg.evaluate("__bdMs = 1300")
+    await pg.click("#orb"); await pg.wait_for_timeout(1600)
+    check(not await pg.evaluate("document.querySelector('#card').classList.contains('glassy')"), "形变走完（900ms）还没到的底图不用")
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(900)
+    # 收起后才到：不用
+    await pg.evaluate("__bdMs = 400")
+    await pg.click("#orb"); await pg.wait_for_timeout(100)
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(900)
+    check(not await pg.evaluate("document.querySelector('#card').classList.contains('glassy')"), "收起后才到的底图不用")
+    await pg.evaluate("__mock.backdrop = null")
+    check(not errs, f"没有前端报错 {errs}")
+
+
+async def test_stage_expand_early_and_twice(stage_page):
+    """点开时压扁那一段在取窗口位置之前就开始（窗口调用慢也不等）；换好版面后接着走、不跳。
+    取位置期间又叫了一次展开（双击、快捷键）：不会排两次版面，等第一次排好再切到要的页面"""
+    pg, shot, errs = stage_page
+    await pg.wait_for_timeout(300)
+    o = await pg.evaluate("(() => { const r = document.querySelector('#bar').getBoundingClientRect(); return [__mock.pos.x + r.right, __mock.pos.y + (r.top + r.bottom) / 2]; })()")
+    await pg.evaluate(f"__mock.winDelay = {WIN_DELAY}")
+    await pg.evaluate("window.__up = 0; addEventListener('pointerup', () => (window.__up = performance.now()), true)")
+    await pg.evaluate(REC)
+    await pg.click("#orb")
+    await pg.wait_for_timeout(1400)
+    rec = await pg.evaluate(STOP)
+    up = await pg.evaluate("__up")
+    t_start = next((f["t"] for f in rec if f["T"] > 0), None)
+    lag = None if t_start is None else round(t_start - up)
+    check(lag is not None and lag <= 40, f"窗口调用各慢 {WIN_DELAY}ms 时（取位置、显示器、换版面要几百毫秒），点下去一两帧内就开始压扁 起步 {lag}ms")
+    mv = [f for f in rec if f["T"] > 0]
+    jumps = [(round(a["T"]), round(b["T"])) for a, b in zip(mv, mv[1:]) if b["T"] < a["T"] or b["T"] - a["T"] > 60]
+    check(not jumps, f"换好版面后时间轴接着走，不倒退、不跳 {jumps[:3]}")
+    bad = frame_problems(rec, o[0], o[1])
+    check(not bad, f"每一帧小球都看得见、不跳 {bad[:3]}")
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(1000)
+    await pg.evaluate("expand('chat'); expand('hist')")
+    await pg.wait_for_timeout(1400)
+    s = await pg.evaluate("({ open: S.open, hist: !document.querySelector('#vHist').hidden, morphing, box: { ...stage.box }, cls: document.body.className })")
+    check(s["open"] and s["hist"] and not s["morphing"] and s["box"]["w"] == 364 and "morph" not in s["cls"], f"连着展开两次：排一次版面，停在后一次要的页面 {s}")
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(1000)
+    check(not errs, f"没有前端报错 {errs}")
+
+
 async def test_stage_confirm_and_error(stage_page):
     """等确认时收起：小球和「!」一直看得见（以前球消失）；出错表情不被收起盖掉（以前只露 0.3 秒）"""
     pg, shot, errs = stage_page
