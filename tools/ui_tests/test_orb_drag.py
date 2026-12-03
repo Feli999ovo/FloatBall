@@ -279,16 +279,63 @@ async def test_orb_drag(orb_page):
     check(m.get("dragStarted") and m.get("dragGrab") is None and not m.get("dragEnded"), "拿不到光标位置时退回系统拖动（startDragging）")
     await pg.evaluate("__mock.dragFails = false")
 
+    # 7b 越过 4px 由程序判定（按下就开始看光标），弹簧从程序报的越过时刻起步
+    await reset(pg, (700, 400))
+    await pg.evaluate("__mock.dragArmed = 0; __mock.dragManual = true")
+    await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.wait_for_timeout(30)
+    m = await pg.evaluate("__mock")
+    check(m.get("dragArmed") == 1 and m["dragGrab"] == {"x": 48, "y": 48} and not m.get("dragStarted"),
+          f"按下就请程序看光标（带按下点），还没越过不算拖动 armed={m.get('dragArmed')}")
+    # 网页看到越过了，程序还没报：先不开始，等程序
+    await pg.mouse.move(56, 48, steps=2)
+    await pg.wait_for_timeout(40)
+    check(not await pg.evaluate("orbPress.dragged || orb.classList.contains('dragging')"), "网页先看到越过：等程序报，不自己开始")
+
+    # 程序报越过：同样的步子，越过时刻报得早 50ms 的，弹簧要多走约 3 步（拉伸更大）
+    async def st_after(back):
+        return await pg.evaluate("""async (back) => {
+            const p = orbPress, at0 = performance.now() - p.armAt - back;
+            __emit('orb-drag-start', { dx: 20, dy: 0, at: at0 });
+            for (let i = 1; i <= Math.floor(back / 13); i++) __emit('orb-drag', { dx: 20, dy: 0, dt: 13, at: at0 + 13 * i });
+            const t = performance.now();
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            return [jellyState().st, orb.classList.contains('dragging'), performance.now() - t];
+        }""", back)
+    st50, dragging, _ = await st_after(50)
+    check(dragging and await pg.evaluate("orbPress.dragged"), "程序报越过：开始拖动")
+    await pg.mouse.up(); await pg.wait_for_timeout(50)
+    await pg.evaluate("__mock.dragStarted = false"); await pg.wait_for_function("!jellyState().wob && Math.abs(jellyState().st) < 1e-3", timeout=3000)
+    await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.wait_for_timeout(30)
+    st0, _, _ = await st_after(0)
+    check(st50 > st0 * 1.5 and st50 > 0.02, f"弹簧从程序报的越过时刻起步：早报 50ms 的拉伸 {st50:.4f} > 刚报的 {st0:.4f}")
+    await pg.mouse.up(); await pg.wait_for_timeout(50)
+    await pg.wait_for_function("!jellyState().wob && Math.abs(jellyState().st) < 1e-3", timeout=3000)
+
+    # 程序一直不报越过（出了问题）：200ms 后停掉程序、退回系统拖动
+    await reset(pg, (700, 400))
+    await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.wait_for_timeout(30)
+    await pg.mouse.move(60, 48, steps=2)
+    await pg.wait_for_timeout(120)
+    check(not await pg.evaluate("orbPress.dragged"), "程序没报越过：先等着")
+    await pg.wait_for_timeout(200)
+    m = await pg.evaluate("__mock")
+    check(m.get("dragStarted") and m.get("dragEnded") == 1 and not await pg.evaluate("jellyState().drag"),
+          "程序 200ms 还没报越过：停掉它、退回系统拖动")
+    await pg.mouse.up(); await pg.wait_for_timeout(100)
+    await pg.evaluate("__mock.dragManual = false")
+
     # 8 短按仍是点击展开；长按仍是按住说话
     await reset(pg, (700, 400))
     await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.mouse.up()
     await pg.wait_for_function("!morphing && !document.body.classList.contains('collapsed')", timeout=3000)
-    check(not (await pg.evaluate("__mock")).get("dragStarted"), "短按：展开，不算拖动")
+    m = await pg.evaluate("__mock")
+    check(not m.get("dragStarted") and m.get("dragEnded") == 1, f"短按：展开，不算拖动；程序停止看光标 ended={m.get('dragEnded')}")
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(700)
     await pg.wait_for_function("!morphing")
     await enable_model(pg)
     await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.wait_for_timeout(1300)
-    check(await pg.evaluate("document.body.classList.contains('vc-rec')"), "长按：按住说话（录音开始，不算拖动）")
+    check(await pg.evaluate("document.body.classList.contains('vc-rec')") and (await pg.evaluate("__mock")).get("dragEnded") == 2,
+          "长按：按住说话（录音开始，不算拖动），程序停止看光标")
     await pg.keyboard.press("Escape"); await pg.wait_for_timeout(200); await pg.mouse.up(); await pg.wait_for_timeout(700)
     check(not (await pg.evaluate("__mock")).get("dragStarted"), "长按说话不会变成拖动")
     check(not errs, f"无前端报错 {errs}")

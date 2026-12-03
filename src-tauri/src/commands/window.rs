@@ -424,8 +424,8 @@ mod ctx_tests {
     }
 }
 
-/// 拖动小球：从这里起由程序跟着光标挪窗口，并把每一步的位移发给网页（orb-drag 事件，见 orb_drag.rs）。
-/// x、y 是按下时光标在窗口里的位置（逻辑像素）。拿不到光标位置时报错，网页改用系统拖动。
+/// 按下小球：程序开始看光标，越过 4px 时发 orb-drag-start、从此跟着光标挪窗口，并把每一步的位移发给网页
+/// （orb-drag 事件，见 orb_drag.rs）。x、y 是按下点在窗口里的位置（逻辑像素）。拿不到光标位置时报错，网页改用系统拖动。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn orb_drag_begin(
@@ -437,7 +437,7 @@ pub fn orb_drag_begin(
     state.orb_drag.begin(window, (x, y))
 }
 
-/// 松手：停下跟随，等最后一步挪完再返回（网页随后吸边、记住位置）
+/// 松手（或转去长按说话）：停下跟随，等最后一步挪完再返回（网页随后吸边、记住位置）
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub async fn orb_drag_end(state: State<'_, AppState>) -> Result<(), String> {

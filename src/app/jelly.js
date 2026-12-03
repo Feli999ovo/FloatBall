@@ -40,11 +40,10 @@ export function jellyGrab() {
   wob = 0;
 }
 
-// 越过 4 像素开始拖动。firsts：网页自己收到的指针移动（越过阈值的那一步从按下点算起，之后合并在同一事件里的每一小步），
-// 各带系统收到输入的时刻 t；和原型一样算进速度（原型 drag.px / drag.t 记的是按下时的位置和时间）。
-// t0：越过阈值那一下的时刻。网页拿到指针事件常比输入晚一两帧，而松手由程序的拖动线程几毫秒内报来，
-// 弹簧要是从网页拿到事件时才起步，拖动在弹簧里就比实际短了这一截，松手时弹簧所处的相位和原型不同（回弹更大）；
-// 所以弹簧从 t0 算起：补跑这段时间的步子，每一小步按它自己的时刻进到对应的那一步里
+// 越过 4 像素开始拖动。firsts：程序报来的越过那一步（从按下点、按下时刻算起，带它在网页时间轴上的时刻 t），
+// 和原型一样算进第一次速度（原型 drag.px / drag.t 记的是按下时的位置和时间）。t0：越过的时刻。
+// 程序几毫秒内就报来（见 src-tauri/src/orb_drag.rs），松手也由程序报；弹簧从 t0 算起，补跑报来之前的这几毫秒，
+// 拖动在弹簧里和实际一样长，松手时弹簧所处的相位和原型相同
 export function jellyDragStart(firsts, t0) {
   const now = performance.now();
   drag = { vx: 0, vy: 0, t: now, dx: 0, dy: 0, dt: 0, q: [] };
@@ -57,8 +56,8 @@ export function jellyDragStart(firsts, t0) {
   }
 }
 
-// 一步移动（逻辑像素、毫秒）。程序发来的（没有 t）先攒着，下一个 60Hz 步里当作一次 pointermove 用；
-// 带时刻 t 的（网页自己的指针事件）进到 t 所在的那一步
+// 一步移动（逻辑像素、毫秒）。带时刻 t 的（程序报来读到光标的时刻）进到 t 所在的那一步；
+// 没有 t 的先攒着，下一个 60Hz 步里当作一次 pointermove 用
 export function jellySample(p, t) {
   if (!drag || !p) return;
   if (t !== undefined) drag.q.push({ dx: +p.dx || 0, dy: +p.dy || 0, dt: +p.dt || 0, t });

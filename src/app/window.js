@@ -438,12 +438,42 @@ export function initWindow() {
         r();
       });
     });
-  // 点住小球：移动超过 4 像素算拖动，否则算点击
+  // 点住小球：移动超过 4 像素算拖动，否则算点击。
+  // 越过 4 像素由程序判定（src-tauri/src/orb_drag.rs）：按下时就调 orb_drag_begin，程序每 2ms 看一次光标，
+  // 越过时发 orb-drag-start（真实时刻），从那一刻起挪窗口、发每一步的位移。网页自己收到越过 4px 的 pointermove
+  // 常比光标实际移动晚 30–50ms，等它再起步，弹簧里的拖动就短一截、松手回弹偏深。
+  // 程序拿不到光标位置（如 Linux Wayland）时 orb_drag_begin 报错，退回网页判定 + 系统拖动（没有弹性）
   press = null;
+  // 不再等程序：没越过就松手、转去长按说话
+  const disarm = (p) => {
+    if (p && p.arm && p.arm !== "fail" && !p.dragged) {
+      p.arm = "off";
+      invoke("orb_drag_end").catch(() => {});
+    }
+  };
+  // 开始拖动。firsts / t0：程序报来的越过那一步和时刻（交给弹簧）；sys：退回系统拖动
+  function startDrag(p, firsts, t0, sys) {
+    p.dragged = true;
+    clearTimeout(p.lt);
+    clearTimeout(p.wait);
+    S.userMoved = true;
+    stopGlide(false); // 正在滑出 / 缩回：就地停下，由拖动接管窗口
+    if (docked) {
+      orb.classList.remove("peel");
+      setDock(0);
+    }
+    orb.classList.add("dragging");
+    if (!sys) return jellyDragStart(firsts, t0);
+    // 系统拖动：没有速度，也就没有弹性；Windows 上它还会吞掉松手事件，弹簧别一直等着
+    p.own = false;
+    jellyRelease(false);
+    appWin.startDragging().catch(() => {});
+  }
   orb.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    // cx/cy：按下点在窗口里的位置（逻辑像素）；拖动时程序让光标一直按在小球的这一点上
-    press = {
+    // cx/cy：按下点在窗口里的位置（逻辑像素）；拖动时程序让光标一直按在小球的这一点上。
+    // armAt：调 orb_drag_begin 的时刻，程序报来的毫秒（at，离它开始看光标）加上它就是网页的时间轴
+    const p = (press = {
       x: e.screenX,
       y: e.screenY,
       cx: e.clientX,
@@ -452,65 +482,65 @@ export function initWindow() {
       dragged: false,
       voice: false,
       lt: 0,
-    };
+      own: true,
+      arm: "pending",
+      armAt: performance.now(),
+    });
     jellyGrab();
     try {
       orb.setPointerCapture(e.pointerId);
     } catch (_) {}
+    invoke("orb_drag_begin", { x: p.cx, y: p.cy })
+      .then(() => {
+        if (p.arm === "pending") p.arm = "ok";
+      })
+      .catch(() => {
+        p.arm = "fail";
+        p.own = false;
+        if (press === p && p.crossed && !p.dragged && !p.voice) startDrag(p, null, 0, true);
+      });
     // 长按（收起时）：按住说话
     if (!S.open && !mutable.vc)
-      press.lt = setTimeout(() => {
-        if (press && !press.dragged) {
-          press.voice = true;
+      p.lt = setTimeout(() => {
+        if (press === p && !p.dragged) {
+          p.voice = true;
+          disarm(p);
           vcStart("press");
         }
       }, VC_HOLD);
   });
   window.addEventListener("pointermove", (e) => {
     if (press && press.voice) return vcPressMove(e);
-    if (!press || press.dragged) return;
+    if (!press || press.dragged || press.crossed) return;
     if (Math.hypot(e.screenX - press.x, e.screenY - press.y) > 4) {
-      press.dragged = true;
-      clearTimeout(press.lt);
-      S.userMoved = true;
-      stopGlide(false); // 正在滑出 / 缩回：就地停下，由拖动接管窗口
-      if (docked) {
-        orb.classList.remove("peel");
-        setDock(0);
-      }
-      orb.classList.add("dragging");
-      // 自己接管拖动（见 src-tauri/src/orb_drag.rs）：系统的拖动循环里网页收不到指针事件，拿不到速度，
-      // 小球就没有弹性。程序那边拿不到光标位置（如 Linux Wayland）时退回系统拖动，只是没有弹性。
       const p = press;
-      p.own = true;
-      // 这一个 pointermove 里合并了的每一小步（各带系统收到输入的时刻）：从越过 4 像素的那一小步起交给弹簧，
-      // 弹簧从那一刻算起（见 jelly.js jellyDragStart）
-      const subs = (e.getCoalescedEvents && e.getCoalescedEvents().length ? e.getCoalescedEvents() : [e]).map((c) => ({
-        x: c.screenX,
-        y: c.screenY,
-        t: evTime(c),
-      }));
-      let k = subs.findIndex((c) => Math.hypot(c.x - p.x, c.y - p.y) > 4);
-      if (k < 0) k = subs.length - 1;
-      const firsts = [];
-      let prev = { x: p.x, y: p.y, t: p.t };
-      for (const c of subs.slice(k)) {
-        if (c.x !== prev.x || c.y !== prev.y)
-          firsts.push({ dx: c.x - prev.x, dy: c.y - prev.y, dt: Math.max(c.t - prev.t, 1), t: c.t });
-        prev = c;
-      }
-      jellyDragStart(firsts, subs[k].t);
-      invoke("orb_drag_begin", { x: p.cx, y: p.cy }).catch(() => {
-        // 系统拖动：没有速度，也就没有弹性；Windows 上它还会吞掉松手事件，弹簧别一直等着
-        p.own = false;
-        jellyRelease(false);
-        appWin.startDragging().catch(() => {});
-      });
+      p.crossed = true;
+      if (p.arm === "fail") return startDrag(p, null, 0, true);
+      // 程序在看光标：等它报越过（通常已经在路上）。万一 200ms 还没来（程序那边出了问题），退回系统拖动
+      p.wait = setTimeout(() => {
+        if (press === p && !p.dragged && !p.voice) {
+          disarm(p);
+          startDrag(p, null, 0, true);
+        }
+      }, 200);
     }
   });
-  // 程序拖动线程每挪一步发来的位移（逻辑像素、毫秒）
-  listen("orb-drag", ({ payload }) => {
-    if (press && press.own) jellySample(payload);
+  // 程序判定越过 4 像素：{ dx, dy } 按下点到那一刻光标的位移（逻辑像素），at 那一刻（离开始看光标的毫秒）。
+  // 照原型：越过的那一步从按下算起（drag.px / drag.t 是按下时的位置和时间），算进第一次速度
+  listen("orb-drag-start", ({ payload: d }) => {
+    const p = press;
+    if (!p || !p.own || p.dragged) return;
+    if (p.voice || p.arm === "off") return void invoke("orb_drag_end").catch(() => {});
+    const now = performance.now(),
+      t = Math.min(p.armAt + (+d.at || 0), now);
+    startDrag(p, [{ dx: +d.dx || 0, dy: +d.dy || 0, dt: Math.max(t - p.t, 1), t }], t);
+  });
+  // 程序拖动线程每挪一步发来的位移（逻辑像素、毫秒），at 是读到光标的时刻，按它进到弹簧对应的那一步
+  listen("orb-drag", ({ payload: d }) => {
+    const p = press;
+    if (!p || !p.own || !p.dragged) return;
+    const t = d.at === undefined ? undefined : Math.min(p.armAt + d.at, performance.now());
+    jellySample(d, t);
   });
   // Windows：程序发现主键已经松开（网页的松手事件丢了）
   listen("orb-drag-end", () => {
@@ -519,7 +549,11 @@ export function initWindow() {
   window.addEventListener("pointercancel", () => {
     if (press && press.voice && mutable.vc && mutable.vc.mode === "press") vcCancel();
     if (press && press.dragged) return release();
-    if (press) clearTimeout(press.lt);
+    if (press) {
+      clearTimeout(press.lt);
+      clearTimeout(press.wait);
+      disarm(press);
+    }
     press = null;
   });
   window.addEventListener("pointerup", release);
@@ -527,9 +561,19 @@ export function initWindow() {
     if (!press) return;
     const wasDrag = press.dragged,
       wasVoice = press.voice,
-      own = press.own;
+      own = press.own,
+      // 网页已经看到越过 4px、程序报的越过还在路上就松手了（极快地一甩）：不算点击，停下程序、照常吸边
+      flick = !wasDrag && !wasVoice && press.crossed;
     clearTimeout(press.lt);
+    clearTimeout(press.wait);
+    disarm(press);
     press = null;
+    if (flick) {
+      orb.classList.remove("dragging");
+      await invoke("orb_drag_end").catch(() => {});
+      dragEndAt = performance.now();
+      return settle();
+    }
     if (wasVoice) {
       orb.classList.remove("dragging");
       if (mutable.vc && mutable.vc.mode === "press") vcRelease();
