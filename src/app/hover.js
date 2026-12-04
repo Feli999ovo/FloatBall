@@ -3,7 +3,7 @@ import { newChat } from "./conversation.js";
 import { peekBox } from "./peek.js";
 import { $, body, mutable, orb, PAD, S } from "./state.js";
 import { vcBox } from "./voice.js";
-import { docked, expand, monitorArea, peel, press, reshape, winPos } from "./window.js";
+import { docked, expand, monitorArea, peel, press, reshape, stopGlide, winPos } from "./window.js";
 
 export let HV_ACT, hv, hvQ, hvTip, hvIds, hvOk;
 
@@ -11,6 +11,7 @@ export async function hvShow() {
   const ids = hvIds();
   mutable.morphing = true;
   try {
+    await stopGlide(); // 贴边的球还在滑出：先放到终点，小泡以它为中心
     const p = await winPos(),
       a = await monitorArea();
     const ORB = mutable.SMALL - PAD * 2,

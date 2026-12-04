@@ -8,6 +8,7 @@ import { initHandoff } from "./app/handoff.js";
 import { initHistory } from "./app/history.js";
 import { hv, initHover } from "./app/hover.js";
 import { initInput } from "./app/input.js";
+import { initJelly, jellyState } from "./app/jelly.js";
 import { initMonitors } from "./app/monitors.js";
 import { initOrb, mood } from "./app/orb.js";
 import { hidePeek, initPeek, showPeek } from "./app/peek.js";
@@ -24,11 +25,12 @@ import { initToast } from "./app/toast.js";
 import { initViews } from "./app/views.js";
 import { initVoice } from "./app/voice.js";
 import { initVoiceFinish } from "./app/voice-finish.js";
-import { collapse, expand, initWindow } from "./app/window.js";
+import { collapse, expand, initWindow, press } from "./app/window.js";
 import { initWindowGlass } from "./app/window-glass.js";
 
 initState();
 initOrb();
+initJelly();
 initWindow();
 initWindowGlass();
 initViews();
@@ -57,6 +59,7 @@ initVoiceFinish();
 initStartup();
 if (window.__mock) {
   Object.defineProperty(window, "morphing", { get: () => mutable.morphing });
+  Object.defineProperty(window, "orbPress", { get: () => press });
   Object.assign(window, {
     Conv,
     S,
@@ -68,6 +71,7 @@ if (window.__mock) {
     hidePeek,
     historyText,
     hv,
+    jellyState,
     mood,
     newChat,
     newTmpChat,

@@ -48,6 +48,9 @@ macro_rules! floatball_commands {
             commands::voice::stt_cancel,
             commands::window::open_settings,
             commands::window::save_position,
+            commands::window::orb_drag_begin,
+            commands::window::orb_drag_end,
+            commands::window::orb_hover_watch,
             commands::config::test_connection,
             commands::config::set_autostart,
             commands::chat::chat,
@@ -98,6 +101,7 @@ mod error;
 mod handoff;
 mod llm;
 mod mcp;
+mod orb_drag;
 mod routine;
 mod selection;
 mod store;
@@ -154,6 +158,8 @@ pub struct AppState {
     dropped: Mutex<Vec<PathBuf>>,
     /// MCP 服务器的连接（设置里的列表变了就 sync）
     mcp: Arc<mcp::Manager>,
+    /// 拖动小球时跟着光标挪窗口的线程（见 orb_drag.rs）
+    orb_drag: Arc<orb_drag::OrbDrag>,
 }
 
 impl AppState {
@@ -394,6 +400,7 @@ pub fn run() {
                 settings_goto: Mutex::new(None),
                 dropped: Mutex::new(vec![]),
                 mcp,
+                orb_drag: Arc::default(),
             });
             #[cfg(windows)]
             capture::watch_foreground();

@@ -22,6 +22,12 @@ export function initOrb() {
   document.addEventListener("mousemove", (e) => {
     S.lastActive = Date.now();
     if (orb.className.includes("s-sleep")) mood("idle");
+    // 拖动中眼睛不看指针（照原型：拖动时 eA = 0），回到正中
+    if (orb.classList.contains("dragging")) {
+      orb.style.setProperty("--lx", "0px");
+      orb.style.setProperty("--ly", "0px");
+      return;
+    }
     const r = orb.getBoundingClientRect();
     const dx = Math.max(-1, Math.min(1, (e.clientX - (r.left + r.width / 2)) / 160));
     const dy = Math.max(-1, Math.min(1, (e.clientY - (r.top + r.height / 2)) / 160));

@@ -83,6 +83,15 @@ export const commands = {
 	/**  agent：直接打开这个 Agent 的编辑页（Agent 弹卡的「更换」模型） */
 	openSettings: (agent: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("open_settings", { agent }, options),
 	savePosition: (x: number | null, y: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_position", { x, y }, options),
+	/**
+	 *  按下小球：程序开始看光标，越过 4px 时发 orb-drag-start、从此跟着光标挪窗口，并把每一步的位移发给网页
+	 *  （orb-drag 事件，见 orb_drag.rs）。x、y 是按下点在窗口里的位置（逻辑像素）。拿不到光标位置时报错，网页改用系统拖动。
+	 */
+	orbDragBegin: (x: number | null, y: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("orb_drag_begin", { x, y }, options),
+	/**  松手（或转去长按说话）：停下跟随，等最后一步挪完再返回（网页随后吸边、记住位置） */
+	orbDragEnd: (options?: InvokeOptions) => __TAURI_INVOKE<null>("orb_drag_end", undefined, options),
+	/**  收起时小球在窗口里的圆（圆心 cx、cy，半径 r，逻辑像素；r ≤ 0 表示展开了、不用看）。Windows 上程序据此直接读光标，进出小球时发 orb-hover，并记下按下的时刻（见 orb_drag.rs） */
+	orbHoverWatch: (cx: number | null, cy: number | null, r: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("orb_hover_watch", { cx, cy, r }, options),
 	testConnection: (baseUrl: string, model: string, apiKey: string | null, id: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_connection", { baseUrl, model, apiKey, id }, options),
 	setAutostart: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_autostart", { on }, options),
 	/**

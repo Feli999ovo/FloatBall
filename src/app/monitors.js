@@ -8,7 +8,7 @@ import { peekBox } from "./peek.js";
 import { rtRefresh } from "./routines.js";
 import { $, appWin, invoke, jslog, listen, mutable, orb, PhysicalPosition, S } from "./state.js";
 import { renderTasks } from "./tasks.js";
-import { collapse, expand, press, setDock, settle, toggle } from "./window.js";
+import { collapse, expand, gliding, press, setDock, settle, toggle } from "./window.js";
 
 export let inScr, scrBusy;
 
@@ -24,7 +24,8 @@ export async function screenCheck() {
     peekBox ||
     press ||
     orb.classList.contains("dragging") ||
-    orb.classList.contains("peel")
+    orb.classList.contains("peel") ||
+    gliding()
   )
     return;
   scrBusy = true;

@@ -201,6 +201,10 @@ html.calm #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; }
 @keyframes poke { 30% { transform: scale(1.12, 0.86); } 60% { transform: scale(0.95, 1.06); } }
 #orb.dragging { cursor: grabbing; }
 #orb.dragging .float { animation: none; }
+/* 拖动弹性（jelly.js 每帧写 transform）：速度拉伸和落定晃动作用于玻璃、底和眼睛这一整块，进度环和角标不跟着变形 */
+.jelly { position: absolute; inset: 0; }
+/* 高光滞后：新月高光按 --hx / --hy 偏移（照原型 .x-hl 的 translate，与 rotate 互不影响） */
+.body .hl { translate: var(--hx, 0px) var(--hy, 0px); }
 
 /* ───────── 胶囊 ───────── */
 /* 输入框正好落在素材那一圈轮廓里：轮廓从小球右侧四分之一处开始，所以往小球下面伸进去一截 */
@@ -543,14 +547,35 @@ html.dark #card { background: linear-gradient(180deg, rgba(14, 12, 32, 0.97), rg
 html.dark #card::before { background: linear-gradient(rgba(8, 6, 26, calc(var(--tint, 0.58) + 0.16)), rgba(8, 6, 26, calc(var(--tint, 0.58) + 0.16))), var(--bd, none) var(--bd-pos, 0 0) / var(--bd-size, auto) no-repeat; }
 /* 减少动态效果：关掉漂浮、呼吸 */
 html.calm .float, html.calm .breath { animation: none !important; }
-/* 贴边：外侧压平（失去 10% 宽度），平边贴住屏幕边，平边上一道暖色亮线；指针移上去时滑出来、恢复圆形 */
-#orb .float { transition: clip-path 0.45s ease; clip-path: inset(-20% -20% -20% -20% round 0); }
-#orb.docked[data-edge=r]:not(.peel) .float { clip-path: inset(-20% 10% -20% -20% round 0); }
-#orb.docked[data-edge=l]:not(.peel) .float { clip-path: inset(-20% -20% -20% 10% round 0); }
-#orb::after { content: ""; position: absolute; top: 24%; height: 52%; width: 2px; border-radius: 1px; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
+/* 贴边（照原型 design-reference/index.html 第 104–121 行）：接触侧像压在玻璃上的水滴一样压平——失去 10% 宽度，
+   中间 50% 高度是一条笔直的竖边，两端圆滑过渡；平边正好贴住屏幕边，平边上一道暖色亮线、屏幕边上一团淡淡的溢光，
+   眼睛往里让一点。指针移上去时滑出来、恢复圆形。裁切路径由 window.js 的 setDock 按小球大小写进 --flat / --free */
+#orb .jelly { clip-path: var(--free, none); transition: clip-path 0.45s ease; }
+#orb.docked:not(.peel) .jelly { clip-path: var(--flat, none); }
+/* 悬停剥离（原型 x-peel）：从屏幕边剥下来时先横向拉长、再回弹，0.6s；支点在远离屏幕边的一侧 */
+#orb.peeling .breath { animation: peel 0.6s cubic-bezier(0.3, 1.4, 0.5, 1); }
+#orb.peeling[data-side=r] .breath { transform-origin: 0 50%; }
+#orb.peeling[data-side=l] .breath { transform-origin: 100% 50%; }
+@keyframes peel { 0% { transform: scale(1.16, 0.9); } 40% { transform: scale(0.94, 1.05); } 70% { transform: scale(1.03, 0.98); } }
+@media (prefers-reduced-motion: reduce) { #orb.peeling .breath { animation: none; } }
+body:not(.collapsed) #orb .jelly { clip-path: none; transition: none; }
+#orb .face { transition: translate 0.45s ease; }
+#orb.docked[data-edge=r]:not(.peel) .face { translate: calc(var(--orb) * -0.073) 0; }
+#orb.docked[data-edge=l]:not(.peel) .face { translate: calc(var(--orb) * 0.073) 0; }
+#orb::before { content: ""; position: absolute; left: 75.4%; top: -22.9%; width: 29.2%; height: 145.8%; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
+  background: radial-gradient(closest-side, rgba(255, 232, 200, 0.5), rgba(255, 190, 160, 0.18) 60%, rgba(255, 190, 160, 0)); filter: blur(3px); }
+#orb[data-side=l]::before { left: -4.6%; }
+#orb.docked:not(.peel)::before { opacity: 1; }
+/* 平边上的亮线：照原型放在玻璃里面（原型 .x-rim 在 .x-glass 里），跟着玻璃一起裁切、漂浮、剥离挤压和晃动；
+   放在 #orb 上时剥离挤压把玻璃往里缩，亮线却留在原地，真机录制里看到球外面悬着一道竖线 */
+#orb .rim { position: absolute; top: 24%; height: 52%; width: 2px; border-radius: 1px; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
   background: linear-gradient(rgba(255, 252, 244, 0), #fffcf4 8%, #fffcf4 92%, rgba(255, 252, 244, 0)); }
-#orb.docked[data-edge=r]:not(.peel)::after { opacity: 1; right: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), -3px 0 9px rgba(255, 212, 150, 0.8); }
-#orb.docked[data-edge=l]:not(.peel)::after { opacity: 1; left: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), 3px 0 9px rgba(255, 212, 150, 0.8); }
+/* 亮线和溢光的位置按上一次贴的边（data-side，离开边也不清），只有透明度随贴边变：
+   位置写在「贴着」的条件里时，一滑出来亮线就跳到小球另一侧再慢慢淡出（真机录制里见过一道竖线） */
+#orb .rim { right: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), -3px 0 9px rgba(255, 212, 150, 0.8); }
+#orb[data-side=l] .rim { right: auto; left: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), 3px 0 9px rgba(255, 212, 150, 0.8); }
+#orb.docked:not(.peel) .rim { opacity: 1; }
+body:not(.collapsed) #orb .rim { display: none; }
 
 /* ───────── 悬停快捷入口（原型 .x-hvq / .x-hvb / .x-hvtip 原样，变量换成数值） ───────── */
 .x-hvq { position: absolute; inset: 0; z-index: 6; pointer-events: none; }

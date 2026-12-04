@@ -1,5 +1,6 @@
 import { activeShare } from "./attach.js";
 import { hv, hvHide } from "./hover.js";
+import { calm, jellyDragStart, jellyGrab, jellyRelease, jellySample } from "./jelly.js";
 import { mood, poke } from "./orb.js";
 import { hidePeek, peekBox } from "./peek.js";
 import {
@@ -13,6 +14,7 @@ import {
   jslog,
   LogicalPosition,
   LogicalSize,
+  listen,
   mutable,
   OVER,
   orb,
@@ -26,23 +28,166 @@ import { VC_HOLD, vcCancel, vcStart } from "./voice.js";
 import { vcPressMove, vcRelease } from "./voice-finish.js";
 import { measureCap, measureOrb } from "./window-glass.js";
 
-export let docked, tuckShift, frame, press, moveTimer;
+export let docked, tuckShift, frame, press, moveTimer, dragEndAt;
+
+/* 贴边压平（照原型 design-reference/index.html 的 flatPath，第 2377–2383 行；CSS 贴边路径第 104–111 行）：
+   路径按原型 96px 的小球写，再按实际小球大小缩放。贴边时接触侧在盒内 10% 处压成一条笔直的竖边（50% 高度），
+   两端用与圆相切的二次曲线过渡；不贴边时用同构的大路径（远大于小球，不裁任何东西），两者之间 clip-path 可以过渡。 */
+const FREE = {
+  r: "M48,-100 A150,150 0 0 # 196,-20 Q200,0 200,30 L200,66 Q200,96 196,116 A150,150 0 0 # 48,196 A150,150 0 0 # 48,-100 Z",
+  l: "M48,-100 A150,150 0 0 # -100,-20 Q-104,0 -104,30 L-104,66 Q-104,96 -100,116 A150,150 0 0 # 48,196 A150,150 0 0 # 48,-100 Z",
+};
+// 原型 flatPath(a, edge)：压平量 a ∈ [0,1]，a = 1 即贴边路径；圆弧的方向标记写成 #，缩放数字后再填
+export function flatPath(a, edge) {
+  const h = 24 * a,
+    py = 48 - h - 12 * a,
+    px = Math.sqrt(Math.max(0, 2304 - (48 - py) ** 2)),
+    qy = py + 0.49 * (48 - h - py);
+  const R = edge !== "l",
+    F = R ? 96 - 9.6 * a : 9.6 * a,
+    P = R ? 48 + px : 48 - px;
+  return `M48,0 A48,48 0 0 # ${P},${py} Q${F},${qy} ${F},${48 - h} L${F},${48 + h} Q${F},${96 - qy} ${P},${96 - py} A48,48 0 0 # 48,96 A48,48 0 0 # 48,0 Z`;
+}
+// 96px 的路径 → 实际小球大小（size 逻辑像素）的 CSS path()
+export function orbPath(d, edge, size) {
+  const k = size / 96;
+  const s = d.replace(/-?\d+(\.\d+)?(e-?\d+)?/g, (n) => String(+(+n * k).toFixed(2)));
+  return `path("${s.replaceAll("#", edge === "l" ? "0" : "1")}")`;
+}
 
 export function setDock(side) {
   docked = side;
   orb.dataset.edge = side < 0 ? "l" : side > 0 ? "r" : "";
   orb.classList.toggle("docked", !!side);
+  if (side) {
+    // 不贴边时保留上一次的边（data-side、--free）：从压平到圆形的过渡要在同一侧的同构路径之间插值，亮线也不换边
+    const e = side < 0 ? "l" : "r",
+      size = orb.offsetWidth || 72;
+    orb.dataset.side = e;
+    orb.style.setProperty("--free", orbPath(FREE[e], e, size));
+    orb.style.setProperty("--flat", orbPath(flatPath(1, e), e, size));
+  }
 }
 
+// 指针是否在小球上（pointerenter / pointerleave 记下）。滑出来以后，指针在球和屏幕边之间让出来的那一条里也算
+// （见 overPeel）。别的短动画挡掉了一次滑出 / 缩回时，滑动结束后按它补一次，免得指针已经离开、球却一直露在外面
+let inside = false;
+
+// 把小球在窗口里的圆告诉程序（收起时；展开时 r = 0 不看）。Windows 上程序据此直接读光标：
+// 指针进出小球时发 orb-hover（比网页的 pointerenter 早 1–2 帧），按下时记下时刻（越过 4px 时报 held）
+let hoverKey = "";
+export function syncHover() {
+  const r = S.open ? null : orb.getBoundingClientRect();
+  const a =
+    r && r.width ? { cx: r.left + r.width / 2, cy: r.top + r.height / 2, r: r.width / 2 } : { cx: 0, cy: 0, r: 0 };
+  const key = [a.cx, a.cy, a.r].map((v) => Math.round(v)).join();
+  if (key === hoverKey) return;
+  hoverKey = key;
+  invoke("orb_hover_watch", a).catch(() => {});
+}
+
+// CSS cubic-bezier(x1,y1,x2,y2) 缓动：按 x 二分求参数 t，返回 y
+function bezier(x1, y1, x2, y2) {
+  const c = (a, b, t) => 3 * (1 - t) ** 2 * t * a + 3 * (1 - t) * t * t * b + t ** 3;
+  return (u) => {
+    if (u <= 0) return 0;
+    if (u >= 1) return 1;
+    let lo = 0,
+      hi = 1,
+      t = u;
+    for (let i = 0; i < 24; i++) {
+      t = (lo + hi) / 2;
+      if (c(x1, x2, t) < u) lo = t;
+      else hi = t;
+    }
+    return c(y1, y2, t);
+  };
+}
+// 原型 #orb 的位置过渡：transform .6s cubic-bezier(.34,1.56,.64,1)（滑出、缩回都是它，略冲过头再回来）
+const SLIDE_MS = 600,
+  slideEase = bezier(0.34, 1.56, 0.64, 1);
+// 贴边滑出 / 缩回时窗口的移动动画：{ at 当前 x, to 目标 x, y, out 是否滑出, busy 正在挪的那一步 }
+let glide = null;
+
+async function slideTo(from, to, y, out) {
+  const g = { at: from, to, y, out, busy: null };
+  glide = g;
+  // 照浏览器的过渡：样式一改，下一次画出来时已经走了约一帧；所以第一步就挪，不先原地放一次（真机录制里滑出晚一帧）
+  const t0 = performance.now() - 1000 / 60,
+    quiet = calm();
+  while (glide === g) {
+    const u = quiet ? 1 : Math.min((performance.now() - t0) / SLIDE_MS, 1);
+    g.at = from + (to - from) * slideEase(u);
+    g.busy = appWin.setPosition(new LogicalPosition(g.at, y)).catch(() => {});
+    await g.busy;
+    if (u >= 1) break;
+    await frame();
+  }
+  if (glide !== g) return;
+  glide = null;
+  if (docked && !press && inside !== orb.classList.contains("peel")) peel(inside);
+}
+
+// 滑动还没完就要用窗口位置（展开、弹悬停小泡、拖动）：直接放到终点，或者（拖动）就地停下
+export async function stopGlide(jump = true) {
+  const g = glide;
+  if (!g) return;
+  glide = null;
+  await g.busy;
+  if (jump) await appWin.setPosition(new LogicalPosition(g.to, g.y)).catch(() => {});
+}
+export const gliding = () => !!glide;
+
+// 照原型的悬停（pointerenter / pointerleave）：滑出时整颗球露出来，离屏幕边留原型的 14px（按小球大小缩放），
+// 窗口按原型的过渡曲线滑过去；同时播一次剥离挤压（.peeling，原型 x-peel 0.6s）。滑到一半反悔就从当前位置折回
 export async function peel(out) {
   if (!docked || S.open || mutable.morphing || peekBox || hv.shown) return;
-  const p = await winPos();
-  mutable.morphing = true;
+  if (orb.classList.contains("peel") === out) return;
+  const was = orb.classList.contains("peel");
   orb.classList.toggle("peel", out);
-  try {
-    await appWin.setPosition(new LogicalPosition(p.x - docked * tuckShift() * (out ? 1 : -1), p.y));
-  } finally {
-    setTimeout(() => (mutable.morphing = false), 80);
+  if (out && !calm()) {
+    orb.classList.remove("peeling");
+    void orb.offsetWidth;
+    orb.classList.add("peeling");
+    clearTimeout(peel.t);
+    peel.t = setTimeout(() => orb.classList.remove("peeling"), SLIDE_MS);
+  }
+  let from, y, tucked;
+  if (glide) {
+    from = glide.at;
+    y = glide.y;
+    tucked = glide.out ? glide.to + docked * tuckShift() : glide.to;
+  } else {
+    const p = await winPos();
+    from = p.x;
+    y = p.y;
+    tucked = was ? p.x + docked * tuckShift() : p.x;
+  }
+  await slideTo(from, out ? tucked - docked * tuckShift() : tucked, y, out);
+}
+
+// 滑出来以后指针还算「在」：在球上，或在球和屏幕边之间让出来的那一条里（指针贴着屏幕边时，
+// 球滑开就算离开、缩回又算进来，会来回抖）
+function overPeel(e) {
+  const r = orb.getBoundingClientRect();
+  if (e.clientY < r.top || e.clientY > r.bottom) return false;
+  return docked > 0 ? e.clientX >= r.left : e.clientX <= r.right;
+}
+
+// 指针事件发生的时刻（系统收到输入时；和 performance.now() 同一时间轴）。拿不到或不合理时用现在
+function evTime(e) {
+  const now = performance.now(),
+    t = e && e.timeStamp;
+  return t > now - 500 && t <= now ? t : now;
+}
+
+// 拖动结束了却没收到松手（系统拖动时 Windows 会吞掉 pointerup）：按下状态不能留着，
+// 否则 pointerleave 看到 press 还在，贴边露出来的球就不会缩回去
+function dropStalePress() {
+  if (press && press.dragged && !press.own) {
+    clearTimeout(press.lt);
+    press = null;
+    orb.classList.remove("dragging");
   }
 }
 
@@ -132,7 +277,8 @@ export function grabBackdrop(r, a) {
 export async function expand(view) {
   if (hv.shown || hv.hiding) await hvHide();
   if (peekBox) await hidePeek();
-  // 贴边的球刚滑出来（或别的短动画）时点下去：等它停稳再展开，不要吞掉这次点击
+  // 贴边的球正在滑出 / 缩回：直接放到终点再按它换算；别的短动画时点下去：等它停稳再展开，不要吞掉这次点击
+  await stopGlide();
   for (let i = 0; mutable.morphing && i < 20; i++) await new Promise((r) => setTimeout(r, 25));
   if (mutable.morphing) {
     jslog("展开被动画挡住");
@@ -144,6 +290,8 @@ export async function expand(view) {
     return;
   }
   mutable.morphing = true;
+  hoverKey = "";
+  invoke("orb_hover_watch", { cx: 0, cy: 0, r: 0 }).catch(() => {});
   try {
     S.anchor = await winPos();
     // 贴着边：先换算成完整露出来的位置，收起时再贴回去
@@ -208,6 +356,7 @@ export async function collapse() {
   } finally {
     mutable.morphing = false;
   }
+  syncHover();
   if (S.redock) {
     S.redock = 0;
     settle();
@@ -223,6 +372,7 @@ export function focusAsk() {
 }
 
 export async function settle() {
+  dropStalePress();
   if (mutable.morphing || hv.shown) return;
   const p = await winPos();
   if (S.open) {
@@ -269,12 +419,49 @@ export function initWindow() {
   /* ───────── 窗口：收起 / 展开 / 拖动 / 贴边 ───────── */
   // 贴边：side -1 左、1 右、0 不贴。贴着时窗口有一截在屏幕外，小球外侧被裁平；指针移上去时滑出来露出整颗球
   docked = 0;
-  // 从贴边位置换算出完整露出来的位置（展开、指针移上来时用）
-  tuckShift = () => (mutable.SMALL - PAD * 2) * 0.1 + 2;
+  dragEndAt = 0;
+  // 贴边位置 → 完整露出来的位置要挪多少（展开、指针移上来时用）。照原型 dockX 与悬停位置：
+  // 贴边时小球盒子有 10% 在屏幕外（平边贴住屏幕边），滑出后盒子离屏幕边 14px（原型 96px 小球的值，按大小缩放）
+  tuckShift = () => (mutable.SMALL - PAD * 2) * (0.1 + 14 / 96);
+  inside = false;
+  glide = null;
   orb.addEventListener("pointerenter", () => {
-    if (docked && !orb.classList.contains("peel")) peel(true);
+    inside = true;
+    if (docked && !orb.classList.contains("peel") && !press) peel(true);
   });
-  orb.addEventListener("pointerleave", () => {
+  // 程序先看到指针进出小球（Windows，见 src-tauri/src/orb_drag.rs）：进来就照 pointerenter 滑出，离开就照 pointerleave
+  // 缩回（停在小球和屏幕边之间让出来的那一条里不算离开），都比网页自己的指针事件早 1–2 帧。{ on, x, y }：x、y 是光标在窗口里的位置
+  listen("orb-hover", ({ payload: h }) => {
+    if (!h) return;
+    if (h.on) {
+      if (inside || orb.matches(":hover")) return;
+      inside = true;
+      if (docked && !orb.classList.contains("peel") && !press) peel(true);
+      return;
+    }
+    if (!inside || press) return;
+    const peeled = docked && orb.classList.contains("peel");
+    if (peeled && overPeel({ clientX: h.x, clientY: h.y })) return;
+    inside = false;
+    if (peeled) peel(false);
+  });
+  addEventListener("resize", () => syncHover());
+  setTimeout(syncHover, 300);
+  orb.addEventListener("pointerleave", (e) => {
+    inside = !!docked && orb.classList.contains("peel") && overPeel(e);
+    if (!inside && docked && orb.classList.contains("peel") && !press) peel(false);
+  });
+  // 指针在让出来的那一条里，再离开它（或离开窗口）才缩回
+  window.addEventListener("pointermove", (e) => {
+    if (!inside || press || !docked || !orb.classList.contains("peel") || orb.contains(e.target)) return;
+    if (!overPeel(e)) {
+      inside = false;
+      peel(false);
+    }
+  });
+  document.documentElement.addEventListener("pointerleave", (e) => {
+    if (e.target !== document.documentElement || !inside || orb.matches(":hover")) return;
+    inside = false;
     if (docked && orb.classList.contains("peel") && !press) peel(false);
   });
   mutable.morphing = false;
@@ -286,49 +473,144 @@ export function initWindow() {
         r();
       });
     });
-  // 点住小球：移动超过 4 像素算拖动，否则算点击
+  // 点住小球：移动超过 4 像素算拖动，否则算点击。
+  // 越过 4 像素由程序判定（src-tauri/src/orb_drag.rs）：按下时就调 orb_drag_begin，程序每 2ms 看一次光标，
+  // 越过时发 orb-drag-start（真实时刻），从那一刻起挪窗口、发每一步的位移。网页自己收到越过 4px 的 pointermove
+  // 常比光标实际移动晚 30–50ms，等它再起步，弹簧里的拖动就短一截、松手回弹偏深。
+  // 程序拿不到光标位置（如 Linux Wayland）时 orb_drag_begin 报错，退回网页判定 + 系统拖动（没有弹性）
   press = null;
+  // 不再等程序：没越过就松手、转去长按说话
+  const disarm = (p) => {
+    if (p && p.arm && p.arm !== "fail" && !p.dragged) {
+      p.arm = "off";
+      invoke("orb_drag_end").catch(() => {});
+    }
+  };
+  // 开始拖动。firsts / t0：程序报来的越过那一步和时刻（交给弹簧）；sys：退回系统拖动
+  function startDrag(p, firsts, t0, sys) {
+    p.dragged = true;
+    clearTimeout(p.lt);
+    clearTimeout(p.wait);
+    S.userMoved = true;
+    stopGlide(false); // 正在滑出 / 缩回：就地停下，由拖动接管窗口
+    if (docked) {
+      orb.classList.remove("peel");
+      setDock(0);
+    }
+    orb.classList.add("dragging");
+    if (!sys) return jellyDragStart(firsts, t0);
+    // 系统拖动：没有速度，也就没有弹性；Windows 上它还会吞掉松手事件，弹簧别一直等着
+    p.own = false;
+    jellyRelease(false);
+    appWin.startDragging().catch(() => {});
+  }
   orb.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    press = { x: e.screenX, y: e.screenY, dragged: false, voice: false, lt: 0 };
+    // cx/cy：按下点在窗口里的位置（逻辑像素）；拖动时程序让光标一直按在小球的这一点上。
+    // armAt：调 orb_drag_begin 的时刻，程序报来的毫秒（at，离它开始看光标）加上它就是网页的时间轴
+    const p = (press = {
+      x: e.screenX,
+      y: e.screenY,
+      cx: e.clientX,
+      cy: e.clientY,
+      t: evTime(e),
+      dragged: false,
+      voice: false,
+      lt: 0,
+      own: true,
+      arm: "pending",
+      armAt: performance.now(),
+    });
+    jellyGrab();
     try {
       orb.setPointerCapture(e.pointerId);
     } catch (_) {}
+    invoke("orb_drag_begin", { x: p.cx, y: p.cy })
+      .then(() => {
+        if (p.arm === "pending") p.arm = "ok";
+      })
+      .catch(() => {
+        p.arm = "fail";
+        p.own = false;
+        if (press === p && p.crossed && !p.dragged && !p.voice) startDrag(p, null, 0, true);
+      });
     // 长按（收起时）：按住说话
     if (!S.open && !mutable.vc)
-      press.lt = setTimeout(() => {
-        if (press && !press.dragged) {
-          press.voice = true;
+      p.lt = setTimeout(() => {
+        if (press === p && !p.dragged) {
+          p.voice = true;
+          disarm(p);
           vcStart("press");
         }
       }, VC_HOLD);
   });
   window.addEventListener("pointermove", (e) => {
     if (press && press.voice) return vcPressMove(e);
-    if (!press || press.dragged) return;
+    if (!press || press.dragged || press.crossed) return;
     if (Math.hypot(e.screenX - press.x, e.screenY - press.y) > 4) {
-      press.dragged = true;
-      clearTimeout(press.lt);
-      S.userMoved = true;
-      if (docked) {
-        orb.classList.remove("peel");
-        setDock(0);
-      }
-      orb.classList.add("dragging");
-      appWin.startDragging().catch(() => {});
+      const p = press;
+      p.crossed = true;
+      if (p.arm === "fail") return startDrag(p, null, 0, true);
+      // 程序在看光标：等它报越过（通常已经在路上）。万一 200ms 还没来（程序那边出了问题），退回系统拖动
+      p.wait = setTimeout(() => {
+        if (press === p && !p.dragged && !p.voice) {
+          disarm(p);
+          startDrag(p, null, 0, true);
+        }
+      }, 200);
     }
+  });
+  // 程序判定越过 4 像素：{ dx, dy } 按下点到那一刻光标的位移（逻辑像素），at 那一刻（离开始看光标的毫秒）。
+  // 照原型：越过的那一步从按下算起（drag.px / drag.t 是按下时的位置和时间），算进第一次速度
+  listen("orb-drag-start", ({ payload: d }) => {
+    const p = press;
+    if (!p || !p.own || p.dragged) return;
+    if (p.voice || p.arm === "off") return void invoke("orb_drag_end").catch(() => {});
+    const now = performance.now(),
+      t = Math.min(p.armAt + (+d.at || 0), now);
+    // 第一步的间隔：程序看到的按下到越过的毫秒（held）；没有时用按下事件的 timeStamp（常晚 30–40ms，间隔偏短）
+    const dt = +d.held > 0 ? +d.held : Math.max(t - p.t, 1);
+    startDrag(p, [{ dx: +d.dx || 0, dy: +d.dy || 0, dt, t }], t);
+  });
+  // 程序拖动线程每挪一步发来的位移（逻辑像素、毫秒），at 是读到光标的时刻，按它进到弹簧对应的那一步
+  listen("orb-drag", ({ payload: d }) => {
+    const p = press;
+    if (!p || !p.own || !p.dragged) return;
+    const t = d.at === undefined ? undefined : Math.min(p.armAt + d.at, performance.now());
+    jellySample(d, t);
+  });
+  // Windows：程序发现主键已经松开（网页的松手事件丢了）
+  listen("orb-drag-end", () => {
+    if (press && press.dragged) release();
   });
   window.addEventListener("pointercancel", () => {
     if (press && press.voice && mutable.vc && mutable.vc.mode === "press") vcCancel();
-    if (press) clearTimeout(press.lt);
+    if (press && press.dragged) return release();
+    if (press) {
+      clearTimeout(press.lt);
+      clearTimeout(press.wait);
+      disarm(press);
+    }
     press = null;
   });
-  window.addEventListener("pointerup", () => {
+  window.addEventListener("pointerup", release);
+  async function release() {
     if (!press) return;
     const wasDrag = press.dragged,
-      wasVoice = press.voice;
+      wasVoice = press.voice,
+      own = press.own,
+      // 网页已经看到越过 4px、程序报的越过还在路上就松手了（极快地一甩）：不算点击，停下程序、照常吸边
+      flick = !wasDrag && !wasVoice && press.crossed;
     clearTimeout(press.lt);
+    clearTimeout(press.wait);
+    disarm(press);
     press = null;
+    if (flick) {
+      orb.classList.remove("dragging");
+      await invoke("orb_drag_end").catch(() => {});
+      dragEndAt = performance.now();
+      return settle();
+    }
     if (wasVoice) {
       orb.classList.remove("dragging");
       if (mutable.vc && mutable.vc.mode === "press") vcRelease();
@@ -338,8 +620,20 @@ export function initWindow() {
     if (!wasDrag) {
       poke();
       toggle();
+      return;
     }
-  });
+    if (!own) return jellyRelease(false); // 系统拖动：照旧等窗口停下 350ms 后吸边（onMoved）
+    // 松手：照原型（pointerup 时 drag = null、马上开始落定晃动）先停掉速度拉伸、开始晃动，
+    // 再等程序停止跟随，马上吸边、记住位置（照原型：松手即吸附）
+    jellyRelease(true);
+    try {
+      await invoke("orb_drag_end");
+    } catch (_) {}
+    dragEndAt = performance.now();
+    clearTimeout(moveTimer);
+    for (let i = 0; mutable.morphing && i < 20; i++) await new Promise((r) => setTimeout(r, 25)); // 贴边滑出等短动画
+    settle();
+  }
   orb.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -353,7 +647,13 @@ export function initWindow() {
   // 拖完停下 350ms 后：贴边吸附 + 记住位置
   moveTimer = 0;
   appWin.onMoved(() => {
-    if (mutable.morphing || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出来露脸、弹出小泡不算拖动
+    if (mutable.morphing || glide || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出 / 缩回、弹出小泡不算拖动
+    // 自己接管的拖动：松手时已经吸过边；拖动中和刚松手时程序挪窗口发来的 moved 不再重复处理
+    if ((press && press.own) || performance.now() - (dragEndAt || -1e9) < 300) {
+      if (S.open) $("#card").classList.remove("glassy");
+      return;
+    }
+    dropStalePress(); // 系统拖动的松手事件被吞了：窗口在动就说明按下已经交给系统，不再留着
     orb.classList.remove("dragging");
     if (S.open) $("#card").classList.remove("glassy"); // 窗口挪了，底图对不上了
     clearTimeout(moveTimer);
