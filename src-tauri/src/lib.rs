@@ -67,6 +67,7 @@ macro_rules! floatball_commands {
             commands::capture::capture_shared,
             commands::capture::open_screen_privacy,
             commands::capture::backdrop,
+            commands::capture::lens_backdrop,
             commands::capture::read_text_file,
             commands::window::show_context_menu,
             commands::window::ctx_act,

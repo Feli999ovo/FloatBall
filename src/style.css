@@ -38,9 +38,10 @@ body.resizing #app { visibility: hidden; }
 /* 裁成胶囊形：缩回小球的途中，玻璃边两头不能再缩，会比底宽出一截，不裁就露出一个空心的圈 */
 .cap { position: absolute; inset: 0; pointer-events: none; overflow: hidden; border-radius: 99px; opacity: 0; transition: opacity 0.15s 0.3s; }
 body:not(.collapsed) .cap { opacity: 1; transition: opacity 0.1s; }
-/* 胶囊的材质（照原型 core = 0 的「清透胶囊」）：身后桌面 ×0.9，下半部再最多暗 13%；细边：1px 亮顶边 + 淡底边 + 很淡的深色内边 */
+/* 胶囊的材质（照原型 core = 0 的「清透胶囊」，lens.js renderCap 逐像素折射展开时截的桌面底图；拿不到底图时用原型的纯色 #1a1640）。
+   细边（照原型 .x-thick--c）：1px 亮顶边 + 淡底边 + 很淡的深色内边，画在透镜上面 */
+.cap-lens { position: absolute; inset: calc(var(--orb) * 0.05); width: calc(100% - var(--orb) * 0.1); height: calc(100% - var(--orb) * 0.1); border-radius: 99px; display: block; }
 .cap-body { position: absolute; inset: calc(var(--orb) * 0.05); border-radius: 99px;
-  background: linear-gradient(180deg, rgba(2, 2, 8, var(--capk, 0.3)) 0%, rgba(2, 2, 8, var(--capk, 0.3)) 50%, rgba(2, 2, 8, calc(var(--capk, 0.3) + 0.11)) 100%); /* --capk：身后越亮越深（app.js 的 measureCap） */
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -1px 0 rgba(255, 255, 255, 0.28), inset 0 0 3.2px 2px rgba(20, 10, 60, 0.14); }
 /* 玻璃边：素材里自带输入框那一圈轮廓。两头（左边含眼睛的位置和输入框的左端）不变形，只拉伸中间的直线段。 */
 .cap-glass { position: absolute; inset: 0; border: solid transparent; border-width: 0 calc(var(--orb) * 0.595) 0 calc(var(--orb) * 0.982);
@@ -56,37 +57,61 @@ body.calm #orb.sharing .share-arc { animation: none; }
 .float, .breath { width: 100%; height: 100%; position: relative; }
 .float { animation: float 4.8s ease-in-out infinite; }
 .breath { animation: breath 3.6s ease-in-out infinite; transition: transform 0.4s var(--spring); }
-@keyframes float { 50% { transform: translateY(-3px); } }
-@keyframes breath { 50% { transform: scale(1.025, 0.985); } }
-/* 玻璃球的材质（照原型）：原型用整张壁纸做逐像素透镜折射，再按 1−0.372·(1−r²) 把中心压暗、向深海军蓝 #0E1030 偏 15%·(1−r)；
-   外加 .x-shade 一层 15% 的暗底和 .x-thick 的深色边带。程序窗口本身是透明的，桌面直接透过来，这里用同样曲线的半透明层叠出同样的明暗，
-   所以球不再是实心的墨色，而是透出身后桌面的玻璃。 */
-.body { position: absolute; inset: 2.5%; border-radius: 50%;
-  background:
-    radial-gradient(closest-side, rgba(8, 8, 24, var(--orbk, 0.12)) 0%, rgba(8, 8, 24, calc(var(--orbk, 0.12) * 0.6)) 80%, transparent 100%), /* 身后亮时加深（measureOrb） */
-    radial-gradient(closest-side, transparent 72%, rgba(20, 10, 60, 0.35) 89%, rgba(20, 10, 60, 0.35) 100%),
-    radial-gradient(closest-side, rgba(4, 5, 15, 0.47) 0%, rgba(4, 4, 12, 0.42) 25%, rgba(3, 4, 11, 0.33) 50%, rgba(2, 2, 7, 0.2) 75%, rgba(2, 2, 6, 0.08) 92%, transparent 100%),
-    radial-gradient(closest-side, rgba(0, 0, 0, 0.15) 65%, transparent);
-  transition: background 0.5s, opacity 0.15s 0.22s; }
-/* 厚水晶的细节（照原型 .x-disp / .x-hl / .x-caus）：色散细线、左上新月高光、右下一点暖白焦散 */
-.body .disp { position: absolute; inset: 2px; border-radius: inherit; padding: 1.5px; opacity: 0.55;
+/* 漂浮、呼吸照原型 x-float / x-breath：96 像素的球上浮 5px（按 --orb 等比）、整体放大 1.03 */
+@keyframes float { 50% { transform: translateY(calc(var(--orb) * -5 / 96)); } }
+@keyframes breath { 50% { transform: scale(1.03); } }
+/* 玻璃球的材质（照原型）：原型 .x-shade 的层叠 —— 15% 暗底（.shade = .x-shade i）→ 逐像素透镜画布（.lens = .x-refr 里的 canvas，
+   lens.js renderOrb：中心压暗 1−0.372·(1−r²)、向深海军蓝 #0E1030 偏 15%·(1−r)、Fresnel 混入程序化房间反射）→ 焦散 .caus →
+   厚水晶 .thick（深色边带 + 色散细线 .disp + 左上新月高光 .hl）。透镜的「身后」是程序截的球周围那块桌面（lens_backdrop），
+   折射进球里；拿不到（macOS 没授权、老系统）时退回原型的纯色 #1a1640，即深海军蓝内核。 */
+.shade { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.15) 65%, transparent); transition: opacity 0.15s 0.22s; }
+.body { position: absolute; inset: 2.5%; border-radius: 50%; transform: scale(1.02, 0.97); transition: opacity 0.15s 0.22s; }
+/* 原型的玻璃图 .x-oimg 是 scale(1.02,.97)，折射层 .x-srf 每帧照抄它的 transform：透镜、厚边和玻璃图一起压成略扁的椭圆（暗底 .shade 不压） */
+.body .lens { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; border-radius: 50%; opacity: 1; transition: opacity 0.5s; }
+.body .thick { position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(closest-side, transparent 72%, rgba(20, 10, 60, 0.35) 89%, rgba(20, 10, 60, 0.35) 100%); }
+/* 厚水晶的细节（照原型 .x-disp / .x-hl / .x-caus）：色散细线、左上新月高光、右下一点暖白焦散。
+   原型的像素值是 96 像素球上的，这里按 --orb / 96 等比换算（透镜里的反射也是按半径等比的），球改成 96 时就和原型一样 */
+.body .disp { position: absolute; inset: calc(var(--orb) * 2 / 96); border-radius: inherit; padding: calc(var(--orb) * 1.5 / 96); opacity: 0.55;
   background: conic-gradient(from 45deg, transparent 20deg, #00e6ff 55deg, #9a50ff 80deg, #ff3cc8 105deg, #ffb43c 130deg, transparent 165deg 200deg, #00e6ff 235deg, #9a50ff 260deg, #ff3cc8 285deg, #ffb43c 310deg, transparent 345deg);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
-.body .hl { position: absolute; inset: 1.5px; border-radius: 50%; border-top: 3px solid rgba(255, 255, 255, 0.95); transform: rotate(-30deg);
+.body .hl { position: absolute; inset: calc(var(--orb) * 1.5 / 96); border-radius: 50%; border-top: calc(var(--orb) * 3 / 96) solid rgba(255, 255, 255, 0.95); transform: rotate(-30deg);
   -webkit-mask: conic-gradient(#000, transparent 40deg 320deg, #000); mask: conic-gradient(#000, transparent 40deg 320deg, #000); }
-.body .hl::before { content: ""; position: absolute; inset: 0; border-radius: 50%; border-top: 10px solid #fff; filter: blur(4px); opacity: 0.35; }
+.body .hl::before { content: ""; position: absolute; inset: 0; border-radius: 50%; border-top: calc(var(--orb) * 10 / 96) solid #fff; filter: blur(calc(var(--orb) * 4 / 96)); opacity: 0.35; }
 .body .caus { position: absolute; right: 22%; bottom: 21%; width: calc(var(--orb) * 0.1875); height: calc(var(--orb) * 0.094); border-radius: 50%;
-  background: radial-gradient(closest-side, #fff8ec 60%, rgba(255, 232, 200, 0.85) 85%, rgba(255, 225, 190, 0)); filter: blur(3px); opacity: 0.85; transform: rotate(-30deg); }
-.glass { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; transition: opacity 0.15s 0.22s; }
+  background: radial-gradient(closest-side, #fff8ec 60%, rgba(255, 232, 200, 0.85) 85%, rgba(255, 225, 190, 0)); filter: blur(calc(var(--orb) * 3 / 96)); opacity: 0.85; transform: rotate(-30deg); }
+.glass { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; transform: scale(1.02, 0.97); transition: opacity 0.15s 0.22s; }
+/* 原型整个玻璃球（玻璃图、琥珀光、眼睛）是 mix-blend-mode: screen 叠在透镜上的（#orb{mix-blend-mode:screen}）。
+   orb.png 是把原型的黑底图换成透明底（α = 最亮通道），普通叠加在亮的透镜上会比 screen 暗：差 = 底色 ×（α − 颜色），
+   左上窗户反射、边缘一圈暗了约 20。用 screen 叠就和原型逐像素一样；透镜外面（窗口透明处）screen 退化成普通叠加，不变 */
+.glass, .face, .amb { mix-blend-mode: screen; }
 /* 展开后小球自己的底和玻璃让位给胶囊的 */
-body:not(.collapsed) #orb .body, body:not(.collapsed) #orb .glass { opacity: 0; transition: opacity 0.15s 0.1s; }
+body:not(.collapsed) #orb .shade, body:not(.collapsed) #orb .body, body:not(.collapsed) #orb .glass { opacity: 0; transition: opacity 0.15s 0.1s; }
 body:not(.collapsed) #orb .float, body:not(.collapsed) #orb .breath { animation: none; }
 .face { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; transform: scale(var(--k, 1)); pointer-events: none; --c: var(--eye); }
 .face > * { position: absolute; transition: all 0.42s var(--spring); }
-.eye { width: 9px; height: 21px; top: 25px; /* 眼睛按 72 像素的小球画，别的大小靠 .face 整体缩放 */ border-radius: 99px; background: var(--c);
-  box-shadow: 0 0 6px var(--eye-near, #ffd9a8), 0 0 14px var(--eye-glow); transform: translate(var(--lx, 0), var(--ly, 0)); }
-.eye.l { left: 23px; } .eye.r { left: 40px; }
+.eye { width: 9.07px; height: 21.17px; top: 23.17px; /* 眼睛按 72 像素的小球画，别的大小靠 .face 整体缩放；待机的大小和位置照原型 .x-e（80 像素脸 ×1.2 = 96，这里 ×0.9） */ border-radius: 99px; background: var(--c);
+  box-shadow: 0 0 5.4px var(--eye-near, #ffd9a8), 0 0 14.4px var(--eye-far, rgba(255, 170, 90, 0.55)); transform: translate(var(--lx, 0), var(--ly, 0)); }
+.eye.l { left: 22.01px; } .eye.r { left: 40.91px; }
+/* 眼睛后面的柔和暗晕（照原型 .x-halo）：在 .face 外面（.face 是 screen 叠加，暗色叠不上去），两只眼睛的包围盒外扩（宽 +30、高 +24，最小 18×14，都是 96 像素球上的屏幕像素，这里按 72 换算 ×0.75），
+   放在透镜之上、眼睛之下，跟着视线走；球上满强度，胶囊上 .45，睡觉 ×.6。原型每帧量眼睛的包围盒，这里按各状态的眼睛尺寸写死 */
+.hbox { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; transform: scale(var(--k, 1)); pointer-events: none; }
+.halo { position: absolute; transition: all 0.42s var(--spring); --ew: 27.97px; --eh: 21.17px; --ecy: 33.75px; border-radius: 50%; pointer-events: none;
+  width: calc(max(var(--ew), 13.5px) + 22.5px); height: calc(max(var(--eh), 10.5px) + 18px);
+  left: calc(36px - (max(var(--ew), 13.5px) + 22.5px) / 2); top: calc(var(--ecy) - (max(var(--eh), 10.5px) + 18px) / 2);
+  background: radial-gradient(closest-side, rgba(10, 8, 34, 0.55), rgba(10, 8, 34, 0.3) 55%, rgba(10, 8, 34, 0)); filter: blur(3px);
+  transform: translate(var(--lx, 0), var(--ly, 0)); }
+.s-curious .halo { --eh: 23px; --ecy: 34.5px; }
+.s-listen .halo { --eh: 17px; --ecy: 34.5px; }
+.s-think .halo { --ew: 19.7px; --eh: 2.7px; --ecy: 28.5px; }
+.s-done .halo { --ew: 19.7px; --eh: 6.3px; }
+.s-work .halo { --eh: 6px; --ecy: 34px; }
+.s-wait .halo { --ecy: 32.5px; }
+.s-feed .halo { --eh: 24px; --ecy: 34px; }
+.s-sleep .halo { --eh: 3px; opacity: 0.6; }
+body:not(.collapsed) .halo { opacity: 0.45; }
 .arc { top: 30px; width: 16px; height: 8px; opacity: 0; }
 .arc path { stroke: var(--c); stroke-width: 2.8; fill: none; stroke-linecap: round; }
 .arc.l { left: 20px; } .arc.r { left: 37px; }
@@ -102,7 +127,7 @@ body:not(.collapsed) #orb .float, body:not(.collapsed) #orb .breath { animation:
 
 /* 待机：偶尔眨眼 */
 .s-idle .eye { animation: blink 5.5s infinite; }
-@keyframes blink { 0%, 93%, 100% { height: 21px; top: 25px; } 95% { height: 3px; top: 34px; } }
+@keyframes blink { 0%, 93%, 100% { height: 21.17px; top: 23.17px; } 95% { height: 3px; top: 32.25px; } }
 /* 好奇（鼠标靠近） */
 .s-curious .eye { height: 23px; top: 23px; }
 .s-curious .breath { transform: scale(1.04); }
@@ -132,7 +157,7 @@ body:not(.collapsed) #orb .float, body:not(.collapsed) #orb .breath { animation:
 .s-error .face { --c: #ffd9e0; }
 .s-error .eye.l { transform: translate(1px, 5px) rotate(-14deg) scale(0.7); }
 .s-error .eye.r { transform: translate(0, -2px) rotate(14deg) scale(1.1); }
-.s-error .body { background: radial-gradient(closest-side, transparent 72%, rgba(90, 20, 50, 0.4) 89%, rgba(90, 20, 50, 0.4) 100%), radial-gradient(closest-side, rgba(80, 20, 44, 0.5), rgba(60, 14, 34, 0.3) 60%, transparent 100%); }
+.s-error .body .thick { background: radial-gradient(closest-side, transparent 72%, rgba(90, 20, 50, 0.4) 89%, rgba(90, 20, 50, 0.4) 100%), radial-gradient(closest-side, rgba(80, 20, 44, 0.5), rgba(60, 14, 34, 0.3) 60%, transparent 100%); }
 .s-error .breath { animation: wobble 1.6s ease-in-out infinite; }
 @keyframes wobble { 25% { transform: rotate(-5deg); } 75% { transform: rotate(5deg); } }
 /* 需要确认（原型 .s-confirm）：琥珀色光晕一明一暗、眼睛变暖色一大一小、左右晃 */
@@ -194,8 +219,9 @@ html.calm #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; }
 /* 睡觉 */
 .s-sleep .eye { height: 3px; top: 34px; opacity: 0.75; }
 .s-sleep .breath { animation: breath 6s ease-in-out infinite; }
-/* 原型睡觉时折射层降到一半：桌面透得更少，球更暗 */
-.s-sleep .body { background: radial-gradient(closest-side, transparent 72%, rgba(20, 10, 60, 0.35) 89%, rgba(20, 10, 60, 0.35) 100%), radial-gradient(closest-side, rgba(10, 10, 32, 0.6), rgba(10, 10, 30, 0.5) 60%, rgba(8, 8, 24, 0.3) 92%, transparent 100%); }
+/* 原型睡觉时折射层降到一半（#orb.s-sleep~.x-shade .x-refr{opacity:.5}），玻璃图压暗（.s-sleep .x-oimg{filter:brightness(.55)}） */
+.s-sleep .body .lens { opacity: 0.5; }
+.s-sleep .glass { filter: brightness(0.55); }
 /* 被戳 */
 #orb.poke .breath { animation: poke 0.45s var(--spring); }
 @keyframes poke { 30% { transform: scale(1.12, 0.86); } 60% { transform: scale(0.95, 1.06); } }
@@ -584,7 +610,7 @@ html.calm .x-hvb, html.calm .x-hvq.on .x-hvb { transition: opacity .12s linear, 
 @keyframes vcglow { 50% { box-shadow: 0 0 0 1px rgba(255, 214, 160, 0.8), 0 0 24px rgba(255, 170, 90, 0.9); } }
 /* 录音时眼睛跟着音量变高变矮 */
 /* 原型 #orb.x-vc-rec .x-e：录音时眼睛回到平时的形状（不用「聆听」的矮眼睛），只跟着音量拉伸 */
-body.vc-rec .eye { height: 21px; top: 25px; transform: translate(var(--lx, 0), var(--ly, 0)) scaleY(var(--vc-l, 1)); transition: transform 60ms linear; animation: none; }
+body.vc-rec .eye { height: 21.17px; top: 23.17px; transform: translate(var(--lx, 0), var(--ly, 0)) scaleY(var(--vc-l, 1)); transition: transform 60ms linear; animation: none; }
 body.vc-eh .eye { transform: translate(var(--lx, 0), var(--ly, 0)) scaleY(0.35); transition: transform 0.12s; }
 #vcRip { position: fixed; left: 0; top: 0; z-index: 4; width: 0; height: 0; pointer-events: none; opacity: 0; transition: opacity 0.2s; }
 #vcRip.on { opacity: 1; }

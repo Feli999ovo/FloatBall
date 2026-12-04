@@ -108,6 +108,11 @@ export const commands = {
 	openScreenPrivacy: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_screen_privacy", undefined, options),
 	/**  卡片的毛玻璃底图（见 capture::backdrop_at）。拿不到就返回空，前端用不透明的底。 */
 	backdrop: (px: number, py: number, x: number, y: number, w: number, h: number, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("backdrop", { px, py, x, y, w, h }, options),
+	/**
+	 *  小球透镜的底图：截球心周围一块（x、y、w、h，物理像素），窗口矩形（wx、wy、ww、wh）以外的指纹等于 known_sig 时
+	 *  只回指纹不回图。截图时窗口临时设成不进截图（约 50 毫秒），用户自己的屏幕上看不出来。拿不到就返回空，前端用原型的纯色底
+	 */
+	lensBackdrop: (x: number, y: number, w: number, h: number, wx: number, wy: number, ww: number, wh: number, knownSig: number | null, options?: InvokeOptions) => __TAURI_INVOKE<LensShot_Serialize | null>("lens_backdrop", { x, y, w, h, wx, wy, ww, wh, knownSig }, options),
 	readTextFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<TextFile>("read_text_file", { path }, options),
 	showContextMenu: (sharing: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("show_context_menu", { sharing }, options),
 	/**  菜单里点了一项（或点别处、Esc 关掉时 id 为空） */
@@ -416,6 +421,29 @@ export type Hover_Serialize = {
 	/**  停多久后弹出（毫秒）：快 200、中 350、慢 600 */
 	delay: number,
 	order: HoverItem[],
+};
+
+/**  透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图 */
+export type LensShot = LensShot_Serialize | LensShot_Deserialize;
+
+/**  透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图 */
+export type LensShot_Deserialize = {
+	url?: string | null,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	sig: number,
+};
+
+/**  透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图 */
+export type LensShot_Serialize = {
+	url: string | null,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	sig: number,
 };
 
 export type Limits = Limits_Serialize | Limits_Deserialize;
