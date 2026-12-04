@@ -57,8 +57,9 @@ body.calm #orb.sharing .share-arc { animation: none; }
 .float, .breath { width: 100%; height: 100%; position: relative; }
 .float { animation: float 4.8s ease-in-out infinite; }
 .breath { animation: breath 3.6s ease-in-out infinite; transition: transform 0.4s var(--spring); }
-@keyframes float { 50% { transform: translateY(-3px); } }
-@keyframes breath { 50% { transform: scale(1.025, 0.985); } }
+/* 漂浮、呼吸照原型 x-float / x-breath：96 像素的球上浮 5px（按 --orb 等比）、整体放大 1.03 */
+@keyframes float { 50% { transform: translateY(calc(var(--orb) * -5 / 96)); } }
+@keyframes breath { 50% { transform: scale(1.03); } }
 /* 玻璃球的材质（照原型）：原型 .x-shade 的层叠 —— 15% 暗底（.shade = .x-shade i）→ 逐像素透镜画布（.lens = .x-refr 里的 canvas，
    lens.js renderOrb：中心压暗 1−0.372·(1−r²)、向深海军蓝 #0E1030 偏 15%·(1−r)、Fresnel 混入程序化房间反射）→ 焦散 .caus →
    厚水晶 .thick（深色边带 + 色散细线 .disp + 左上新月高光 .hl）。透镜的「身后」是程序截的球周围那块桌面（lens_backdrop），
@@ -91,13 +92,13 @@ body:not(.collapsed) #orb .shade, body:not(.collapsed) #orb .body, body:not(.col
 body:not(.collapsed) #orb .float, body:not(.collapsed) #orb .breath { animation: none; }
 .face { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; transform: scale(var(--k, 1)); pointer-events: none; --c: var(--eye); }
 .face > * { position: absolute; transition: all 0.42s var(--spring); }
-.eye { width: 9px; height: 21px; top: 25px; /* 眼睛按 72 像素的小球画，别的大小靠 .face 整体缩放 */ border-radius: 99px; background: var(--c);
+.eye { width: 9.07px; height: 21.17px; top: 23.17px; /* 眼睛按 72 像素的小球画，别的大小靠 .face 整体缩放；待机的大小和位置照原型 .x-e（80 像素脸 ×1.2 = 96，这里 ×0.9） */ border-radius: 99px; background: var(--c);
   box-shadow: 0 0 5.4px var(--eye-near, #ffd9a8), 0 0 14.4px var(--eye-far, rgba(255, 170, 90, 0.55)); transform: translate(var(--lx, 0), var(--ly, 0)); }
-.eye.l { left: 23px; } .eye.r { left: 40px; }
+.eye.l { left: 22.01px; } .eye.r { left: 40.91px; }
 /* 眼睛后面的柔和暗晕（照原型 .x-halo）：在 .face 外面（.face 是 screen 叠加，暗色叠不上去），两只眼睛的包围盒外扩（宽 +30、高 +24，最小 18×14，都是 96 像素球上的屏幕像素，这里按 72 换算 ×0.75），
    放在透镜之上、眼睛之下，跟着视线走；球上满强度，胶囊上 .45，睡觉 ×.6。原型每帧量眼睛的包围盒，这里按各状态的眼睛尺寸写死 */
 .hbox { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; transform: scale(var(--k, 1)); pointer-events: none; }
-.halo { position: absolute; transition: all 0.42s var(--spring); --ew: 26px; --eh: 21px; --ecy: 35.5px; border-radius: 50%; pointer-events: none;
+.halo { position: absolute; transition: all 0.42s var(--spring); --ew: 27.97px; --eh: 21.17px; --ecy: 33.75px; border-radius: 50%; pointer-events: none;
   width: calc(max(var(--ew), 13.5px) + 22.5px); height: calc(max(var(--eh), 10.5px) + 18px);
   left: calc(36px - (max(var(--ew), 13.5px) + 22.5px) / 2); top: calc(var(--ecy) - (max(var(--eh), 10.5px) + 18px) / 2);
   background: radial-gradient(closest-side, rgba(10, 8, 34, 0.55), rgba(10, 8, 34, 0.3) 55%, rgba(10, 8, 34, 0)); filter: blur(3px);
@@ -126,7 +127,7 @@ body:not(.collapsed) .halo { opacity: 0.45; }
 
 /* 待机：偶尔眨眼 */
 .s-idle .eye { animation: blink 5.5s infinite; }
-@keyframes blink { 0%, 93%, 100% { height: 21px; top: 25px; } 95% { height: 3px; top: 34px; } }
+@keyframes blink { 0%, 93%, 100% { height: 21.17px; top: 23.17px; } 95% { height: 3px; top: 32.25px; } }
 /* 好奇（鼠标靠近） */
 .s-curious .eye { height: 23px; top: 23px; }
 .s-curious .breath { transform: scale(1.04); }
@@ -609,7 +610,7 @@ html.calm .x-hvb, html.calm .x-hvq.on .x-hvb { transition: opacity .12s linear, 
 @keyframes vcglow { 50% { box-shadow: 0 0 0 1px rgba(255, 214, 160, 0.8), 0 0 24px rgba(255, 170, 90, 0.9); } }
 /* 录音时眼睛跟着音量变高变矮 */
 /* 原型 #orb.x-vc-rec .x-e：录音时眼睛回到平时的形状（不用「聆听」的矮眼睛），只跟着音量拉伸 */
-body.vc-rec .eye { height: 21px; top: 25px; transform: translate(var(--lx, 0), var(--ly, 0)) scaleY(var(--vc-l, 1)); transition: transform 60ms linear; animation: none; }
+body.vc-rec .eye { height: 21.17px; top: 23.17px; transform: translate(var(--lx, 0), var(--ly, 0)) scaleY(var(--vc-l, 1)); transition: transform 60ms linear; animation: none; }
 body.vc-eh .eye { transform: translate(var(--lx, 0), var(--ly, 0)) scaleY(0.35); transition: transform 0.12s; }
 #vcRip { position: fixed; left: 0; top: 0; z-index: 4; width: 0; height: 0; pointer-events: none; opacity: 0; transition: opacity 0.2s; }
 #vcRip.on { opacity: 1; }
