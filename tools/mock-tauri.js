@@ -544,6 +544,10 @@
           });
         if (st.captureError) throw st.captureError;
         return view().lead_vision ? image : null;
+      case "share_probe":
+        (st.probes ||= []).push(a.target);
+        if (st.probeError) throw st.probeError;
+        return { sig: (st.sig || []).slice(), x: 200, y: 100, w: 1200, h: 800 };
       case "open_screen_privacy":
         st.screenPrivacyOpened = true;
         return null;
@@ -1108,6 +1112,30 @@
     },
     // 与真实 @tauri-apps/api 一致：currentMonitor 是 window 模块的函数，不是窗口对象的方法
     window: {
+      // 别的窗口（共享控制胶囊 sharecap）：只记下被摆到哪、显没显示
+      Window: {
+        getByLabel: async (label) => {
+          const w = ((st.wins ||= {})[label] ||= { shown: false, pos: null, size: null, log: [] });
+          return {
+            setSize: async (s) => {
+              w.size = { w: s.width, h: s.height };
+              w.log.push(["size", s.width, s.height]);
+            },
+            setPosition: async (p) => {
+              w.pos = { x: p.x, y: p.y };
+              w.log.push(["pos", p.x, p.y]);
+            },
+            show: async () => {
+              w.shown = true;
+              w.log.push(["show"]);
+            },
+            hide: async () => {
+              w.shown = false;
+              w.log.push(["hide"]);
+            },
+          };
+        },
+      },
       getCurrentWindow: () => win,
       currentMonitor: () => (st.monitorFails ? Promise.reject(new Error("no monitor")) : win._mon()),
     },

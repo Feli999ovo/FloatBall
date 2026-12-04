@@ -109,6 +109,34 @@ pub async fn capture_shared(
     Ok(Some(image))
 }
 
+/// 自动提问：看一眼共享的内容有没有变（缩成 32×18 的灰度，不编码、不外传）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub async fn share_probe(
+    app: AppHandle,
+    target: capture::Target,
+) -> Result<capture::SharePeek, AppError> {
+    check_permission()?;
+    // 小球和共享胶囊自己一直在动：共享整个屏幕时把它们那块涂黑
+    let own: Vec<(i32, i32, u32, u32)> = ["main", "sharecap"]
+        .iter()
+        .filter_map(|label| {
+            let w = app.get_webview_window(label)?;
+            if !w.is_visible().unwrap_or(false) {
+                return None;
+            }
+            let p = w.outer_position().ok()?;
+            let s = w.outer_size().ok()?;
+            Some((p.x, p.y, s.width, s.height))
+        })
+        .collect();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || capture::peek(target, &own))
+            .await
+            .map_err(|e| e.to_string())??,
+    )
+}
+
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn open_screen_privacy() -> Result<(), String> {

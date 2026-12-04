@@ -68,7 +68,8 @@ export async function send(textArg) {
     toast("最多排队 3 条消息");
     return;
   }
-  const share = c.busy ? null : activeShare(c);
+  let share = c.busy ? null : activeShare(c);
+  if (share?.paused) share = null; // 暂停共享：这次不截图，照常回答
   const draft = ask.value;
   let shared;
   if (share) {

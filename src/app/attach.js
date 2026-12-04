@@ -1,6 +1,7 @@
 import { errorMessage, isScreenPermission } from "../error-message.js";
 import { mood } from "./orb.js";
 import { peekBox, showPeek } from "./peek.js";
+import { capStop, syncCap } from "./sharecap.js";
 import { $, appWin, ask, invoke, orb, S, T } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
@@ -72,11 +73,50 @@ export function syncShare() {
   const share = activeShare(S.conv);
   orb.classList.toggle("sharing", [...sharingConvs.keys()].some(activeShare));
   $("#shareBanner").hidden = !share || $("#vChat").hidden;
-  $("#shareName").textContent = share ? "正在共享：" + share.title : "";
+  $("#shareName").textContent = share ? (share.paused ? "已暂停：" : "正在共享：") + share.title : "";
+  syncCap();
+}
+
+// 共享了多久（照原型药丸上的「共享中 · 备忘录 0:12」）：暂停期间不走
+export function shareElapsed(share) {
+  return SHARE_MS - (share.paused ? share.left : share.until - Date.now());
+}
+
+// 暂停 / 继续（照原型 shPause）：暂停时提问不截图、自动提问停下、10 分钟的计时也停住，继续后接着算
+export function pauseShare(conv) {
+  const share = sharingConvs.get(conv);
+  if (!share) return;
+  if (share.paused) {
+    share.paused = false;
+    share.until = Date.now() + share.left;
+    share.timer = setTimeout(() => stopSharing(conv, true), share.left);
+  } else {
+    clearTimeout(share.timer);
+    share.left = Math.max(0, share.until - Date.now());
+    share.until = Infinity;
+    share.paused = true;
+  }
+  syncShare();
+}
+
+export function startSharing(conv, source) {
+  const timer = setTimeout(() => stopSharing(conv, true), SHARE_MS);
+  sharingConvs.set(conv, {
+    target: source.target,
+    title: source.title,
+    until: Date.now() + SHARE_MS,
+    timer,
+    paused: false,
+    left: 0,
+    mode: "ask", // ask = 我问才看；auto = 自动提问（画面变了就按 instr 自动问一次）
+    instr: "",
+  });
+  syncShare();
 }
 
 export function stopSharing(conv, expired = false) {
   clearTimeout(sharingConvs.get(conv)?.timer);
+  capStop(conv);
   sharingConvs.delete(conv);
   syncShare();
   if (!expired) toast("已停止共享");
@@ -142,8 +182,7 @@ export async function toggleShare() {
       b.appendChild(title);
       b.onclick = () => {
         if (!visible()) return;
-        const timer = setTimeout(() => stopSharing(conv, true), SHARE_MS);
-        sharingConvs.set(conv, { target: source.target, title: source.title, until: Date.now() + SHARE_MS, timer });
+        startSharing(conv, source);
         shareList.replaceChildren();
         closeShareView();
       };

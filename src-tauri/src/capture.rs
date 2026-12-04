@@ -245,6 +245,75 @@ pub fn capture_monitor(id: u32) -> Result<String, String> {
     encode(DynamicImage::ImageRgba8(img))
 }
 
+/// 自动提问用：看一眼共享的内容，缩成 PEEK_W×PEEK_H 的灰度（不编码、不保存、不外传），
+/// 前端拿两次的差别判断画面变没变。x、y、w、h 是被看的窗口 / 屏幕在桌面上的位置（物理像素），眼睛瞥向它。
+#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
+#[derive(serde::Serialize, Debug)]
+pub struct SharePeek {
+    pub sig: Vec<u8>,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+pub const PEEK_W: u32 = 32;
+pub const PEEK_H: u32 = 18;
+
+/// own：本程序自己的窗口（小球、共享胶囊，物理像素）。共享整个屏幕时它们一直在动（眼睛、光弧、计时），
+/// 先涂黑再比，不然画面永远「在变」
+pub fn peek(target: Target, own: &[(i32, i32, u32, u32)]) -> Result<SharePeek, String> {
+    match target {
+        Target::Window { key } => {
+            let unavailable = || WINDOW_UNAVAILABLE.to_string();
+            let windows = xcap::Window::all().map_err(|_| unavailable())?;
+            let window = find_window(windows, key, window_key)
+                .filter(|_| key.pid != std::process::id())
+                .ok_or_else(unavailable)?;
+            if window.is_minimized().unwrap_or(true) {
+                return Err(unavailable());
+            }
+            let img = window.capture_image().map_err(|_| unavailable())?;
+            let (x, y) = (window.x().unwrap_or(0), window.y().unwrap_or(0));
+            Ok(signature(img, x, y, &[]))
+        }
+        Target::Screen { id } => {
+            let monitor = xcap::Monitor::all()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|m| m.id().ok() == Some(id))
+                .ok_or("找不到共享的屏幕")?;
+            let (x, y) = (monitor.x().unwrap_or(0), monitor.y().unwrap_or(0));
+            let img = monitor.capture_image().map_err(|e| e.to_string())?;
+            Ok(signature(img, x, y, own))
+        }
+    }
+}
+
+pub fn signature(
+    mut img: image::RgbaImage,
+    x: i32,
+    y: i32,
+    own: &[(i32, i32, u32, u32)],
+) -> SharePeek {
+    let (w, h) = img.dimensions();
+    for &(ox, oy, ow, oh) in own {
+        let (l, t) = ((ox - x).clamp(0, w as i32), (oy - y).clamp(0, h as i32));
+        let r = (ox - x).saturating_add(ow as i32).clamp(0, w as i32);
+        let b = (oy - y).saturating_add(oh as i32).clamp(0, h as i32);
+        for py in t..b {
+            for px in l..r {
+                img.put_pixel(px as u32, py as u32, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+    }
+    let sig = DynamicImage::ImageRgba8(img)
+        .resize_exact(PEEK_W, PEEK_H, FilterType::Triangle)
+        .to_luma8()
+        .into_raw();
+    SharePeek { sig, x, y, w, h }
+}
+
 pub fn capture_at(x: i32, y: i32) -> Result<String, String> {
     let monitor = xcap::Monitor::from_point(x, y)
         .or_else(|_| {
@@ -398,6 +467,39 @@ pub fn read_text_file(path: &str) -> Result<(String, String), crate::error::AppE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_peek_masks_own_windows() {
+        let mut img = image::RgbaImage::from_pixel(640, 360, image::Rgba([200, 200, 200, 255]));
+        let plain = signature(img.clone(), 100, 50, &[]);
+        assert_eq!(plain.sig.len(), (PEEK_W * PEEK_H) as usize);
+        assert_eq!((plain.x, plain.y, plain.w, plain.h), (100, 50, 640, 360));
+        // 小球所在的那块变了：涂黑之后两次一样
+        for px in 300..380 {
+            for py in 100..180 {
+                img.put_pixel(px, py, image::Rgba([10, 30, 90, 255]));
+            }
+        }
+        let own = [(100 + 290, 50 + 90, 100, 100)];
+        let a = signature(
+            image::RgbaImage::from_pixel(640, 360, image::Rgba([200, 200, 200, 255])),
+            100,
+            50,
+            &own,
+        );
+        let b = signature(img.clone(), 100, 50, &own);
+        assert_eq!(a.sig, b.sig);
+        // 别处变了：看得出来
+        assert_ne!(signature(img, 100, 50, &[]).sig, plain.sig);
+        // 窗口在屏幕外、比屏幕还大：不越界
+        let edge = signature(
+            image::RgbaImage::new(64, 36),
+            0,
+            0,
+            &[(-50, -50, 400, 400), (1000, 1000, 10, 10)],
+        );
+        assert!(edge.sig.iter().all(|&v| v == 0));
+    }
 
     #[test]
     fn shared_window_requires_external_visible_content() {
