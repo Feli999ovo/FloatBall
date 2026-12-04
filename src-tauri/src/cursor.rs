@@ -23,8 +23,9 @@ pub const SLOW: Duration = Duration::from_millis(250);
 pub const PAUSED: Duration = Duration::from_millis(500);
 /// 停了这么久算「停着」，从 30Hz 降到 10Hz
 pub const STILL: Duration = Duration::from_millis(500);
-/// 睡着时多久读一次：一帧（60Hz），指针一动就醒
-pub const SLEEP_POLL: Duration = Duration::from_millis(16);
+/// 睡着时多久读一次：20Hz。原来每帧（16ms）读，睡着时整个程序的 CPU 比醒着还高（Windows 审计 1.86% 对 0.62%）；
+/// 50ms 一次，指针一动最多晚 50ms 发现，加上网页换表情，0.3 秒内照样已经醒了（audit-windows cpu 段量唤醒延迟）
+pub const SLEEP_POLL: Duration = Duration::from_millis(50);
 /// 刚睡下这么久里指针动了不算（照原型 sleptAt：右键「睡眠」后挪开鼠标不会马上醒）
 pub const GRACE: Duration = Duration::from_millis(1200);
 
@@ -100,7 +101,7 @@ impl Pace {
             .last
             .is_some_and(|q| (q.0 - p.0).abs() >= 0.5 || (q.1 - p.1).abs() >= 0.5);
         if sleeping {
-            // 睡着：每帧读、位置随时记下（刚睡下时的移动被吸收掉），过了 1.2 秒真动了才发一次
+            // 睡着：50ms 读一次、位置随时记下（刚睡下时的移动被吸收掉），过了 1.2 秒真动了才发一次
             let since = *self.slept_at.get_or_insert(now);
             let first = self.last.is_none();
             self.last = Some(p);
@@ -540,11 +541,11 @@ mod tests {
     }
 
     #[test]
-    fn sleeping_polls_every_frame_and_wakes_once() {
+    fn sleeping_polls_at_20hz_and_wakes_once() {
         let t = Instant::now();
         let mut p = Pace::new();
         p.step(t, (0.0, 0.0), false, false);
-        // 刚睡下：每帧读，但 1.2 秒内动了不发（不会把刚睡下的球叫醒）
+        // 刚睡下：50ms 读一次，但 1.2 秒内动了不发（不会把刚睡下的球叫醒）
         let (out, next) = p.step(t + SLEEP_POLL, (50.0, 0.0), false, true);
         assert_eq!((out, next), (None, SLEEP_POLL));
         let (out, _) = p.step(t + GRACE, (80.0, 0.0), true, true);
@@ -586,7 +587,7 @@ mod tests {
         assert!(count(true, true) <= 31);
         assert!(count(true, false) <= 10);
         assert!(count(false, true) <= 4);
-        // 睡着：一秒最多 63 次（每帧一次）
+        // 睡着：一秒最多 21 次（50ms 一次）
         let t0 = Instant::now();
         let mut p = Pace::new();
         let (mut t, mut n) = (t0, 0);
@@ -595,7 +596,7 @@ mod tests {
             t += next;
             n += 1;
         }
-        assert!(n <= 63);
+        assert!(n <= 21);
     }
 
     #[cfg(windows)]

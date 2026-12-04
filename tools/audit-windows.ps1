@@ -276,16 +276,27 @@ function CpuMs($ids) {
   foreach ($id in $ids) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { $t += $p.TotalProcessorTime.TotalMilliseconds } catch { } } }
   return $t
 }
+# 每个进程一个短名：floatball（Rust 主进程）/ 浏览器主进程 / renderer（网页）/ gpu-process（合成）/ utility……，分开看 CPU 花在哪
+function ProcKind([int]$id) {
+  if ($id -eq $script:appPid) { return 'floatball' }
+  $c = (Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine
+  if ($c -match '--type=([\w-]+)') { return $Matches[1] } else { return 'webview-main' }
+}
+function CpuOne([int]$id) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { return $p.TotalProcessorTime.TotalMilliseconds } catch { } }; return 0.0 }
 function CpuPhase([string]$name, [int]$ms, [scriptblock]$act) {
   $ids = TreePids $script:appPid   # 先取好进程树，量的时候不再查（查进程树本身也费 CPU，但算在 PowerShell 头上）
+  $kinds = @{}; foreach ($id in $ids) { $kinds[$id] = ProcKind $id }
   # 计时器不能叫 $sw：PowerShell 变量名不分大小写，会盖住屏幕宽 $SW（MoveTo 里要用）
+  $per0 = @{}; foreach ($id in $ids) { $per0[$id] = CpuOne $id }
   $c0 = CpuMs $ids; $clock = [Diagnostics.Stopwatch]::StartNew()
   & $act
   while ($clock.ElapsedMilliseconds -lt $ms) { Start-Sleep -Milliseconds 50 }
   $c1 = CpuMs $ids; $wall = $clock.ElapsedMilliseconds
+  $by = [ordered]@{}; foreach ($id in $ids) { $k = $kinds[$id]; $v = [Math]::Round(100.0 * ((CpuOne $id) - $per0[$id]) / [Math]::Max(1, $wall), 2); if ($by.Contains($k)) { $by[$k] += $v } else { $by[$k] = $v } }
   $pct = 100.0 * ($c1 - $c0) / [Math]::Max(1, $wall)
-  Log ("CPU {0}：{1:n2}% 单核（{2:n0} ms CPU / {3} ms，进程树 {4} 个进程）" -f $name, $pct, ($c1 - $c0), $wall, $ids.Count)
-  $script:cpu += [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $ids.Count }
+  $parts = ($by.Keys | ForEach-Object { '{0} {1:n2}%' -f $_, $by[$_] }) -join '，'
+  Log ("CPU {0}：{1:n2}% 单核（{2:n0} ms CPU / {3} ms，进程树 {4} 个进程：{5}）" -f $name, $pct, ($c1 - $c0), $wall, $ids.Count, $parts)
+  $script:cpu += [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $ids.Count; by_process = $by }
 }
 # 指针绕 (cx,cy) 半径 r 转圈，持续 ms 毫秒（每 30ms 一步，像手在动）
 function Circle([int]$cx, [int]$cy, [int]$r, [int]$ms) {
@@ -418,7 +429,19 @@ try {
     for ($k = 0; $k -lt 10; $k++) { Key 0x28 }   # ↓ 10 次 = 第 10 项「睡眠」（同 s11）
     Key 0x0D; MoveTo 120 700; Start-Sleep -Seconds 3   # 过了入睡后 1.2 秒的宽限再量
     CpuPhase '睡眠·光标静止' 10000 { }
-    Glide 120 700 $BX $BY 600; Start-Sleep -Milliseconds 800; MoveTo 120 700; Start-Sleep -Seconds 1   # 叫醒
+    CpuPhase '睡眠·光标静止（第二次）' 10000 { }
+    # 唤醒延迟：光标一动起算，多久球上不再是睡觉（用截图里眼睛的亮度判断太绕，这里看 Rust 发「动了」到网页醒的整条链：每 20ms 截一小块球心，亮度跳上去的那一帧）
+    $wk = [Diagnostics.Stopwatch]::StartNew(); MoveTo 200 700; $woke = -1
+    $r0 = $null
+    while ($wk.ElapsedMilliseconds -lt 1500) {
+      $bm = New-Object System.Drawing.Bitmap 24, 12; $g = [System.Drawing.Graphics]::FromImage($bm); $g.CopyFromScreen($BX - 12, $BY - 10, 0, 0, $bm.Size); $g.Dispose()
+      $sum = 0; for ($x = 0; $x -lt 24; $x += 2) { for ($y = 0; $y -lt 12; $y += 2) { $c = $bm.GetPixel($x, $y); $sum += $c.R + $c.G + $c.B } }; $bm.Dispose()
+      if ($null -eq $r0) { $r0 = $sum } elseif ($sum -gt $r0 * 1.35) { $woke = $wk.ElapsedMilliseconds; break }
+      Start-Sleep -Milliseconds 20
+    }
+    Log ("唤醒：光标一动到球心眼睛亮起 {0} ms（-1 = 1.5 秒内没看到）" -f $woke)
+    $script:cpu += [pscustomobject]@{ phase = '唤醒延迟（光标一动到眼睛亮起）'; ms = $woke }
+    Start-Sleep -Milliseconds 800; MoveTo 120 700; Start-Sleep -Seconds 1
     $script:cpu | ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')
   }
 
