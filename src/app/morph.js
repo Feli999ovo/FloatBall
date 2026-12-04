@@ -50,9 +50,11 @@ export function frameAt(T, S, dir) {
   const cw0 = Wt * 0.55,
     v = v0(T),
     cw = v > 0 ? Wt * (0.55 + 0.45 * back(v)) : S;
+  // 原型：球（96）横向拉到胶囊起始宽 cw0、纵向压到胶囊高 74（sy → 0.8，乘上 0.97 正好 74/96），交叉淡入时两者外形一样。
+  // 这里胶囊和小球一样高（S），纵向就压到 S / 0.97·S；照抄 0.8 的话球会比胶囊矮一截，淡入胶囊那一下宽高比从 2.8 跳回 2.2
   const e1 = ease(clamp((T - 250) / 300, 0, 1)),
     sx = 1 + (cw0 / (1.02 * S) - 1) * e1,
-    sy = 1 - 0.2 * e1;
+    sy = 1 + (1 / 0.97 - 1) * e1;
   const xf = clamp((T - 430) / 120, 0, 1),
     mm = 1 - (1 - v) ** 3;
   // 眼睛跟着玻璃左端：往左长时，球拉伸后的左端 → 胶囊起始宽的左端（交叉淡入时插值）；之后小球本身就在胶囊左端
@@ -93,9 +95,10 @@ function apply() {
     e.cap.style.left = dir < 0 ? "auto" : "0";
     e.cap.style.right = dir < 0 ? "0" : "auto";
   } else e.cap.style.width = e.cap.style.left = e.cap.style.right = "";
+  // 原型 oimg：动起来时球的玻璃按 (1.02·sx, 0.97·sy) 缩放（暗底 simg 照抄同一个），压扁一开始就略扁
   for (const el of e.shape) {
     el.style.opacity = String(1 - f.xf);
-    el.style.transform = `scale(${f.sx},${f.sy})`;
+    el.style.transform = f.moving ? `scale(${1.02 * f.sx},${0.97 * f.sy})` : "";
     el.style.transformOrigin = org;
   }
   e.breath.style.transform = f.q ? `scale(${1 + 0.14 * f.q},${1 - 0.16 * f.q})` : "";

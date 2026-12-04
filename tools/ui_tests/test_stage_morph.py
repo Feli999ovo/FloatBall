@@ -23,7 +23,7 @@ REC = """async () => {
             app: +getComputedStyle(app).opacity, glass: +getComputedStyle(glass).opacity, cap: +getComputedStyle(cap).opacity,
             card: +cs.opacity, cardVis: cs.visibility, bar: R(bar), cardR: R(card), barW: bar.getBoundingClientRect().width,
             eye: +getComputedStyle(eye).opacity, arc: +getComputedStyle(arc).opacity,
-            pos: { ...__mock.pos }, size: { ...__mock.size }, hit: __mock.hit, open: S.open, core: orb.style.getPropertyValue('--core') });
+            pos: { ...__mock.pos }, size: { ...__mock.size }, hit: __mock.hit, open: S.open, core: orb.style.getPropertyValue('--core'), asp: (() => { const r = glass.getBoundingClientRect(); return r.width / r.height; })() });
         requestAnimationFrame(f);
     };
     requestAnimationFrame(f);
@@ -116,9 +116,14 @@ async def test_stage_expand_collapse(stage_page):
         if abs(f["barW"] - g["gw"]) > 0.6 or abs(f["glass"] - (1 - g["xf"])) > 0.02 or abs(f["cap"] - g["xf"]) > 0.02:
             off.append((round(f["T"]), round(f["barW"], 1), round(g["gw"], 1), f["glass"], f["cap"]))
     check(not off, f"每帧胶囊宽、球与胶囊的交叉淡入照原型时间轴 {off[:3]}")
+    # 外形的宽高比照原型（压扁峰值 T≈70–100ms 约 1.45；250ms 回到约 1.0；450ms 约 1.9）。.breath 的 CSS 过渡曾把压扁拖成慢半拍、只剩一半
+    asp = [(round(f["T"]), round(f["asp"], 2)) for f in mv if f["anim"]]
+    pk = [a for t, a in asp if 60 <= t <= 120]
+    mid1 = [a for t, a in asp if 240 <= t <= 265]
+    check(pk and min(pk) >= 1.3 and max(pk) <= 1.6 and mid1 and max(mid1) <= 1.12, f"压扁那段宽高比照原型（T 60–120 ≥1.3，T≈250 回到 ~1） {asp[:10]}")
     mid = [f for f in mv if f["anim"] and 250 < f["T"] < 550]
     core = [(round(f["T"]), float(f["core"] or 1)) for f in mid]
-    check(len(core) > 5 and all(1 > c > 0.3 for _, c in core) and all(b[1] <= a[1] for a, b in zip(core, core[1:]))
+    check(len(core) > 5 and all(1 >= c > 0.3 for _, c in core) and core[-1][1] < 0.8 and all(b[1] <= a[1] for a, b in zip(core, core[1:]))
           and all(abs(c - (1 - (lambda u: 2 * u * u if u < 0.5 else 1 - (-2 * u + 2) ** 2 / 2)((t - 250) / 650))) < 0.03 for t, c in core),
           f"球拉伸那段（T 250–550）玻璃由暗心渐清（原型 coreK） {core[:2]}…{core[-2:]}")
     check(all(f["card"] < 0.01 for f in rec), f"点小球只拉成胶囊：卡片一帧都不出来（照原型，没有内容不开卡片） {[(round(f['t']), round(f['T']), f['card']) for f in rec if f['card'] >= 0.01][:5]}")

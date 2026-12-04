@@ -109,7 +109,9 @@ body:not(.collapsed) #orb { --fx: 0.865; --fy: 0.834; } /* = morph.js 的 EYE_KX
 #orb.poke .face .bl { animation: blush 0.7s ease-out; }
 @keyframes blush { 0% { opacity: 0; } 35% { opacity: 1; } 65% { opacity: 1; } 100% { opacity: 0; } }
 /* 形变（morph.js）期间各部分由脚本逐帧写：CSS 过渡、呼吸、漂浮、戳一下的弹跳都停下 */
-body.morph #bar, body.morph .cap, body.morph #orb .body, body.morph #orb .glass { transition: none; }
+/* .breath 平时有 0.4s 的 transform 过渡（贴边剥离用）：形变里逐帧写的压扁（scale(1 + 0.14q, 1 − 0.16q)）会被它拖成慢半拍的缓动，
+   压扁峰值从原型的 T≈70ms 拖到 ≈130ms、幅度只剩一半，所以形变时一并停掉 */
+body.morph #bar, body.morph .cap, body.morph #orb .body, body.morph #orb .glass, body.morph #orb .breath { transition: none; }
 body.morph #orb .float, body.morph #orb .breath { animation: none; }
 .face > * { position: absolute; transition: all 0.42s var(--spring); }
 .eye { width: 9px; height: 21px; top: 25px; /* 眼睛按 72 像素的小球画，别的大小靠 .face 整体缩放 */ border-radius: 99px; background: var(--c);

@@ -106,7 +106,11 @@ export function jellyKick(dv) {
   if (calm()) return;
   ang = 0;
   sv += dv;
+  const fresh = !raf;
   kick();
+  // 原型的动画循环每帧走一步，点下去的下一帧就有这一下；这里按 60Hz 攒步，刚起的循环第一帧常攒不满一步，
+  // 弹簧要晚一帧（真机录制和原型并排时看得出）：先记上一步，第一帧就走
+  if (fresh) last -= STEP;
 }
 
 // 这一刻弹簧的形变量（胶囊收起时跟着压扁，见 morph.js）
