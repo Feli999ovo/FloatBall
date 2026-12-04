@@ -31,7 +31,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 .x-grab-bar{max-width:calc(100vw - 16px);box-sizing:border-box;flex-wrap:wrap}
 /* 缩略图飞向小球（原型 .x-grab-fly / .x-grab-lbl / #card.x-grab-card / .x-grab-mini 原样）：
    飞的时候撤掉截图底和变暗（窗口是透明的，看到的是真桌面和真小球），也不再显示十字光标 */
-.x-grab.x-grab-flying{background:none;cursor:default}
+#grab.x-grab-flying{background:none;cursor:default}
 .x-grab.x-grab-flying::before{display:none}
 .x-grab-fly{position:absolute;left:0;top:0;z-index:9;transform-origin:0 0;overflow:hidden;border-radius:10px;pointer-events:none;box-shadow:0 0 0 1px rgba(255,255,255,.7),0 14px 34px rgba(0,0,0,.4)}
 .x-grab-snap{position:relative;display:block;width:100%;height:100%;overflow:hidden;pointer-events:none}

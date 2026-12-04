@@ -15,6 +15,7 @@ const L = $("grab"),
 const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const sizeTxt = (r) => `${Math.round(r.w)}×${Math.round(r.h)}`;
 let wins = [],
+  shot = "",
   orb = null,
   p0 = null,
   sel = null,
@@ -70,21 +71,27 @@ const frame = () => new Promise((f) => requestAnimationFrame(f));
 const wait = (ms) => new Promise((f) => setTimeout(f, ms));
 // 缩略图飞向小球（原型 shoot）：遮罩撤掉，选区缩成缩略图沿弧线飞到球边，换成小卡片沿弯道吞进球里（原型 swallow）。
 // 小球这时已经回来（grab_fly 让它显示并张嘴），窗口底图撤掉后看到的就是真桌面和真小球
+// 垫底截图里的一块（k 倍大小）：用背景图裁，不用等程序
+function crop(r, k) {
+  const d = document.createElement("div");
+  d.style.cssText = `width:${r.w * k}px;height:${r.h * k}px;background-image:url("${shot}");background-repeat:no-repeat;background-size:${innerWidth * k}px ${innerHeight * k}px;background-position:${-r.l * k}px ${-r.t * k}px`;
+  return d;
+}
 async function shoot(r, win) {
   L.classList.add("x-grab-hole");
   hint.hidden = true; // 原型 shoot 前遮罩已经撤掉，提示不再出现
-  const url = await invoke("grab_fly", { x: r.l, y: r.t, w: r.w, h: r.h });
+  // 缩略图先从垫底的截图里取（同一张，不用等程序裁），点下去立刻开始飞（原型点了就飞）；
+  // 同时请程序裁好正式的那张、叫回小球（grab_fly），小球画上来再撤掉截图底
+  const fly = invoke("grab_fly", { x: r.l, y: r.t, w: r.w, h: r.h });
   const W = innerWidth,
     H = innerHeight,
     th = document.createElement("div"),
-    im = document.createElement("img");
+    im = crop(r, 1);
   th.className = "x-grab-fly";
   th.setAttribute("aria-hidden", "true");
   th.style.width = r.w + "px";
   th.style.height = r.h + "px";
   im.className = "x-grab-snap";
-  im.alt = "";
-  im.src = url;
   th.appendChild(im);
   if (!win) {
     const lb = document.createElement("span");
@@ -93,24 +100,23 @@ async function shoot(r, win) {
     th.appendChild(lb);
   }
   th.style.transform = `translate(${r.l}px,${r.t}px)`;
-  try {
-    await im.decode();
-  } catch (_) {}
   L.appendChild(th);
-  // 等真小球画上来再撤掉截图底：之后看到的是活的桌面
-  await frame();
-  await frame();
-  await wait(60);
-  L.classList.add("x-grab-flying");
-  // 截图底是行内样式，类名盖不掉：清掉，露出真桌面和真小球（不然冻住的截图连同图里的小球挡在真小球上面，看不到它的表情）
-  L.style.backgroundImage = "none";
   // 球周围的两圈涟漪（原型 #orb.feed .x-float::before/::after）：小球窗口只有 96 像素放不下，画在这个铺满屏幕的窗口里
   const rip = document.createElement("div");
   rip.className = "x-grab-rip";
   rip.setAttribute("aria-hidden", "true");
   rip.style.transform = `translate(${orb.x}px,${orb.y}px)`;
   rip.innerHTML = "<i></i><i></i>";
-  L.appendChild(rip);
+  // 等真小球画上来再撤掉截图底：之后看到的是活的桌面（截图底是行内样式，连同 #grab 的黑底一起清掉，
+  // 不然冻住的截图连同图里的小球挡在真小球上面，看不到它的表情）
+  const live = fly.then(async () => {
+    await frame();
+    await frame();
+    await wait(60);
+    L.classList.add("x-grab-flying");
+    L.style.backgroundImage = "none";
+    L.appendChild(rip);
+  });
   const cx = orb.x,
     cy = orb.y,
     sx = r.l + r.w / 2,
@@ -137,15 +143,12 @@ async function shoot(r, win) {
   // 小卡片（原型 #card.x-grab-card + .x-grab-mini）：44×56，缩略图按比例放在中间
   const card = document.createElement("div"),
     mini = document.createElement("div"),
-    mi = document.createElement("img"),
-    k = Math.min(44 / r.w, 56 / r.h);
+    k = Math.min(44 / r.w, 56 / r.h),
+    mi = crop(r, k);
   card.className = "x-grab-card";
   card.setAttribute("aria-hidden", "true");
   mini.className = "x-grab-mini";
-  mi.src = url;
-  mi.alt = "";
-  mi.style.width = r.w * k + "px";
-  mi.style.height = r.h * k + "px";
+  mi.style.flex = "none";
   mini.appendChild(mi);
   card.appendChild(mini);
   L.appendChild(card);
@@ -171,6 +174,7 @@ async function shoot(r, win) {
   }
   f.push({ offset: 0.97, transform: `translate(${cx - 22}px,${cy - 28}px) rotate(40deg) scale(.2)`, opacity: 1 });
   f.push({ offset: 1, transform: `translate(${cx - 22}px,${cy - 28}px) rotate(40deg) scale(.2)`, opacity: 0 });
+  await live; // 小球还没回来（程序慢）就等它，吞的表情要在真小球上放
   tell("grab:swallow"); // 原型 swallow：小球 450ms 后大口吞、再消化打嗝
   await card.animate(f, { duration: D, easing: "linear", fill: "forwards" }).finished.catch(() => {});
   card.remove();
@@ -193,7 +197,8 @@ function pick(r, win, title) {
   if (top < 8) top = r.t + r.h - bh - 8;
   bar.style.left = clamp(r.l + r.w - bw, 8, Math.max(8, W - bw - 8)) + "px";
   bar.style.top = top + "px";
-  bar.querySelector(".x-pri").focus({ preventScroll: true });
+  // 焦点给「问问它」（回车就是问），但不画焦点框：真机上窗口刚拿到焦点，Chromium 会当成键盘操作画框，原型里没有
+  bar.querySelector(".x-pri").focus({ preventScroll: true, focusVisible: false });
 }
 L.addEventListener("contextmenu", (e) => {
   e.preventDefault();
@@ -269,7 +274,8 @@ listen("grab:show", async ({ payload }) => {
   try {
     await img.decode();
   } catch (_) {}
-  L.style.backgroundImage = `url("${payload.url}")`;
+  shot = payload.url;
+  L.style.backgroundImage = `url("${shot}")`;
   // 等截图画上去再露出窗口，免得闪一下上一次的截图或黑底
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   on = true;
