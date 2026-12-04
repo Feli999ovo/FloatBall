@@ -444,3 +444,17 @@ pub async fn orb_drag_end(state: State<'_, AppState>) -> Result<(), String> {
     state.orb_drag.end().await;
     Ok(())
 }
+
+/// 收起时小球在窗口里的圆（圆心 cx、cy，半径 r，逻辑像素；r ≤ 0 表示展开了、不用看）。Windows 上程序据此直接读光标，进出小球时发 orb-hover，并记下按下的时刻（见 orb_drag.rs）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn orb_hover_watch(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    cx: f64,
+    cy: f64,
+    r: f64,
+) -> Result<(), String> {
+    state.orb_drag.watch(window, (cx, cy, r));
+    Ok(())
+}

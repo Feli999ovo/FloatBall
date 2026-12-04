@@ -201,6 +201,17 @@ async def test_orb_drag(orb_page):
     m = await pg.evaluate("__mock")
     check(x1 < docked_x - 1 and abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"),
           f"滑到一半就离开：从中途（x={x1:.1f}）折回贴边 x={m['pos']['x']}")
+    # 程序先看到指针进出小球（orb-hover，Windows 上比网页的 pointerenter 早 1–2 帧）：收起时把小球的圆告诉程序；
+    # 程序报进来就滑出，网页的 pointerenter 一直没来时程序报离开就缩回
+    a = (await pg.evaluate("__mock")).get("hoverArea")
+    check(a and abs(a["r"] - 36) < 1 and abs(a["cx"] - 48) < 1 and abs(a["cy"] - 48) < 1, f"收起时把小球的圆告诉程序 {a}")
+    await pg.evaluate("__emit('orb-hover', true)"); await pg.wait_for_timeout(60)
+    check(await pg.evaluate("orb.classList.contains('peel') && orb.classList.contains('peeling')"), "程序报指针进来：不等 pointerenter 就滑出")
+    await pg.wait_for_timeout(700)
+    check(abs((await pg.evaluate("__mock"))["pos"]["x"] - peek_x) < 0.01, "程序报进来：整球滑出")
+    await pg.evaluate("__emit('orb-hover', false)"); await pg.wait_for_timeout(750)
+    m = await pg.evaluate("__mock")
+    check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"程序报离开（网页没收到 pointerenter）：缩回 x={m['pos']['x']}")
 
     # 4d 系统拖动（拿不到光标位置时的退路）且松手事件被吞：窗口停下吸边后按下状态清掉，悬停滑出 → 离开照样缩回
     await reset(pg, (1300, 300))
@@ -308,6 +319,17 @@ async def test_orb_drag(orb_page):
     await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.wait_for_timeout(30)
     st0, _, _ = await st_after(0)
     check(st50 > st0 * 1.5 and st50 > 0.02, f"弹簧从程序报的越过时刻起步：早报 50ms 的拉伸 {st50:.4f} > 刚报的 {st0:.4f}")
+    await pg.mouse.up(); await pg.wait_for_timeout(50)
+    await pg.wait_for_function("!jellyState().wob && Math.abs(jellyState().st) < 1e-3", timeout=3000)
+    # 程序看到了按下时刻（held：按下到越过的毫秒）：第一步的间隔用它，不用偏晚的按下事件 timeStamp。
+    # 同样 20px，按下到越过 300ms 的第一次速度只有 30ms 的十分之一，拉伸小得多
+    await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.wait_for_timeout(30)
+    st_h = await pg.evaluate("""async () => {
+        __emit('orb-drag-start', { dx: 20, dy: 0, at: performance.now() - orbPress.armAt, held: 300 });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return jellyState().st;
+    }""")
+    check(0 < st_h < st0 * 0.3, f"第一步的间隔用程序看到的按下到越过的时长：held=300ms 的拉伸 {st_h:.4f} ≪ 不带的 {st0:.4f}")
     await pg.mouse.up(); await pg.wait_for_timeout(50)
     await pg.wait_for_function("!jellyState().wob && Math.abs(jellyState().st) < 1e-3", timeout=3000)
 

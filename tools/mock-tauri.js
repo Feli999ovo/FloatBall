@@ -556,6 +556,11 @@
         st.dragStop = () => window.removeEventListener("pointermove", mv, true);
         return null;
       }
+      // 收起时小球的圆：真程序（Windows）据此读光标、发 orb-hover；这里只记下（测试可以手动发 orb-hover）
+      case "orb_hover_watch":
+        st.hoverArea = a.r > 0 ? { cx: a.cx, cy: a.cy, r: a.r } : null;
+        st.hoverWatchCalls = (st.hoverWatchCalls || 0) + 1;
+        return null;
       case "orb_drag_end":
         if (st.dragStop) st.dragStop();
         st.dragStop = null;

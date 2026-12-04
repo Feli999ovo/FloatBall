@@ -9,7 +9,7 @@
 - CSS 动画和过渡（呼吸、贴边裁切过渡、滑出过渡、剥离挤压）全部暂停，每帧按虚拟时间设 currentTime；
 - 光标计划（毫秒、动作、x、y）与 Windows 脚本逐点相同，按虚拟时间派发 PointerEvent：同一帧里的多次挪动合成一次
   （浏览器的 pointermove 也是按帧合并的），按下后 setPointerCapture 让后续事件都给小球，进出小球时补 pointerenter/leave；
-- 每 1/30 秒（和 Windows 录制同样的时刻）截一帧，裁同一块区域。
+- 每 1/60 秒（Windows 录制的目标帧率；它截不过来时帧间隔不均，tools/measure-drag.py 按毫秒对齐）截一帧，裁同一块区域。
 视口 1024×768、1 倍像素（和 GitHub windows-latest 的桌面一样大）；原型用 tools/local_http 起的 http 服务打开
 （file:// 下壁纸画进 canvas 会污染画布，玻璃退成纯深蓝）。
 输出：<out>/f000.png… + frames.csv + probe.csv（每个虚拟帧玻璃的 scaleX/scaleY 和小球位置）；<out>/dock/ 同样的贴边段。
@@ -20,6 +20,7 @@ from playwright.async_api import async_playwright
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VW, VH = 1024, 768
 FRAME = 1000 / 60
+FPS = 60  # 截帧频率
 
 VCLOCK = r"""
 (() => {
@@ -98,7 +99,7 @@ def scale_of(tr):
 
 
 async def record(page, plan, total_ms, region, d, prefix):
-    """plan: [(毫秒, 动作 0 挪 / 1 按下 / 2 松开, x, y)]；按虚拟时钟一帧一帧推进，每 1/30 秒截一帧"""
+    """plan: [(毫秒, 动作 0 挪 / 1 按下 / 2 松开, x, y)]；按虚拟时钟一帧一帧推进，每 1/FPS 秒截一帧"""
     os.makedirs(d, exist_ok=True)
     await page.evaluate("window.__vt.start()")
     k, shot, done, rows, probe = 0, 0, 0, [], []
@@ -113,12 +114,12 @@ async def record(page, plan, total_ms, region, d, prefix):
         r = await page.evaluate("(e) => window.__vt.step(e)", evs)
         sx, sy = scale_of(r[1])
         probe.append(f"{t - FRAME:.1f},{r[2]:.1f},{r[3]:.1f},{sx:.4f},{sy:.4f},{r[6]},{r[5]}")
-        # 截帧时刻：0, 33, 67… 毫秒（和 Windows 录制 30 帧/秒同一时间轴）；取该时刻已经画好的那一帧
-        while region and shot * 1000 / 30 <= t - FRAME + 1e-6:
+        # 截帧时刻：0, 17, 33… 毫秒（和 Windows 录制同一时间轴）；取该时刻已经画好的那一帧
+        while region and shot * 1000 / FPS <= t - FRAME + 1e-6:
             x, y, w, h = region
             await page.screenshot(path=os.path.join(d, f"{prefix}{shot:03d}.png"), clip={"x": x, "y": y, "width": w, "height": h})
             ev = max([i for i, p in enumerate(plan) if p[0] <= t - FRAME] or [-1])
-            rows.append(f"{shot},{round(shot * 1000 / 30)},{ev},{sx:.4f},{sy:.4f}")
+            rows.append(f"{shot},{round(shot * 1000 / FPS)},{ev},{sx:.4f},{sy:.4f}")
             shot += 1
         k += 1
     open(os.path.join(d, "frames.csv"), "w").write("frame,ms,ev,scale_x,scale_y\n" + "\n".join(rows) + "\n")

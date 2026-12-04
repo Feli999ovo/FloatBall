@@ -50,6 +50,7 @@ macro_rules! floatball_commands {
             commands::window::save_position,
             commands::window::orb_drag_begin,
             commands::window::orb_drag_end,
+            commands::window::orb_hover_watch,
             commands::config::test_connection,
             commands::config::set_autostart,
             commands::chat::chat,

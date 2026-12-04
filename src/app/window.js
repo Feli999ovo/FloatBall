@@ -72,6 +72,21 @@ export function setDock(side) {
 // 指针是否在小球上（pointerenter / pointerleave 记下）。滑出来以后，指针在球和屏幕边之间让出来的那一条里也算
 // （见 overPeel）。别的短动画挡掉了一次滑出 / 缩回时，滑动结束后按它补一次，免得指针已经离开、球却一直露在外面
 let inside = false;
+// 指针移上来是程序先看到的（orb-hover，见 syncHover），网页自己的 pointerenter 还没来
+let rustHover = false;
+
+// 把小球在窗口里的圆告诉程序（收起时；展开时 r = 0 不看）。Windows 上程序据此直接读光标：
+// 指针进出小球时发 orb-hover（比网页的 pointerenter 早 1–2 帧），按下时记下时刻（越过 4px 时报 held）
+let hoverKey = "";
+export function syncHover() {
+  const r = S.open ? null : orb.getBoundingClientRect();
+  const a =
+    r && r.width ? { cx: r.left + r.width / 2, cy: r.top + r.height / 2, r: r.width / 2 } : { cx: 0, cy: 0, r: 0 };
+  const key = [a.cx, a.cy, a.r].map((v) => Math.round(v)).join();
+  if (key === hoverKey) return;
+  hoverKey = key;
+  invoke("orb_hover_watch", a).catch(() => {});
+}
 
 // CSS cubic-bezier(x1,y1,x2,y2) 缓动：按 x 二分求参数 t，返回 y
 function bezier(x1, y1, x2, y2) {
@@ -276,6 +291,8 @@ export async function expand(view) {
     return;
   }
   mutable.morphing = true;
+  hoverKey = "";
+  invoke("orb_hover_watch", { cx: 0, cy: 0, r: 0 }).catch(() => {});
   try {
     S.anchor = await winPos();
     // 贴着边：先换算成完整露出来的位置，收起时再贴回去
@@ -340,6 +357,7 @@ export async function collapse() {
   } finally {
     mutable.morphing = false;
   }
+  syncHover();
   if (S.redock) {
     S.redock = 0;
     settle();
@@ -410,8 +428,26 @@ export function initWindow() {
   glide = null;
   orb.addEventListener("pointerenter", () => {
     inside = true;
+    rustHover = false;
     if (docked && !orb.classList.contains("peel") && !press) peel(true);
   });
+  // 程序先看到指针进出小球（Windows，见 src-tauri/src/orb_drag.rs）：进来就照 pointerenter 滑出；
+  // 网页的 pointerenter 一直没来（指针只擦过圆边）时，程序报离开就照 pointerleave 缩回
+  listen("orb-hover", ({ payload: on }) => {
+    if (on) {
+      if (inside || orb.matches(":hover")) return;
+      inside = true;
+      rustHover = true;
+      if (docked && !orb.classList.contains("peel") && !press) peel(true);
+    } else if (rustHover) {
+      rustHover = false;
+      if (orb.matches(":hover")) return;
+      inside = false;
+      if (docked && orb.classList.contains("peel") && !press) peel(false);
+    }
+  });
+  addEventListener("resize", () => syncHover());
+  setTimeout(syncHover, 300);
   orb.addEventListener("pointerleave", (e) => {
     inside = !!docked && orb.classList.contains("peel") && overPeel(e);
     if (!inside && docked && orb.classList.contains("peel") && !press) peel(false);
@@ -533,7 +569,9 @@ export function initWindow() {
     if (p.voice || p.arm === "off") return void invoke("orb_drag_end").catch(() => {});
     const now = performance.now(),
       t = Math.min(p.armAt + (+d.at || 0), now);
-    startDrag(p, [{ dx: +d.dx || 0, dy: +d.dy || 0, dt: Math.max(t - p.t, 1), t }], t);
+    // 第一步的间隔：程序看到的按下到越过的毫秒（held）；没有时用按下事件的 timeStamp（常晚 30–40ms，间隔偏短）
+    const dt = +d.held > 0 ? +d.held : Math.max(t - p.t, 1);
+    startDrag(p, [{ dx: +d.dx || 0, dy: +d.dy || 0, dt, t }], t);
   });
   // 程序拖动线程每挪一步发来的位移（逻辑像素、毫秒），at 是读到光标的时刻，按它进到弹簧对应的那一步
   listen("orb-drag", ({ payload: d }) => {

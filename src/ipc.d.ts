@@ -90,6 +90,8 @@ export const commands = {
 	orbDragBegin: (x: number | null, y: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("orb_drag_begin", { x, y }, options),
 	/**  松手（或转去长按说话）：停下跟随，等最后一步挪完再返回（网页随后吸边、记住位置） */
 	orbDragEnd: (options?: InvokeOptions) => __TAURI_INVOKE<null>("orb_drag_end", undefined, options),
+	/**  收起时小球在窗口里的圆（圆心 cx、cy，半径 r，逻辑像素；r ≤ 0 表示展开了、不用看）。Windows 上程序据此直接读光标，进出小球时发 orb-hover，并记下按下的时刻（见 orb_drag.rs） */
+	orbHoverWatch: (cx: number | null, cy: number | null, r: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("orb_hover_watch", { cx, cy, r }, options),
 	testConnection: (baseUrl: string, model: string, apiKey: string | null, id: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_connection", { baseUrl, model, apiKey, id }, options),
 	setAutostart: (on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_autostart", { on }, options),
 	/**

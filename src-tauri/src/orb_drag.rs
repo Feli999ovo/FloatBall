@@ -10,10 +10,16 @@
 //!    所以跨两块缩放不同的屏幕时，光标仍按在小球的同一点上。每一步的位移换成逻辑像素（÷ 缩放），
 //!    连同间隔毫秒、离线程开始的毫秒发给网页（orb-drag 事件），只在光标真的动了时发。
 //! 结束：网页松手时调 orb_drag_end；Windows 上线程自己也看主键是否还按着（松手事件万一丢了也不会一直粘在光标上）。
+//!
+//! 悬停与按下（Windows，orb_hover_watch）：网页收到指针事件比光标实际移动晚 30–40ms（WebView2 的输入延迟），
+//! 贴边的球滑出就晚 1–2 帧，按下事件的 timeStamp 也偏晚，越过 4px 那一步算出来的间隔只有实际的三分之一、
+//! 第一次速度偏大、松手回弹偏深。所以收起时另起一个线程直接读光标（GetCursorPos，不经主线程）：
+//! 光标离小球远时约 40 次/秒，靠近时约 300 次/秒；进出小球的圆时发 orb-hover（true / false），
+//! 在小球上按下主键时记下时刻，越过 4px 时连同「按下到越过」的毫秒（held）一起报，网页拿它当第一步的间隔。
 
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, PhysicalPosition, Runtime, WebviewWindow};
 
@@ -23,6 +29,8 @@ const TICK: Duration = Duration::from_millis(8);
 const ARM_TICK: Duration = Duration::from_millis(2);
 /// 越过多少逻辑像素算拖动（原型 Math.hypot(dx, dy) > 4）
 const THRESHOLD: f64 = 4.0;
+/// 线程记下的按下时刻，过了这么久还没调 orb_drag_begin 就不算（不是这一次按下）
+const PRESS_FRESH: Duration = Duration::from_millis(600);
 
 #[derive(Default)]
 pub(crate) struct OrbDrag {
@@ -30,6 +38,14 @@ pub(crate) struct OrbDrag {
     gen: AtomicU64,
     /// 还在跑的线程数（松手时等它停下再吸边，免得最后一步挪窗口落在吸边之后）
     running: AtomicUsize,
+    /// 悬停线程看的圆：小球圆心和半径（窗口内的逻辑像素）；None = 不看（展开时）
+    #[cfg_attr(not(windows), allow(dead_code))]
+    area: Mutex<Option<(f64, f64, f64)>>,
+    /// 悬停线程起了没有（只起一次）
+    #[cfg_attr(not(windows), allow(dead_code))]
+    watching: std::sync::atomic::AtomicBool,
+    /// 悬停线程看到主键在小球上按下的时刻
+    pressed: Mutex<Option<Instant>>,
 }
 
 /// 网页收到的一步：逻辑像素的位移、间隔毫秒、这一步读到光标的时刻（离线程开始的毫秒）
@@ -41,12 +57,29 @@ pub(crate) struct DragStep {
     pub at: f64,
 }
 
-/// 越过 4px 的那一下：按下点到此刻光标的位移（逻辑像素）、此刻离线程开始的毫秒
+/// 越过 4px 的那一下：按下点到此刻光标的位移（逻辑像素）、此刻离线程开始的毫秒；
+/// held：悬停线程看到的按下时刻到此刻的毫秒（没看到就不带，网页用按下事件的 timeStamp 算）
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct DragStart {
     pub dx: f64,
     pub dy: f64,
     pub at: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<f64>,
+}
+
+/// 光标（物理像素）离小球圆边的逻辑像素距离，在圆里为负。win：窗口左上角（物理像素），
+/// area：圆心、半径（窗口内逻辑像素）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn hover_gap(
+    cursor: (f64, f64),
+    win: (f64, f64),
+    scale: f64,
+    area: (f64, f64, f64),
+) -> f64 {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    let (x, y) = ((cursor.0 - win.0) / s, (cursor.1 - win.1) / s);
+    (x - area.0).hypot(y - area.1) - area.2
 }
 
 /// 光标（物理像素）离按下点（物理像素）是否超过 4 个逻辑像素；超过时返回逻辑像素的位移
@@ -119,7 +152,108 @@ impl Drop for FineTimer {
     }
 }
 
+/// Windows：窗口左上角（物理像素）和缩放；窗口没了或藏着时 None
+#[cfg(windows)]
+fn win_rect(hwnd: isize) -> Option<((f64, f64), f64)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    let h = hwnd as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        if IsWindowVisible(h) == 0 {
+            return None;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(h, &mut r) == 0 {
+            return None;
+        }
+        let dpi = GetDpiForWindow(h);
+        let scale = if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 };
+        Some(((r.left as f64, r.top as f64), scale))
+    }
+}
+
+/// Windows：光标位置（物理像素），直接问系统，不经主线程
+#[cfg(windows)]
+fn cursor_now() -> Option<(f64, f64)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT { x: 0, y: 0 };
+    (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x as f64, p.y as f64))
+}
+
 impl OrbDrag {
+    /// 收起时告诉程序小球在窗口里的圆（圆心、半径，逻辑像素）；r ≤ 0 表示不看（展开了）。
+    /// Windows 上第一次调时起悬停线程（见文件头），之后只换圆；别的平台只记下，不起线程
+    pub(crate) fn watch<R: Runtime>(
+        self: &Arc<Self>,
+        win: WebviewWindow<R>,
+        area: (f64, f64, f64),
+    ) {
+        if let Ok(mut a) = self.area.lock() {
+            *a = (area.2 > 0.0).then_some(area);
+        }
+        self.spawn_hover(win);
+    }
+
+    #[cfg(windows)]
+    fn spawn_hover<R: Runtime>(self: &Arc<Self>, win: WebviewWindow<R>) {
+        if self.watching.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Ok(hwnd) = win.hwnd() else {
+            self.watching.store(false, Ordering::SeqCst);
+            return;
+        };
+        let hwnd = hwnd.0 as isize;
+        let me = self.clone();
+        std::thread::spawn(move || me.hover_loop(win, hwnd));
+    }
+
+    #[cfg(not(windows))]
+    fn spawn_hover<R: Runtime>(self: &Arc<Self>, _win: WebviewWindow<R>) {}
+
+    /// 悬停线程：光标离小球 ≤ 120 逻辑像素时每 3ms 看一次（拖动线程同款 1ms 计时器），远时每 25ms
+    #[cfg(windows)]
+    fn hover_loop<R: Runtime>(self: Arc<Self>, win: WebviewWindow<R>, hwnd: isize) {
+        let label = win.label().to_string();
+        let (mut was_in, mut was_down) = (false, primary_down());
+        let mut fine: Option<FineTimer> = None;
+        loop {
+            let area = self.area.lock().ok().and_then(|a| *a);
+            let seen = area.and_then(|a| Some((a, win_rect(hwnd)?, cursor_now()?)));
+            let Some((a, (pos, scale), c)) = seen else {
+                if was_in {
+                    was_in = false;
+                    let _ = win.emit_to(label.as_str(), "orb-hover", false);
+                }
+                fine = None;
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            let gap = hover_gap(c, pos, scale, a);
+            let inside = gap <= 0.0;
+            if inside != was_in {
+                was_in = inside;
+                let _ = win.emit_to(label.as_str(), "orb-hover", inside);
+            }
+            let down = primary_down();
+            if down && !was_down && gap <= 2.0 {
+                *self.pressed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            }
+            was_down = down;
+            if gap < 120.0 {
+                if fine.is_none() {
+                    fine = Some(FineTimer::new());
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            } else {
+                fine = None;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+    }
+
     /// 按下小球 win：grab 是按下点在窗口里的位置（逻辑像素）。先等越过 4px，再跟着光标挪窗口
     pub(crate) fn begin<R: Runtime>(
         self: &Arc<Self>,
@@ -132,6 +266,13 @@ impl OrbDrag {
         let pos = win.outer_position().map_err(|e| e.to_string())?;
         let s0 = win.scale_factor().unwrap_or(1.0);
         let press = (pos.x as f64 + grab.0 * s0, pos.y as f64 + grab.1 * s0);
+        // 悬停线程刚看到的按下时刻（Windows）：越过 4px 时报「按下到越过」的真实毫秒
+        let pressed = self
+            .pressed
+            .lock()
+            .ok()
+            .and_then(|mut p| p.take())
+            .filter(|t| t.elapsed() < PRESS_FRESH);
         let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
         let me = self.clone();
         self.running.fetch_add(1, Ordering::SeqCst);
@@ -163,6 +304,7 @@ impl OrbDrag {
                         dx,
                         dy,
                         at: ms(now),
+                        held: pressed.map(|p| now.duration_since(p).as_secs_f64() * 1000.0),
                     };
                     let _ = win.emit_to(label.as_str(), "orb-drag-start", start);
                     prev = Some(((c.x, c.y), now));
@@ -280,6 +422,26 @@ mod tests {
         assert_eq!(crossed((0.0, 0.0), (-10.0, 0.0), 2.0), Some((-5.0, 0.0)));
         // 缩放读不到按 1
         assert_eq!(crossed((0.0, 0.0), (0.0, 5.0), 0.0), Some((0.0, 5.0)));
+    }
+
+    #[test]
+    fn hover_gap_is_logical_pixels_from_the_circle_edge() {
+        // 100%：窗口 (100,100)，圆心 (48,48) 半径 36 → 光标在圆心时 −36，正右方 40px 处 +4
+        assert_eq!(hover_gap((148.0, 148.0), (100.0, 100.0), 1.0, (48.0, 48.0, 36.0)), -36.0);
+        assert_eq!(hover_gap((188.0, 148.0), (100.0, 100.0), 1.0, (48.0, 48.0, 36.0)), 4.0);
+        // 150%：物理像素先减窗口位置再除缩放；窗口一部分在屏幕外（负坐标）也照算
+        assert_eq!(hover_gap((-30.0, 72.0), (-120.0, 0.0), 1.5, (48.0, 48.0, 36.0)), -24.0);
+    }
+
+    #[test]
+    fn start_omits_held_when_the_press_was_not_seen() {
+        let s = DragStart {
+            dx: 5.0,
+            dy: 0.0,
+            at: 3.0,
+            held: None,
+        };
+        assert_eq!(serde_json::to_string(&s).unwrap(), r#"{"dx":5.0,"dy":0.0,"at":3.0}"#);
     }
 
     #[test]
