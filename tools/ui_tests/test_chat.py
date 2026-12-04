@@ -44,7 +44,7 @@ async def test_chat(orb_page):
     cls = await pg.get_attribute("#orb", "class")
     check("s-think" in cls, f"输出文字时小球保持思考的光点（照原型） ({cls})")
     dots = await pg.evaluate("[...document.querySelectorAll('#orb .orbit b')].map((b) => getComputedStyle(b).animationName)")
-    check(dots == ["orbit"] * 3, f"三颗光点在转 {dots}")
+    check(dots == ["orbit-t", "orbit-t", "orbit-t", "orbit-m"] * 3, f"三颗光点（各带 3 个拖尾）在转 {dots}")
     check(await pg.is_visible("#stopRow"), "生成中显示停止按钮")
     check(await pg.is_hidden("#empty"), "有消息时隐藏空状态引导")
     await shot("04_streaming")

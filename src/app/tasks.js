@@ -18,6 +18,7 @@ export function renderTasks() {
   const badgeCount = S.tasks.filter((t) => t.st === "run").length + pendingCards.size;
   $("#tBadge").hidden = !badgeCount;
   $("#tBadge").textContent = badgeCount;
+  $("#tabTask").setAttribute("aria-label", badgeCount ? `任务，${badgeCount} 个进行中` : "任务"); // 照原型 syncBadge
   if ($("#vTask").hidden) return;
   const box = $("#tasks");
   box.textContent = "";
