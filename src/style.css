@@ -29,7 +29,9 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 body.staged { position: absolute; contain: layout paint; }
 /* 启动时舞台还没建好：先不画，免得小球在 96×96 的窗口里闪一下又挪开 */
 body.boot #app { opacity: 0; }
-#app { position: absolute; inset: 0; padding: var(--pad); display: flex; flex-direction: column; gap: 8px; }
+/* overflow: clip：#app 是 absolute、body 是 static，它的包含块是视口而不是 body，body 上的 clip 管不到它；
+   小球的贴边溢光（#orb::before）比窗口底边多出约 4px，视口就能被点击 / 聚焦悄悄滚 4px，收起后小球整个往上偏 */
+#app { position: absolute; inset: 0; overflow: clip; padding: var(--pad); display: flex; flex-direction: column; gap: 8px; }
 body.flip-y #app { flex-direction: column-reverse; }
 /* 小球点开后原地拉长成胶囊（和设计稿一样）。小球在屏幕右半边时胶囊往左长，小球留在右端不动。 */
 #bar { position: relative; display: flex; align-items: center; width: 100%; height: var(--orb); flex: none; align-self: flex-start;

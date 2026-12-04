@@ -19,7 +19,8 @@ async def test_menu_actions(orb_page):
     check(await pg.evaluate("document.body.classList.contains('collapsed') && document.querySelector('#orb').classList.contains('s-idle')"), "睡着时再点「睡眠」：唤醒但不展开")
     await pg.evaluate("__emit('menu', 'sleep')"); await pg.wait_for_timeout(100)
     await pg.click("#orb"); await pg.wait_for_timeout(1000)
-    check(await pg.is_visible("#vChat") and not await pg.evaluate("document.querySelector('#orb').classList.contains('s-sleep')"), "点睡着的悬浮球：醒来并展开对话")
+    st = await pg.evaluate("[document.body.classList.contains('collapsed'), document.body.classList.contains('card'), document.querySelector('#orb').classList.contains('s-sleep'), document.activeElement.id]")
+    check(st == [False, False, False, "ask"], f"点睡着的悬浮球：醒来并只开胶囊（照原型，有内容才出卡） {st}")
     await pg.mouse.move(0, 0)  # 光标移出球，避免收起后既有的 hover 唤醒干扰睡眠检查
     await pg.evaluate("__mock.slow = true; __mock.cancelled = null")
     await pg.fill("#ask", "睡眠时后台继续工作"); await pg.press("#ask", "Enter"); await pg.wait_for_timeout(300)
