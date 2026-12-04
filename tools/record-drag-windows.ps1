@@ -252,6 +252,9 @@ CloseDialogs
 
 # 打开 WebView2 的调试端口（只在这次录制里）：甩的那段里每一帧读玻璃的 transform（网页实际画的拉伸），和原型的 probe.csv 逐帧对照。
 # 帧量的拉伸比受半透明玻璃、背景影响有 ±0.01–0.02 的误差，读 transform 没有
+# 前面的步骤（真机截图）留下的 WebView2 进程还在时，新程序会接到同一个浏览器进程上，这里加的参数就不生效：先全停掉
+Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 800
 $Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 $p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError (Join-Path $Out 'floatball-stderr.txt') -RedirectStandardOutput (Join-Path $Out 'floatball-stdout.txt')
 $script:appPid = $p.Id
