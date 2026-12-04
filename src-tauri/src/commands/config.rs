@@ -398,21 +398,24 @@ pub fn save_agent(
     Ok(id)
 }
 
+/// 新建或修改一个技能（对话里「存为技能」、技能库），返回它的 id
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn save_skill(
     app: AppHandle,
     state: State<'_, AppState>,
     skill: config::Skill,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let mut cfg = state.cfg.lock().unwrap();
     let mut next = cfg.clone();
-    next.save_skill(skill)?;
+    let id = next.save_skill(skill)?;
     next.save(&state.cfg_dir)?;
     *cfg = next;
+    let keep = skill_file_keys(&cfg);
     drop(cfg);
+    sweep_skill_files(&state.data_dir, &keep);
     let _ = app.emit("skills:changed", ());
-    Ok(())
+    Ok(id)
 }
 
 #[tauri::command]
@@ -423,9 +426,132 @@ pub fn delete_skill(app: AppHandle, state: State<'_, AppState>, id: String) -> R
     next.remove_skill(&id);
     next.save(&state.cfg_dir)?;
     *cfg = next;
+    let keep = skill_file_keys(&cfg);
+    drop(cfg);
+    sweep_skill_files(&state.data_dir, &keep);
+    let _ = app.emit("skills:changed", ());
+    Ok(())
+}
+
+/// 技能库「谁能用」：哪些 Agent 会这个技能（改的是各个 Agent 的「会的技能」）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn set_skill_agents(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    agents: Vec<String>,
+) -> Result<(), String> {
+    let mut cfg = state.cfg.lock().unwrap();
+    let mut next = cfg.clone();
+    next.set_skill_agents(&id, &agents)?;
+    next.save(&state.cfg_dir)?;
+    *cfg = next;
     drop(cfg);
     let _ = app.emit("skills:changed", ());
     Ok(())
+}
+
+/// 技能的附带文件放在数据目录的「技能文件」下，每个文件一个子目录
+pub(crate) fn skill_files_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("技能文件")
+}
+
+const SKILL_FILE_MAX: usize = 2 * 1024 * 1024;
+
+/// 技能库「+ 添加文件」/「导入」：界面读出文件内容（base64）交过来，复制一份进技能文件目录。
+/// 还没保存的技能也先放进去；保存或删除技能时，没被任何技能用到的会被清掉
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn skill_file_put(
+    state: State<'_, AppState>,
+    name: String,
+    data: String,
+) -> Result<config::SkillFile, String> {
+    use base64::Engine;
+    let name: String = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && *c != ':')
+        .take(80)
+        .collect();
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("文件名不能为空".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|_| "文件读不出来".to_string())?;
+    if bytes.len() > SKILL_FILE_MAX {
+        return Err("附带文件最大 2 MB".into());
+    }
+    let dir = uuid::Uuid::new_v4().simple().to_string();
+    let key = format!("{dir}/{name}");
+    if !config::skill_file_key_ok(&key) {
+        return Err("文件名不能用".into());
+    }
+    let folder = skill_files_dir(&state.data_dir).join(&dir);
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    std::fs::write(folder.join(&name), &bytes).map_err(|e| e.to_string())?;
+    Ok(config::SkillFile {
+        kind: skill_file_kind(&name).into(),
+        key,
+        name,
+        size: bytes.len() as u32,
+    })
+}
+
+/// 脚本按扩展名认；名字里有「模板 / template」算模板；其余算示例
+pub(crate) fn skill_file_kind(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or_default();
+    if lower.contains('.')
+        && matches!(
+            ext,
+            "py" | "sh" | "js" | "mjs" | "ts" | "ps1" | "bat" | "cmd" | "rb" | "pl" | "applescript"
+        )
+    {
+        "script"
+    } else if lower.contains("模板") || lower.contains("template") || lower.contains("tpl") {
+        "tpl"
+    } else {
+        "ex"
+    }
+}
+
+fn skill_file_keys(cfg: &Config) -> std::collections::HashSet<String> {
+    cfg.skills
+        .iter()
+        .flat_map(|s| {
+            s.files
+                .iter()
+                .map(|f| f.key.split('/').next().unwrap_or_default().to_string())
+        })
+        .collect()
+}
+
+/// 清掉没有技能用到、而且放了超过一小时的附带文件（一小时内的可能是还没保存的草稿）
+fn sweep_skill_files(data_dir: &std::path::Path, keep: &std::collections::HashSet<String>) {
+    let Ok(rd) = std::fs::read_dir(skill_files_dir(data_dir)) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if keep.contains(&name) {
+            continue;
+        }
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d.as_secs() > 3600);
+        if old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 #[tauri::command]

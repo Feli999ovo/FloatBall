@@ -2,7 +2,7 @@ import { agRow, agSync, needOn } from "./agents.js";
 import { convs, goConv } from "./conversation.js";
 import { rtForm } from "./routine-form.js";
 import { rtAddBtn, rtRow } from "./routines.js";
-import { $, mutable, S } from "./state.js";
+import { $, invoke, mutable, S } from "./state.js";
 import { agList } from "./team.js";
 import { showView } from "./views.js";
 import { focusAsk } from "./window.js";
@@ -68,6 +68,17 @@ export function renderTasks() {
     head("已完成");
     fin.slice(0, 30).forEach((t) => box.appendChild(taskRow(t)));
   }
+  // 原型：技能是能力，不是任务，任务列表底部只留一个「技能库 ›」入口
+  const go = document.createElement("button");
+  go.type = "button";
+  go.className = "x-lbgo";
+  go.textContent = "技能库 ›";
+  const nSk = ((S.cfg && S.cfg.skills) || []).length;
+  const cnt = document.createElement("span");
+  cnt.textContent = nSk ? `${nSk} 个技能` : "";
+  go.appendChild(cnt);
+  go.onclick = () => invoke("open_skills", { id: null }).catch(() => {});
+  box.appendChild(go);
   if (mutable.rtFocus) {
     const el = document.getElementById(mutable.rtFocus);
     mutable.rtFocus = "";

@@ -270,6 +270,18 @@ pub fn backdrop_at(px: i32, py: i32, x: i32, y: i32, w: u32, h: u32) -> Result<S
     blur_region(DynamicImage::ImageRgba8(img), x, y, w, h)
 }
 
+/// 截下 (px, py) 所在的整块屏幕，连同这块屏幕左上角的物理坐标（右键菜单按下时预先截好，见 ctx_prefetch）
+#[cfg(windows)]
+pub fn monitor_shot_at(px: i32, py: i32) -> Result<(i32, i32, DynamicImage), String> {
+    let monitor = xcap::Monitor::from_point(px, py).map_err(|e| e.to_string())?;
+    let (x, y) = (
+        monitor.x().map_err(|e| e.to_string())?,
+        monitor.y().map_err(|e| e.to_string())?,
+    );
+    let img = monitor.capture_image().map_err(|e| e.to_string())?;
+    Ok((x, y, DynamicImage::ImageRgba8(img)))
+}
+
 /// 设置窗口的玻璃底：整块屏幕缩到八分之一、模糊、提饱和度。x、y、w、h 是这块屏幕的物理像素位置和大小，
 /// 页面按自己窗口的位置把对应那一块露出来。
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]

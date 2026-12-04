@@ -289,6 +289,8 @@ export function initWindow() {
   // 点住小球：移动超过 4 像素算拖动，否则算点击
   press = null;
   orb.addEventListener("pointerdown", (e) => {
+    // 右键：菜单松手才弹，按下时先让程序截好玻璃底图，菜单出来得快
+    if (e.button === 2) invoke("ctx_prefetch").catch(() => {});
     if (e.button !== 0) return;
     press = { x: e.screenX, y: e.screenY, dragged: false, voice: false, lt: 0 };
     try {
@@ -348,7 +350,7 @@ export function initWindow() {
   });
   orb.addEventListener("contextmenu", (e) => {
     e.preventDefault();
-    invoke("show_context_menu", { sharing: !!activeShare(S.conv) }).catch(toastErr);
+    invoke("show_context_menu", { sharing: !!activeShare(S.conv), orb: orbBox() }).catch(toastErr);
   });
   // 拖完停下 350ms 后：贴边吸附 + 记住位置
   moveTimer = 0;
@@ -359,4 +361,13 @@ export function initWindow() {
     clearTimeout(moveTimer);
     moveTimer = setTimeout(settle, 350);
   });
+}
+
+// 小球（展开时连同胶囊）在窗口里的矩形：右键菜单要避开它（原型 orbBox）
+export function orbBox() {
+  const r = orb.getBoundingClientRect();
+  const cap = S.open ? $("#bar .cap") : null;
+  const c = cap ? cap.getBoundingClientRect() : null;
+  if (!c || !c.width) return { l: r.left, t: r.top, r: r.right, b: r.bottom };
+  return { l: Math.min(r.left, c.left), t: r.top, r: Math.max(r.right, c.right), b: r.bottom };
 }

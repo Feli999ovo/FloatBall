@@ -140,8 +140,11 @@ fn delegates_to_sub_agent() {
                 name: "核对出处".into(),
                 when: "查资料时".into(),
                 steps: "先找原文".into(),
+                ..Default::default()
             })
             .unwrap();
+            // 新建的技能默认所有 Agent 都会；这里只给审查员
+            c.agents.iter_mut().for_each(|a| a.skills.clear());
             c.upsert_agent(Agent {
                 name: "审查员".into(),
                 role: "检查错别字".into(),

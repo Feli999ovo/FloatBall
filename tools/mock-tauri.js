@@ -206,14 +206,58 @@
           const at = list.findIndex((s) => s.id === skill.id);
           if (at < 0) throw new Error("这个技能已被删除");
           list[at] = skill;
+          // 和 Rust 一样：用过几次、上次、来源由程序记
+          skill.uses = list[at].uses || 0;
+          skill.last = list[at].last || null;
+          skill.src = list[at].src || skill.src;
+          list[at] = skill;
         } else {
           let n = 1;
           while (list.some((s) => s.id === "sk" + n)) n++;
-          list.push({ ...skill, id: "sk" + n });
+          skill.id = "sk" + n;
+          skill.uses = 0;
+          skill.last = null;
+          list.push(skill);
+          // 新建的技能默认所有 Agent 都会
+          st.cfg.agents.forEach((g) => (g.skills ||= []).push(skill.id));
         }
+        setTimeout(() => window.__emit("skills:changed"), 0);
+        return skill.id;
+      }
+      case "set_skill_agents": {
+        if (!st.cfg.agents.some((g) => a.agents.includes(g.id))) throw "至少留一个 Agent";
+        st.cfg.agents.forEach((g) => {
+          g.skills = (g.skills || []).filter((id) => id !== a.id);
+          if (a.agents.includes(g.id)) g.skills.push(a.id);
+        });
+        st.skillAgents = a;
         setTimeout(() => window.__emit("skills:changed"), 0);
         return null;
       }
+      case "skill_file_put": {
+        const n = (st.skFiles = (st.skFiles || 0) + 1);
+        const size = atob(a.data).length;
+        const kind = /\.(py|sh|js|ps1|bat)$/i.test(a.name) ? "script" : /模板|template/i.test(a.name) ? "tpl" : "ex";
+        (st.putFiles ||= []).push(a.name);
+        return { key: `f${n}/${a.name}`, name: a.name, kind, size };
+      }
+      case "open_skills":
+        st.skillsOpened = (st.skillsOpened || 0) + 1;
+        st.skillsId = (a && a.id) || null;
+        return null;
+      case "skills_goto": {
+        const g = st.skillsGoto || null;
+        st.skillsGoto = null;
+        return g;
+      }
+      case "skills_backdrop": {
+        const b = st.skillsBd || null;
+        st.skillsBd = null;
+        return b;
+      }
+      case "skill_try":
+        st.skillTry = a.name;
+        return null;
       case "delete_skill":
         st.cfg.skills = (st.cfg.skills || []).filter((s) => s.id !== a.id);
         st.cfg.agents.forEach((g) => {
@@ -521,9 +565,13 @@
       case "show_context_menu":
         st.menuShown = true;
         st.menuSharing = !!a.sharing;
+        st.menuOrb = a.orb || null;
         return null;
       case "ctx_act":
         (st.ctxActs ||= []).push(a.id);
+        return null;
+      case "ctx_prefetch":
+        st.ctxPrefetch = (st.ctxPrefetch || 0) + 1;
         return null;
       case "capture_screen":
         return image;
@@ -1089,6 +1137,11 @@
     },
     setFocus: async () => {
       st.focused = true;
+    },
+    isVisible: async () => st.visible !== false,
+    show: async () => {
+      st.visible = true;
+      st.shown = (st.shown || 0) + 1;
     },
     startDragging: async () => {
       st.dragStarted = true;

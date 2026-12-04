@@ -22,17 +22,18 @@ async def test_context_menu(b, base_url):
     items = [{"id": "new_chat", "label": "新对话", "check": None, "sep": False}, {"id": "new_tmp", "label": "新临时对话", "check": None, "sep": False},
              {"id": "history", "label": "历史记录", "check": None, "sep": False}, {"id": "capture", "label": "截屏提问", "check": None, "sep": False},
              {"id": "capture_window", "label": "发送当前窗口", "check": None, "sep": False}, {"id": "share", "label": "共享屏幕", "check": None, "sep": False},
-             {"id": "handoff", "label": "交给终端", "check": None, "sep": False}, {"id": "routines", "label": "定时任务", "check": None, "sep": False},
+             {"id": "skills", "label": "技能", "check": None, "sep": False}, {"id": "routines", "label": "定时任务", "check": None, "sep": False},
              {"id": "settings", "label": "设置", "check": None, "sep": False}, {"id": "sleep", "label": "睡眠", "check": None, "sep": False},
              {"id": "toggle_ball", "label": "隐藏小球", "check": None, "sep": False}, {"id": "autostart", "label": "开机启动", "check": True, "sep": False},
              {"id": "quit", "label": "退出", "check": None, "sep": True}]
-    await mp.evaluate("([it, bd]) => __emit('ctx:show', { items: it, bd })", [items, sbd_url_small])
+    await mp.evaluate("([it, bd]) => __emit('ctx:show', { items: it, bd, origin: '100% 100%' })", [items, sbd_url_small])
     await mp.wait_for_timeout(300)
     g = await mp.evaluate("""(() => { const m = document.querySelector('#menu'), r = m.getBoundingClientRect();
         return { labels: [...m.querySelectorAll('button')].map(b => b.firstChild.textContent), hr: m.querySelectorAll('hr').length,
                  ck: m.querySelector('[data-id=autostart]').getAttribute('aria-checked'), glassy: m.classList.contains('glassy'),
                  x: r.x, y: r.y, w: r.width, h: Math.round(r.height), bottom: innerHeight - r.bottom, focus: document.activeElement.id }; })()""")
-    check(g["labels"] == ["新对话", "新临时对话", "历史记录", "截屏提问", "发送当前窗口", "共享屏幕", "交给终端", "定时任务", "设置", "睡眠", "隐藏小球", "开机启动", "退出"] and g["hr"] == 1, f"右键菜单：13 项和一条分隔线照原型顺序 {g['labels']}")
+    check(g["labels"] == ["新对话", "新临时对话", "历史记录", "截屏提问", "发送当前窗口", "共享屏幕", "技能", "定时任务", "设置", "睡眠", "隐藏小球", "开机启动", "退出"] and g["hr"] == 1, f"右键菜单：13 项和一条分隔线照原型顺序（有「技能」，「交给终端」在对话卡片的「⋯」里）{g['labels']}")
+    check(await mp.evaluate("getComputedStyle(document.querySelector('#menu')).transformOrigin") == "200px " + str(g["h"]) + "px", "菜单在球左边、向上翻时从右下角长出来（原型 transformOrigin）")
     check(g["ck"] == "true", "开机启动打勾")
     check(g["glassy"] and g["x"] == 8 and g["y"] == 8 and g["w"] == 200 and abs(g["bottom"] - 8) <= 1, f"菜单 200 宽、四周留 8 给阴影、窗口大小正好（和 Rust ctx_size 一致）{g}")
     check(g["focus"] == "menu", "打开后焦点在菜单上，不预先高亮任何一项（同原型）")
@@ -42,13 +43,13 @@ async def test_context_menu(b, base_url):
     await mp.click("[data-id=settings]"); await mp.wait_for_timeout(100)
     calls = (await mp.evaluate("__mock")).get("ctxActs") or []
     check(calls == ["settings"], f"点一项：关掉菜单并执行 {calls}")
-    for mid in ["capture_window", "share", "new_tmp", "handoff", "routines", "sleep"]:
+    for mid in ["capture_window", "share", "new_tmp", "skills", "routines", "sleep"]:
         await mp.evaluate("it => __emit('ctx:show', { items: it, bd: null })", items); await mp.wait_for_timeout(150)
         await mp.click(f"[data-id={mid}]")
-    check((await mp.evaluate("__mock")).get("ctxActs") == ["settings", "capture_window", "share", "new_tmp", "handoff", "routines", "sleep"], "点击后传回正确的菜单 id")
+    check((await mp.evaluate("__mock")).get("ctxActs") == ["settings", "capture_window", "share", "new_tmp", "skills", "routines", "sleep"], "点击后传回正确的菜单 id")
     await mp.evaluate("([it, bd]) => __emit('ctx:show', { items: it, bd: null })", [items, None]); await mp.wait_for_timeout(200)
     check(not await mp.evaluate("document.querySelector('#menu').classList.contains('glassy')"), "拿不到底图：用卡片同款不透明底")
     await mp.keyboard.press("Escape"); await mp.wait_for_timeout(100)
-    check((await mp.evaluate("__mock")).get("ctxActs") == ["settings", "capture_window", "share", "new_tmp", "handoff", "routines", "sleep", ""], "Esc 关掉菜单，什么也不做")
+    check((await mp.evaluate("__mock")).get("ctxActs") == ["settings", "capture_window", "share", "new_tmp", "skills", "routines", "sleep", ""], "Esc 关掉菜单，什么也不做")
     check(not merrs, "菜单窗口无 JS 错误 " + "; ".join(merrs))
     await ctxm.close()

@@ -1,61 +1,8 @@
 import { mk } from "./agent-form.js";
-import { reload } from "./startup.js";
-import { $, invoke, mutable, toast } from "./state.js";
+import { invoke, mutable } from "./state.js";
 
-export let editingSkill, skills;
-
-export function editSkill(skill) {
-  editingSkill = skill;
-  $("skillEntries").hidden = true;
-  $("skillEditor").hidden = false;
-  $("libSkillName").value = skill.name;
-  $("libSkillWhen").value = skill.when;
-  $("libSkillSteps").value = skill.steps;
-  $("libSkillName").focus();
-}
-
-export function closeSkillEditor() {
-  editingSkill = null;
-  $("skillEntries").hidden = false;
-  $("skillEditor").hidden = true;
-}
-
-export function renderSkillLibrary() {
-  const list = $("skillEntries");
-  list.replaceChildren();
-  if (!skills().length) {
-    list.append(mk("p", "x-note", "还没有技能。可从对话回复存入。"));
-    return;
-  }
-  for (const skill of skills()) {
-    const item = mk("details");
-    const title = mk("summary", "", skill.name);
-    const when = mk("p", "x-note", skill.when);
-    const steps = mk("p", "skill-steps", skill.steps);
-    const edit = mk("button", "x-sb", "编辑");
-    const remove = mk("button", "x-sb", "删除");
-    remove.type = edit.type = "button";
-    edit.onclick = () => editSkill(skill);
-    remove.onclick = async () => {
-      if (remove.dataset.confirm !== "true") {
-        remove.dataset.confirm = "true";
-        remove.textContent = "确认删除";
-        return;
-      }
-      remove.disabled = true;
-      try {
-        await invoke("delete_skill", { id: skill.id });
-        await reload();
-        toast("已删除技能");
-      } catch (err) {
-        toast(String(err));
-        remove.disabled = false;
-      }
-    };
-    item.append(title, when, steps, edit, remove);
-    list.append(item);
-  }
-}
+// 技能的增删改在技能库窗口（skills.html）；这里只有 Agent 编辑页「会的技能」，和技能库「谁能用」是同一份数据
+export let skills;
 
 export function renderAgentSkills(group, draft) {
   group.replaceChildren();
@@ -72,34 +19,15 @@ export function renderAgentSkills(group, draft) {
     };
     group.append(button);
   }
+  // 原型：「会的技能」末尾一个「技能库 ›」，打开技能库（有勾上的就选中第一个）
+  const go = mk("button", "x-agx", "技能库 ›");
+  go.type = "button";
+  go.style.marginLeft = "4px";
+  go.onclick = () => invoke("open_skills", { id: draft.skills[0] || null }).catch(() => {});
+  group.append(go);
 }
 
 export function initSkills() {
   mutable.agEd = null;
-  editingSkill = null;
   skills = () => mutable.cfg?.skills || [];
-  $("libSkillCancel").onclick = closeSkillEditor;
-  $("skillEditor").onsubmit = async (e) => {
-    e.preventDefault();
-    const editing = editingSkill,
-      save = $("libSkillSave");
-    if (!editing || save.disabled) return;
-    const skill = {
-      id: editing.id,
-      name: $("libSkillName").value,
-      when: $("libSkillWhen").value,
-      steps: $("libSkillSteps").value,
-    };
-    save.disabled = true;
-    try {
-      await invoke("save_skill", { skill });
-      if (editingSkill === editing) closeSkillEditor();
-      await reload();
-      toast("已保存技能");
-    } catch (err) {
-      toast(String(err));
-    } finally {
-      save.disabled = false;
-    }
-  };
 }
