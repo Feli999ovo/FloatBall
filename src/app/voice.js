@@ -1,6 +1,7 @@
 import { hv, hvHide } from "./hover.js";
 import { mood } from "./orb.js";
 import { hidePeek, peekBox, showPeek } from "./peek.js";
+import { vSize } from "./stage.js";
 import { $, ask, body, invoke, mutable, PAD, S } from "./state.js";
 import { toast } from "./toast.js";
 import { vcDictStop, vcRelease } from "./voice-finish.js";
@@ -115,7 +116,7 @@ export async function vcCloseBox() {
 export function vcPlaceBub() {
   if (!vcBox) return;
   const bh = vcBub.offsetHeight;
-  vcBub.style.top = Math.max(4, Math.min(innerHeight - bh - 4, vcBox.ly - bh / 2)) + "px";
+  vcBub.style.top = Math.max(4, Math.min(vSize().h - bh - 4, vcBox.ly - bh / 2)) + "px";
   vcBub.style.setProperty("--bd-pos", -vcBub.offsetLeft + "px " + -vcBub.offsetTop + "px"); // 底图按窗口截的，挪到气泡自己的位置
 }
 

@@ -510,6 +510,64 @@
       case "save_position":
         st.cfg.position = [a.x, a.y];
         return null;
+      // 拖动小球：真程序按下时起线程看光标，越过 4px 发 orb-drag-start、跟着光标挪窗口、发 orb-drag。
+      // 这里用页面的 pointermove（屏幕坐标）模拟：按下点取网页记下的 press（screenX/Y），越过后窗口跟着挪（st.pos），
+      // 每一步发 { dx, dy, dt, at }。__mock.dragFails = true 模拟拿不到光标位置；
+      // __mock.dragManual = true 只记按下、不自己报越过（测试手动发 orb-drag-start，或测程序一直不报时的退路）
+      case "orb_drag_begin": {
+        if (st.dragFails) throw "cursor position unavailable";
+        if (st.dragStop) st.dragStop();
+        st.dragArmed = (st.dragArmed || 0) + 1;
+        st.dragGrab = { x: a.x, y: a.y };
+        st.dragSteps = 0;
+        const t0 = performance.now(),
+          pr = window.orbPress;
+        let px = pr ? pr.x : null,
+          py = pr ? pr.y : null,
+          on = false,
+          t = t0;
+        const mv = (e) => {
+          const now = performance.now();
+          if (st.dragManual) return;
+          if (px === null) {
+            px = e.screenX;
+            py = e.screenY;
+            return;
+          }
+          const dx = e.screenX - px,
+            dy = e.screenY - py;
+          if (!on) {
+            if (Math.hypot(dx, dy) <= 4) return;
+            on = true;
+            st.dragStarted = true;
+            st.pos = { x: st.pos.x + dx, y: st.pos.y + dy };
+            window.__emit("orb-drag-start", { dx, dy, at: now - t0 });
+          } else {
+            if (!dx && !dy) return;
+            st.pos = { x: st.pos.x + dx, y: st.pos.y + dy };
+            st.dragSteps++;
+            window.__emit("orb-drag", { dx, dy, dt: Math.max(now - t, 1), at: now - t0 });
+          }
+          px = e.screenX;
+          py = e.screenY;
+          t = now;
+        };
+        window.addEventListener("pointermove", mv, true);
+        st.dragStop = () => window.removeEventListener("pointermove", mv, true);
+        return null;
+      }
+      // 舞台窗口（src-tauri/src/stage.rs）：__mock.stage = true 时当作支持；收鼠标的区域记在 hit / hits 里
+      case "stage_supported":
+        return !!st.stage;
+      case "stage_hit":
+        st.hit = a.rects;
+        (st.hits ||= []).push([performance.now(), a.rects]);
+        return null;
+      case "orb_drag_end":
+        if (st.dragStop) st.dragStop();
+        st.dragStop = null;
+        st.dragEnded = (st.dragEnded || 0) + 1;
+        return null;
       case "test_connection":
         st.testArgs = a;
         if (/bad/.test(a.baseUrl))
@@ -1079,11 +1137,16 @@
     outerPosition: async () => ({ x: st.pos.x * 2, y: st.pos.y * 2 }),
     outerSize: async () => ({ width: st.size.w * 2, height: st.size.h * 2 }),
     scaleFactor: async () => 2,
+    // __mock.winDelay：模拟真窗口改大小 / 位置要过一会儿才生效（毫秒）；__mock.winHang：一直不返回（程序主线程被占住）
     setSize: async (s) => {
+      if (st.winHang) await new Promise(() => {});
+      if (st.winDelay) await new Promise((r) => setTimeout(r, st.winDelay));
       st.size = { w: s.width, h: s.height };
       if (window.__resize) await window.__resize(s.width, s.height);
     },
     setPosition: async (p) => {
+      if (st.winHang) await new Promise(() => {});
+      if (st.winDelay) await new Promise((r) => setTimeout(r, st.winDelay));
       st.pos = p.phys ? { x: p.x / 2, y: p.y / 2 } : { x: p.x, y: p.y };
       (st.posLog ||= []).push(st.pos);
     },

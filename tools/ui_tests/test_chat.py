@@ -277,7 +277,7 @@ async def test_chat(orb_page):
     await pg.evaluate("__mock.drop({payload:{type:'enter'}})")
     check("s-feed" in await pg.get_attribute("#orb", "class"), "拖文件进来小球张嘴")
     await pg.evaluate("__mock.drop({payload:{type:'drop', paths:['/Users/j/notes.md']}})")
-    await pg.wait_for_timeout(200)
+    await pg.wait_for_timeout(2100)  # 先吞一口（450 + 800 + 600ms）再进附件
     check("notes.md" in await pg.inner_text("#attach"), "文件出现在附件")
     await pg.click("#attach .chip button")
     check(await pg.locator("#attach .chip").count() == 0, "移除附件")

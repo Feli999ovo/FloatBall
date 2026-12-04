@@ -94,7 +94,7 @@ async def test_window(orb_page):
         __mock.backdrop = c.toDataURL("image/jpeg");
         __mock.pos = { x: 300, y: 700 };
     }""", wall)
-    await pg.click("#orb"); await pg.wait_for_timeout(900)
+    await pg.click("#orb"); await pg.wait_for_timeout(1300)  # 形变 900ms（原型时间轴）走完
     g = await pg.evaluate("""() => {
         const bar = document.querySelector('#bar').getBoundingClientRect(), card = document.querySelector('#card');
         const cr = card.getBoundingClientRect();
@@ -149,12 +149,12 @@ async def test_window(orb_page):
     check(m["cfg"]["position"] is not None, "记住位置")
     await shot("13b_docked")
     await pg.mouse.move(5, 5)  # 真指针不在球上（下面用事件模拟指针进出）
-    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(200)
+    await pg.dispatch_event("#orb", "pointerenter"); await pg.wait_for_timeout(700)  # 照原型滑 0.6s
     m = await pg.evaluate("__mock")
-    check(abs(m["pos"]["x"] - (1440 - 12 - 72 * 0.9 - 9.2)) < 0.01 and await pg.evaluate("orb.classList.contains('peel')"), f"指针移上去滑出来 x={m['pos']['x']}")
+    check(abs(m["pos"]["x"] - (1440 - 12 - 72 - 14 * 72 / 96)) < 0.01 and await pg.evaluate("orb.classList.contains('peel')"), f"指针移上去滑出来 x={m['pos']['x']}")
     await pg.wait_for_timeout(500)
     check(await pg.evaluate("orb.classList.contains('peel')"), "滑出来后不会被吸回去")
-    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(600)
+    await pg.dispatch_event("#orb", "pointerleave"); await pg.wait_for_timeout(750)
     m = await pg.evaluate("__mock")
     check(abs(m["pos"]["x"] - (1440 - 12 - 72 * 0.9)) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"移开后贴回去 x={m['pos']['x']}")
     # 关掉「贴边时自动收起」：只吸到边上，不压平

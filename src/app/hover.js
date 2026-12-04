@@ -3,7 +3,7 @@ import { newChat } from "./conversation.js";
 import { peekBox } from "./peek.js";
 import { $, body, mutable, orb, PAD, S } from "./state.js";
 import { vcBox } from "./voice.js";
-import { docked, expand, monitorArea, peel, press, reshape, winPos } from "./window.js";
+import { docked, expand, monitorArea, peel, press, reshape, stopGlide, winPos } from "./window.js";
 
 export let HV_ACT, hv, hvQ, hvTip, hvIds, hvOk;
 
@@ -11,6 +11,7 @@ export async function hvShow() {
   const ids = hvIds();
   mutable.morphing = true;
   try {
+    await stopGlide(); // 贴边的球还在滑出：先放到终点，小泡以它为中心
     const p = await winPos(),
       a = await monitorArea();
     const ORB = mutable.SMALL - PAD * 2,
@@ -166,6 +167,10 @@ export function initHover() {
     !mutable.morphing &&
     !peekBox &&
     !press &&
+    // 拖文件进来、吞的过程中不弹：「窗口」这时是以小球为中心的方块，小泡按方块排版面，球会跳到左上（真机 s10 录到过）
+    !body.classList.contains("feeding") &&
+    !orb.classList.contains("s-feed") &&
+    !orb.classList.contains("eat") &&
     !orb.className.includes("s-sleep");
   orb.addEventListener("pointerenter", () => {
     clearTimeout(hv.hideT);

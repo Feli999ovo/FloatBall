@@ -18,11 +18,20 @@
   color: var(--txt);
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; }
+/* overflow: clip：不让焦点（输入框获得焦点时浏览器会把它滚进可见范围）把整页滚开 —— 展开时胶囊还窄，输入框在框外，
+   hidden 时 body 会被滚动 40 多像素，前几帧小球、卡片都偏到左边（界面测试逐帧录到过） */
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; overflow: clip; user-select: none; -webkit-user-select: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-#app { position: absolute; inset: 0; padding: var(--pad); display: flex; flex-direction: column; gap: 8px; }
+/* 舞台窗口（stage.js）：真窗口一直是最大尺寸，body 是里面那块「虚拟窗口」，位置和大小由脚本写。
+   contain 让 position: fixed 的元素（回复气泡、录音气泡、文件卡……）也按 body 定位，和以前按窗口定位一样；超出的照旧裁掉 */
+body.staged { position: absolute; contain: layout paint; }
+/* 启动时舞台还没建好：先不画，免得小球在 96×96 的窗口里闪一下又挪开 */
+body.boot #app { opacity: 0; }
+/* overflow: clip：#app 是 absolute、body 是 static，它的包含块是视口而不是 body，body 上的 clip 管不到它；
+   小球的贴边溢光（#orb::before）比窗口底边多出约 4px，视口就能被点击 / 聚焦悄悄滚 4px，收起后小球整个往上偏 */
+#app { position: absolute; inset: 0; overflow: clip; padding: var(--pad); display: flex; flex-direction: column; gap: 8px; }
 body.flip-y #app { flex-direction: column-reverse; }
 /* 小球点开后原地拉长成胶囊（和设计稿一样）。小球在屏幕右半边时胶囊往左长，小球留在右端不动。 */
 #bar { position: relative; display: flex; align-items: center; width: 100%; height: var(--orb); flex: none; align-self: flex-start;
@@ -34,7 +43,10 @@ body.flip-x #bar { align-self: flex-end; }
 body.big #bar { width: 288px; margin-left: 26px; }
 body.big.flip-x #bar { margin: 0 26px 0 0; }
 body.big.collapsed #bar { width: var(--orb); }
-body.resizing #app { visibility: hidden; }
+/* 改窗口时藏内容用 opacity：用 visibility 的话，带 transition: all 的子元素（眼睛）会把 visible 拖到过渡结束，
+   真机上藏起来那一帧只剩两只眼睛飘着（拖文件扩窗口的录制里见过）；里面 .cmdd.on 这种自己写 visibility: visible 的也照样显示 */
+body.resizing #app { opacity: 0; }
+body.resizing #feedCard { visibility: hidden; }
 /* 裁成胶囊形：缩回小球的途中，玻璃边两头不能再缩，会比底宽出一截，不裁就露出一个空心的圈 */
 .cap { position: absolute; inset: 0; pointer-events: none; overflow: hidden; border-radius: 99px; opacity: 0; transition: opacity 0.15s 0.3s; }
 body:not(.collapsed) .cap { opacity: 1; transition: opacity 0.1s; }
@@ -60,12 +72,14 @@ body.calm #orb.sharing .share-arc { animation: none; }
 @keyframes breath { 50% { transform: scale(1.025, 0.985); } }
 /* 玻璃球的材质（照原型）：原型用整张壁纸做逐像素透镜折射，再按 1−0.372·(1−r²) 把中心压暗、向深海军蓝 #0E1030 偏 15%·(1−r)；
    外加 .x-shade 一层 15% 的暗底和 .x-thick 的深色边带。程序窗口本身是透明的，桌面直接透过来，这里用同样曲线的半透明层叠出同样的明暗，
-   所以球不再是实心的墨色，而是透出身后桌面的玻璃。 */
+   所以球不再是实心的墨色，而是透出身后桌面的玻璃。
+   --core：原型的 coreK（球 1 → 胶囊 0）。展开时 T 250–900 按 ease 从 1 降到 0（morph.js 每帧写），暗心和身后亮时的加深随它淡掉，
+   球在拉伸那段（250–550）由暗心渐渐变清透，交叉淡入胶囊时两者已是相近的材质 */
 .body { position: absolute; inset: 2.5%; border-radius: 50%;
   background:
-    radial-gradient(closest-side, rgba(8, 8, 24, var(--orbk, 0.12)) 0%, rgba(8, 8, 24, calc(var(--orbk, 0.12) * 0.6)) 80%, transparent 100%), /* 身后亮时加深（measureOrb） */
+    radial-gradient(closest-side, rgba(8, 8, 24, calc(var(--orbk, 0.12) * var(--core, 1))) 0%, rgba(8, 8, 24, calc(var(--orbk, 0.12) * 0.6 * var(--core, 1))) 80%, transparent 100%), /* 身后亮时加深（measureOrb） */
     radial-gradient(closest-side, transparent 72%, rgba(20, 10, 60, 0.35) 89%, rgba(20, 10, 60, 0.35) 100%),
-    radial-gradient(closest-side, rgba(4, 5, 15, 0.47) 0%, rgba(4, 4, 12, 0.42) 25%, rgba(3, 4, 11, 0.33) 50%, rgba(2, 2, 7, 0.2) 75%, rgba(2, 2, 6, 0.08) 92%, transparent 100%),
+    radial-gradient(closest-side, rgba(4, 5, 15, calc(0.47 * var(--core, 1))) 0%, rgba(4, 4, 12, calc(0.42 * var(--core, 1))) 25%, rgba(3, 4, 11, calc(0.33 * var(--core, 1))) 50%, rgba(2, 2, 7, calc(0.2 * var(--core, 1))) 75%, rgba(2, 2, 6, calc(0.08 * var(--core, 1))) 92%, transparent 100%),
     radial-gradient(closest-side, rgba(0, 0, 0, 0.15) 65%, transparent);
   transition: background 0.5s, opacity 0.15s 0.22s; }
 /* 厚水晶的细节（照原型 .x-disp / .x-hl / .x-caus）：色散细线、左上新月高光、右下一点暖白焦散 */
@@ -82,7 +96,23 @@ body.calm #orb.sharing .share-arc { animation: none; }
 /* 展开后小球自己的底和玻璃让位给胶囊的 */
 body:not(.collapsed) #orb .body, body:not(.collapsed) #orb .glass { opacity: 0; transition: opacity 0.15s 0.1s; }
 body:not(.collapsed) #orb .float, body:not(.collapsed) #orb .breath { animation: none; }
-.face { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; transform: scale(var(--k, 1)); pointer-events: none; --c: var(--eye); }
+/* --fx / --fy / --fdx：展开形变里眼睛缩到胶囊里的大小（以两眼中心为原点）、往左长时跟着玻璃左端（morph.js） */
+.face { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; pointer-events: none; --c: var(--eye);
+  transform: translate(calc(var(--fdx, 0px) + 36px * var(--k, 1)), calc(35.5px * var(--k, 1))) scale(calc(var(--k, 1) * var(--fx, 1)), calc(var(--k, 1) * var(--fy, 1))) translate(-36px, -35.5px); }
+body:not(.collapsed) #orb { --fx: 0.865; --fy: 0.834; } /* = morph.js 的 EYE_KX / EYE_KY */
+/* 形变前半段眯成 ^^（原型 .squint） */
+.face.squint .eye { opacity: 0; transform: scale(0.3); }
+.face.squint .arc { opacity: 1; }
+/* 点开时的腮红（原型 .x-fx .x-b：18×10、粉、模糊 2px，0.7s；按 72 像素的小球缩放，贴在两只眼睛正下方） */
+.face .bl { width: 13.5px; height: 7.5px; top: 39px; border-radius: 50%; background: rgba(255, 130, 175, 0.85); filter: blur(1.5px); opacity: 0; }
+.face .bl.l { left: 21.25px; } .face .bl.r { left: 38.25px; }
+#orb.poke .face .bl { animation: blush 0.7s ease-out; }
+@keyframes blush { 0% { opacity: 0; } 35% { opacity: 1; } 65% { opacity: 1; } 100% { opacity: 0; } }
+/* 形变（morph.js）期间各部分由脚本逐帧写：CSS 过渡、呼吸、漂浮、戳一下的弹跳都停下 */
+/* .breath 平时有 0.4s 的 transform 过渡（贴边剥离用）：形变里逐帧写的压扁（scale(1 + 0.14q, 1 − 0.16q)）会被它拖成慢半拍的缓动，
+   压扁峰值从原型的 T≈70ms 拖到 ≈130ms、幅度只剩一半，所以形变时一并停掉 */
+body.morph #bar, body.morph .cap, body.morph #orb .body, body.morph #orb .glass, body.morph #orb .breath { transition: none; }
+body.morph #orb .float, body.morph #orb .breath { animation: none; }
 .face > * { position: absolute; transition: all 0.42s var(--spring); }
 .eye { width: 9px; height: 21px; top: 25px; /* 眼睛按 72 像素的小球画，别的大小靠 .face 整体缩放 */ border-radius: 99px; background: var(--c);
   box-shadow: 0 0 6px var(--eye-near, #ffd9a8), 0 0 14px var(--eye-glow); transform: translate(var(--lx, 0), var(--ly, 0)); }
@@ -188,9 +218,56 @@ body.collapsed #orb[data-prog-n]:not(.s-sleep) .prog-n { opacity: 1; }
 html.calm #orb[data-prog="spin"] .prog { animation: none; }
 html.calm #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; }
 @media (prefers-reduced-motion: reduce) { .s-wait .eye, body.collapsed #orb.s-wait .breath::before, .s-confirm .amb, .s-confirm .breath { animation: none; } }
-/* 喂文件（拖进来） */
-.s-feed .breath { transform: scale(1.14); animation: none; }
-.s-feed .eye { height: 24px; top: 22px; box-shadow: 0 0 16px var(--eye-glow), 0 0 4px #fff; }
+/* 拖文件进来（照原型的「喂文件」：兴奋 → 吸入 → 大口吞 → 消化 → 打嗝；feed.js 切换 s-feed / gulp / eat / digest / happy）。
+   原型的球 96 像素、脸按 80 单位画；这里球 72、脸按 72 单位画：球上的尺寸 ×0.75，脸上的 ×0.9，时长和曲线照搬 */
+body.collapsed #orb.s-feed .breath { animation: none; transform: scale(1.25); transition: transform 0.45s cubic-bezier(0.3, 1.9, 0.5, 1); }
+body.collapsed #orb.s-feed .float::before, body.collapsed #orb.s-feed .float::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 50%; pointer-events: none;
+  border: 1.5px solid rgba(255, 226, 190, 0.75); box-shadow: 0 0 13.5px rgba(255, 190, 140, 0.7), inset 0 0 10.5px rgba(255, 190, 140, 0.45); animation: feed-ripple 1.6s ease-out infinite; }
+body.collapsed #orb.s-feed .float::after { animation-delay: 0.8s; }
+/* 涟漪放到 2.4 倍：平时 .float 只留 1.4 倍的边（贴边时裁掉屏幕外那半边），喂食时放开 */
+body.collapsed #orb.s-feed:not(.docked) .float { clip-path: inset(-100% -100% -100% -100% round 0); }
+@keyframes feed-ripple { 0% { transform: scale(1.1); opacity: 0.9; } 100% { transform: scale(2.4); opacity: 0; } }
+/* 睁圆眼、更亮 */
+.s-feed .eye { width: 14.4px; height: 14.4px; top: 26.1px; box-shadow: 0 0 16.2px var(--eye-glow), 0 0 7.2px var(--eye-glow), 0 0 1.8px #fff; }
+.s-feed .eye.l { left: 18.9px; } .s-feed .eye.r { left: 38.7px; }
+/* 大口吞：球先压扁再拉长回弹；眼睛眯成 >< */
+body.collapsed #orb.gulp .breath { animation: feed-gulp 0.8s ease-out; }
+@keyframes feed-gulp { 0% { transform: scale(1.25); } 22% { transform: scale(1.35, 0.7); } 48% { transform: scale(0.85, 1.2); } 66% { transform: scale(1.1, 0.92); } 82% { transform: scale(0.97, 1.04); } 100% { transform: scale(1); } }
+#orb.gulp .eye { width: 8.1px; height: 8.1px; top: 27.9px; animation: none; background: none; border: solid var(--c); border-width: 2.7px 2.7px 0 0; border-radius: 1.8px;
+  box-shadow: none; filter: drop-shadow(0 0 3.6px var(--eye-glow)); transform: rotate(45deg); }
+#orb.gulp .eye.r { transform: rotate(-135deg); }
+/* 吞下去的文件影子打着转变小，碎屑绕圈散开 */
+.gut, .dig { position: absolute; border-radius: 50%; overflow: hidden; pointer-events: none; }
+.gut { inset: 7.5px; }
+.gut .ghost, .gut i { position: absolute; left: 50%; top: 50%; opacity: 0; }
+.gut .ghost { width: 18px; height: 22.5px; margin: -11.25px 0 0 -9px; border-radius: 3.75px; background: rgba(255, 255, 255, 0.3);
+  box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.55), 0 0 9px rgba(255, 214, 170, 0.6); }
+.gut i { width: 3px; height: 3px; margin: -1.5px; border-radius: 50%; background: #fff4e0; box-shadow: 0 0 4.5px rgba(255, 212, 150, 0.95); }
+#orb.eat .gut .ghost { animation: feed-ghost 0.55s ease-in forwards; }
+@keyframes feed-ghost { 0% { opacity: 0.75; transform: rotate(18deg); } 45% { opacity: 0.6; transform: rotate(-6deg) scale(0.95); } 100% { opacity: 0; transform: rotate(30deg) scale(0.3); filter: blur(2.25px); } }
+#orb.eat .gut i { animation: feed-pt 0.75s ease-out 0.3s forwards; }
+@keyframes feed-pt { 0% { opacity: 1; transform: rotate(var(--a)) translateX(1.5px) scale(1.3); } 60% { opacity: 0.9; } 100% { opacity: 0; transform: rotate(calc(var(--a) + 320deg)) translateX(var(--r)) scale(0.4); } }
+/* 消化：几颗光点往上冒；眯眼笑，头顶冒个嗝 */
+.dig { inset: 12px; }
+.dig b { position: absolute; bottom: 6px; width: 3.75px; height: 3.75px; border-radius: 50%; background: #fff4e0; box-shadow: 0 0 6px rgba(255, 212, 150, 0.95), 0 0 2.25px #fff; opacity: 0; }
+#orb.digest .dig b { animation: feed-dig 0.45s ease-out forwards; }
+@keyframes feed-dig { 0% { opacity: 0; transform: translateY(0) scale(0.6); } 25% { opacity: 1; } 100% { opacity: 0; transform: translateY(-30px) scale(1.1); } }
+#orb.happy .eye { opacity: 0; transform: scale(0.3); }
+#orb.happy .arc { opacity: 1; }
+.burp { position: absolute; left: 50%; top: -4.5px; width: 8.25px; height: 8.25px; margin-left: -4.125px; border-radius: 50%; pointer-events: none; opacity: 0;
+  border: 1.125px solid rgba(255, 255, 255, 0.85); background: radial-gradient(circle at 35% 35%, #fff 0 18%, rgba(255, 255, 255, 0.12) 45%); }
+#orb.happy .burp { animation: feed-burp 0.45s ease-out forwards; }
+@keyframes feed-burp { 0% { opacity: 0; transform: translateY(6px) scale(0.3); } 60% { opacity: 1; transform: translateY(-10.5px) scale(1); } 100% { opacity: 0; transform: translateY(-15px) scale(1.8); } }
+/* 吞完眼睛直接回原位，不弹回去 */
+.face.snap > * { transition: none !important; }
+/* 跟着指针的文件卡（原型 .x-card 44×56 → 33×42） */
+#feedCard { position: fixed; left: 0; top: 0; z-index: 20; width: 33px; height: 42px; padding-top: 15.75px; box-sizing: border-box; border-radius: 6px; pointer-events: none; opacity: 0; transition: opacity 0.2s;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.34));
+  box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.65), 0 7.5px 16.5px rgba(0, 0, 0, 0.3); clip-path: polygon(0 0, 22.5px 0, 33px 10.5px, 33px 42px, 0 42px); }
+#feedCard::before { content: ""; position: absolute; right: 0; top: 0; width: 10.5px; height: 10.5px; border-bottom-left-radius: 2.25px; background: linear-gradient(225deg, transparent 50%, rgba(255, 255, 255, 0.9) 50%); }
+#feedCard i { display: block; height: 2.25px; margin: 0 6.75px 3.75px; border-radius: 1.5px; background: rgba(255, 255, 255, 0.9); }
+#feedCard i:last-child { margin-right: 12.75px; }
+#feedCard.on { opacity: 1; }
 /* 睡觉 */
 .s-sleep .eye { height: 3px; top: 34px; opacity: 0.75; }
 .s-sleep .breath { animation: breath 6s ease-in-out infinite; }
@@ -201,16 +278,29 @@ html.calm #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; }
 @keyframes poke { 30% { transform: scale(1.12, 0.86); } 60% { transform: scale(0.95, 1.06); } }
 #orb.dragging { cursor: grabbing; }
 #orb.dragging .float { animation: none; }
+/* 拖动弹性（jelly.js 每帧写 transform）：速度拉伸和落定晃动作用于玻璃、底和眼睛这一整块，进度环和角标不跟着变形 */
+.jelly { position: absolute; inset: 0; }
+/* 高光滞后：新月高光按 --hx / --hy 偏移（照原型 .x-hl 的 translate，与 rotate 互不影响） */
+.body .hl { translate: var(--hx, 0px) var(--hy, 0px); }
 
 /* ───────── 胶囊 ───────── */
 /* 输入框正好落在素材那一圈轮廓里：轮廓从小球右侧四分之一处开始，所以往小球下面伸进去一截 */
 #capsule { position: relative; z-index: 1; flex: 1; min-width: 0; height: calc(var(--orb) * 0.64); margin: 0 calc(var(--orb) * 0.2) 0 calc(var(--orb) * -0.28); display: flex; align-items: center; gap: 2px; padding: 0 5px 0 calc(var(--orb) * 0.47);
   border-radius: 99px; background: rgba(255, 255, 255, 0.04); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
-  opacity: 0; transition: opacity 0.25s 0.2s; }
-body:not(.collapsed) #capsule { opacity: 1; }
+  opacity: 0; visibility: hidden; transform: scale(0.92); transition: opacity 0.12s, transform 0.12s, visibility 0s 0.12s; }
+/* 照原型 .x-input：胶囊弹开后（0.62s）才淡入、带一点弹簧放大；收起时 0.12s 就没了 */
+body:not(.collapsed) #capsule { opacity: 1; visibility: visible; transform: none;
+  transition: opacity 0.3s 0.62s, transform 0.45s var(--spring) 0.62s, visibility 0s; }
 #ask { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--eye); caret-color: var(--eye);
   font: inherit; font-size: 15px; line-height: 20px; max-height: 40px; padding: 0; user-select: text; -webkit-user-select: text; }
 #ask::placeholder { color: rgba(255, 241, 220, 0.55); }
+/* 发送：字飞进眼睛的那 670ms 里输入框不显示占位字和光标（照原型 .x-input.sending）；飞的字照原型 .x-fly */
+#ask.sending { caret-color: transparent; }
+#ask.sending::placeholder { color: transparent; }
+#bar .fly { position: absolute; left: 0; top: 0; z-index: 3; height: 20px; overflow: hidden; white-space: pre; pointer-events: none; color: var(--eye);
+  font-size: 15px; line-height: 20px; text-shadow: 0 0 6px rgba(255, 170, 90, 0.55); transform-origin: 50% 50%; }
+/* 字吞进去时眼睛咽一口（原型 .gulpE） */
+.face.gulpE .eye { scale: 1 0.6; transition-duration: 0.06s; }
 #ask::-webkit-scrollbar { display: none; } /* 不然 Windows 会在输入框里画出白色的上下箭头 */
 #ask { scrollbar-width: none; }
 .ib { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border: 0; border-radius: 12px;
@@ -237,14 +327,18 @@ body:not(.collapsed) #capsule { opacity: 1; }
 #card { position: relative; isolation: isolate; flex: 1; min-height: 0; display: flex; flex-direction: column; border-radius: 22px;
   background: linear-gradient(180deg, rgba(34, 30, 58, 0.94), rgba(23, 20, 42, 0.95));
   border: 1px solid var(--line); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 9px rgba(8, 6, 20, 0.3);
-  opacity: 0; transform: translateY(-8px) scale(0.97); transition: opacity 0.22s, transform 0.4s var(--spring); }
-body.flip-y #card { transform: translateY(8px) scale(0.97); }
+  /* 照原型 .x-chat：从胶囊那一侧裁切着长出来（0.38s 带过冲），收起时反着裁回去。展开后裁切框比卡片大一圈，不裁阴影和下拉菜单 */
+  opacity: 0; visibility: hidden; clip-path: inset(0 0 70% 0 round 22px);
+  transition: clip-path 0.38s cubic-bezier(0.5, 0, 0.75, 0), opacity 0.3s ease-in, visibility 0s 0.38s; }
+body.flip-y #card { clip-path: inset(70% 0 0 0 round 22px); }
 /* 毛玻璃：程序在展开前截下卡片后面那块桌面、模糊后传过来（见 app.js 的 grabBackdrop），垫在一层墨色下面。拿不到时就是上面不透明的底。 */
 #card::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; opacity: 0; transition: opacity 0.3s;
   background: linear-gradient(rgba(14, 12, 40, var(--tint, 0.58)), rgba(14, 12, 40, var(--tint, 0.58))), var(--bd, none) var(--bd-pos, 0 0) / var(--bd-size, auto) no-repeat; }
 #card.glassy::before { opacity: 1; }
-body:not(.collapsed) #card { opacity: 1; transform: none; }
-body.collapsed #capsule, body.collapsed #card { pointer-events: none; visibility: hidden; }
+/* 卡片照原型只在有内容时出来（body.card，见 window.js 的 showCard）：点小球只开胶囊 */
+body.card:not(.collapsed) #card { opacity: 1; visibility: visible; clip-path: inset(-16px round 38px);
+  transition: clip-path 0.38s cubic-bezier(0.34, 1.45, 0.64, 1), opacity 0.18s cubic-bezier(0.23, 1, 0.32, 1), visibility 0s; }
+body.collapsed #capsule, body.collapsed #card, body:not(.card) #card { pointer-events: none; }
 body.collapsed #app { padding: var(--pad); }
 /* 卡片头（照原型 .x-ctab / .x-ch / .x-ib） */
 #card .ctab { flex: none; display: flex; justify-content: center; padding: 10px 10px 0; }
@@ -543,14 +637,35 @@ html.dark #card { background: linear-gradient(180deg, rgba(14, 12, 32, 0.97), rg
 html.dark #card::before { background: linear-gradient(rgba(8, 6, 26, calc(var(--tint, 0.58) + 0.16)), rgba(8, 6, 26, calc(var(--tint, 0.58) + 0.16))), var(--bd, none) var(--bd-pos, 0 0) / var(--bd-size, auto) no-repeat; }
 /* 减少动态效果：关掉漂浮、呼吸 */
 html.calm .float, html.calm .breath { animation: none !important; }
-/* 贴边：外侧压平（失去 10% 宽度），平边贴住屏幕边，平边上一道暖色亮线；指针移上去时滑出来、恢复圆形 */
-#orb .float { transition: clip-path 0.45s ease; clip-path: inset(-20% -20% -20% -20% round 0); }
-#orb.docked[data-edge=r]:not(.peel) .float { clip-path: inset(-20% 10% -20% -20% round 0); }
-#orb.docked[data-edge=l]:not(.peel) .float { clip-path: inset(-20% -20% -20% 10% round 0); }
-#orb::after { content: ""; position: absolute; top: 24%; height: 52%; width: 2px; border-radius: 1px; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
+/* 贴边（照原型 design-reference/index.html 第 104–121 行）：接触侧像压在玻璃上的水滴一样压平——失去 10% 宽度，
+   中间 50% 高度是一条笔直的竖边，两端圆滑过渡；平边正好贴住屏幕边，平边上一道暖色亮线、屏幕边上一团淡淡的溢光，
+   眼睛往里让一点。指针移上去时滑出来、恢复圆形。裁切路径由 window.js 的 setDock 按小球大小写进 --flat / --free */
+#orb .jelly { clip-path: var(--free, none); transition: clip-path 0.45s ease; }
+#orb.docked:not(.peel) .jelly { clip-path: var(--flat, none); }
+/* 悬停剥离（原型 x-peel）：从屏幕边剥下来时先横向拉长、再回弹，0.6s；支点在远离屏幕边的一侧 */
+#orb.peeling .breath { animation: peel 0.6s cubic-bezier(0.3, 1.4, 0.5, 1); }
+#orb.peeling[data-side=r] .breath { transform-origin: 0 50%; }
+#orb.peeling[data-side=l] .breath { transform-origin: 100% 50%; }
+@keyframes peel { 0% { transform: scale(1.16, 0.9); } 40% { transform: scale(0.94, 1.05); } 70% { transform: scale(1.03, 0.98); } }
+@media (prefers-reduced-motion: reduce) { #orb.peeling .breath { animation: none; } }
+body:not(.collapsed) #orb .jelly { clip-path: none; transition: none; }
+#orb .face { transition: translate 0.45s ease; }
+#orb.docked[data-edge=r]:not(.peel) .face { translate: calc(var(--orb) * -0.073) 0; }
+#orb.docked[data-edge=l]:not(.peel) .face { translate: calc(var(--orb) * 0.073) 0; }
+#orb::before { content: ""; position: absolute; left: 75.4%; top: -22.9%; width: 29.2%; height: 145.8%; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
+  background: radial-gradient(closest-side, rgba(255, 232, 200, 0.5), rgba(255, 190, 160, 0.18) 60%, rgba(255, 190, 160, 0)); filter: blur(3px); }
+#orb[data-side=l]::before { left: -4.6%; }
+#orb.docked:not(.peel)::before { opacity: 1; }
+/* 平边上的亮线：照原型放在玻璃里面（原型 .x-rim 在 .x-glass 里），跟着玻璃一起裁切、漂浮、剥离挤压和晃动；
+   放在 #orb 上时剥离挤压把玻璃往里缩，亮线却留在原地，真机录制里看到球外面悬着一道竖线 */
+#orb .rim { position: absolute; top: 24%; height: 52%; width: 2px; border-radius: 1px; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
   background: linear-gradient(rgba(255, 252, 244, 0), #fffcf4 8%, #fffcf4 92%, rgba(255, 252, 244, 0)); }
-#orb.docked[data-edge=r]:not(.peel)::after { opacity: 1; right: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), -3px 0 9px rgba(255, 212, 150, 0.8); }
-#orb.docked[data-edge=l]:not(.peel)::after { opacity: 1; left: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), 3px 0 9px rgba(255, 212, 150, 0.8); }
+/* 亮线和溢光的位置按上一次贴的边（data-side，离开边也不清），只有透明度随贴边变：
+   位置写在「贴着」的条件里时，一滑出来亮线就跳到小球另一侧再慢慢淡出（真机录制里见过一道竖线） */
+#orb .rim { right: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), -3px 0 9px rgba(255, 212, 150, 0.8); }
+#orb[data-side=l] .rim { right: auto; left: 10%; box-shadow: 0 0 3px rgba(255, 236, 210, 0.95), 3px 0 9px rgba(255, 212, 150, 0.8); }
+#orb.docked:not(.peel) .rim { opacity: 1; }
+body:not(.collapsed) #orb .rim { display: none; }
 
 /* ───────── 悬停快捷入口（原型 .x-hvq / .x-hvb / .x-hvtip 原样，变量换成数值） ───────── */
 .x-hvq { position: absolute; inset: 0; z-index: 6; pointer-events: none; }

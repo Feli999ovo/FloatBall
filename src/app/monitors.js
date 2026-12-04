@@ -6,9 +6,10 @@ import { hv } from "./hover.js";
 import { mood } from "./orb.js";
 import { peekBox } from "./peek.js";
 import { rtRefresh } from "./routines.js";
+import { boxOffset, stage } from "./stage.js";
 import { $, appWin, invoke, jslog, listen, mutable, orb, PhysicalPosition, S } from "./state.js";
 import { renderTasks } from "./tasks.js";
-import { collapse, expand, press, setDock, settle, toggle } from "./window.js";
+import { collapse, expand, gliding, press, setDock, settle, toggle } from "./window.js";
 
 export let inScr, scrBusy;
 
@@ -24,17 +25,21 @@ export async function screenCheck() {
     peekBox ||
     press ||
     orb.classList.contains("dragging") ||
-    orb.classList.contains("peel")
+    orb.classList.contains("peel") ||
+    gliding()
   )
     return;
   scrBusy = true;
   try {
     const sc = await invoke("screens");
     if (!sc || !sc.list || sc.list.length < 2) return;
+    // 小球（虚拟窗口）的中心，物理像素。舞台窗口时真窗口比小球大，按虚拟窗口算（见 stage.js）
     const p = await appWin.outerPosition(),
-      z = await appWin.outerSize();
-    const cx = p.x + z.width / 2,
-      cy = p.y + z.height / 2;
+      z = await appWin.outerSize(),
+      k = await appWin.scaleFactor(),
+      o = boxOffset();
+    const cx = stage.on ? p.x + (o.x + stage.box.w / 2) * k : p.x + z.width / 2,
+      cy = stage.on ? p.y + (o.y + stage.box.h / 2) * k : p.y + z.height / 2;
     const from = sc.list.find((m) => inScr(m, cx, cy)) || sc.list.find((m) => m.primary) || sc.list[0];
     const to =
       mode === "main"
@@ -45,8 +50,14 @@ export async function screenCheck() {
     const fx = (cx - from.x) / from.w,
       fy = (cy - from.y) / from.h,
       half = (mutable.SMALL * to.scale) / 2;
-    const tx = Math.round(Math.max(to.x, Math.min(to.x + fx * to.w - half, to.x + to.w - half * 2)));
-    const ty = Math.round(Math.max(to.y, Math.min(to.y + fy * to.h - half, to.y + to.h - half * 2)));
+    let tx = Math.round(Math.max(to.x, Math.min(to.x + fx * to.w - half, to.x + to.w - half * 2)));
+    let ty = Math.round(Math.max(to.y, Math.min(to.y + fy * to.h - half, to.y + to.h - half * 2)));
+    // 上面算的是小球那块的左上角；舞台窗口时真窗口还要往左上让出虚拟窗口在里面的偏移（按新屏的缩放）
+    if (stage.on) {
+      tx = Math.round(tx - o.x * to.scale);
+      ty = Math.round(ty - o.y * to.scale);
+    }
+    const p0 = p;
     mutable.morphing = true;
     orb.classList.remove("peel");
     setDock(0);
@@ -54,9 +65,9 @@ export async function screenCheck() {
       const slide = S.cfg.screen_slide && !S.cfg.calm && !matchMedia("(prefers-reduced-motion: reduce)").matches;
       const n = slide ? 8 : 1;
       for (let i = 1; i <= n; i++) {
-        const k = n === 1 ? 1 : 1 - (1 - i / n) ** 3; // 缓出
+        const e = n === 1 ? 1 : 1 - (1 - i / n) ** 3; // 缓出
         await appWin.setPosition(
-          new PhysicalPosition(Math.round(p.x + (tx - p.x) * k), Math.round(p.y + (ty - p.y) * k)),
+          new PhysicalPosition(Math.round(p0.x + (tx - p0.x) * e), Math.round(p0.y + (ty - p0.y) * e)),
         );
         if (i < n) await new Promise((r) => setTimeout(r, 30));
       }

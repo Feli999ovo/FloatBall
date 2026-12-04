@@ -1,4 +1,5 @@
-import { $, appWin, invoke, LogicalSize, mutable, PAD, S } from "./state.js";
+import { restage } from "./stage.js";
+import { $, invoke, mutable, PAD, S } from "./state.js";
 import { toastErr } from "./toast.js";
 
 export let darkMQ, msgsEl;
@@ -40,8 +41,8 @@ export function applyLook() {
   html.toggle("dark", !!c.follow_system && darkMQ.matches);
   if (small !== mutable.SMALL) {
     mutable.SMALL = small;
-    // 收起着的时候窗口就是小球那么大，跟着改
-    if (!S.open) appWin.setSize(new LogicalSize(mutable.SMALL, mutable.SMALL)).catch(() => {});
+    // 收起着的时候「窗口」就是小球那么大，跟着改（舞台窗口按新大小重算，见 stage.js）
+    if (!S.open) restage().catch(() => {});
   }
 }
 

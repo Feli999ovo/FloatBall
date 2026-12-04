@@ -423,3 +423,39 @@ mod ctx_tests {
         );
     }
 }
+
+/// 按下小球：程序开始看光标，越过 4px 时发 orb-drag-start、从此跟着光标挪窗口，并把每一步的位移发给网页
+/// （orb-drag 事件，见 orb_drag.rs）。x、y 是按下点在窗口里的位置（逻辑像素）。拿不到光标位置时报错，网页改用系统拖动。
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn orb_drag_begin(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    state.orb_drag.begin(window, (x, y))
+}
+
+/// 松手（或转去长按说话）：停下跟随，等最后一步挪完再返回（网页随后吸边、记住位置）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub async fn orb_drag_end(state: State<'_, AppState>) -> Result<(), String> {
+    state.orb_drag.end().await;
+    Ok(())
+}
+
+/// 舞台窗口（见 stage.rs）：这个平台上小球窗口能不能一直保持最大尺寸、透明的地方让鼠标穿过去
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn stage_supported() -> bool {
+    crate::stage::supported()
+}
+
+/// 舞台窗口里收鼠标的矩形（窗口里的逻辑像素，"x,y,w,h;x,y,w,h"）：只有这些地方挡住后面的窗口，别处的点击穿过去
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn stage_hit(window: WebviewWindow, rects: String) -> Result<(), String> {
+    let r = crate::stage::parse(&rects)?;
+    crate::stage::apply(&window, &r)
+}
