@@ -1,5 +1,6 @@
 import { activeShare } from "./attach.js";
 import { hv, hvHide } from "./hover.js";
+import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
 import { mood, poke } from "./orb.js";
 import { hidePeek, peekBox } from "./peek.js";
 import {
@@ -27,7 +28,6 @@ import { toastErr } from "./toast.js";
 import { showView } from "./views.js";
 import { VC_HOLD, vcCancel, vcStart } from "./voice.js";
 import { vcPressMove, vcRelease } from "./voice-finish.js";
-import { measureCap, measureOrb } from "./window-glass.js";
 
 export let docked, tuckShift, frame, press, moveTimer;
 
@@ -173,18 +173,34 @@ export async function expand(view) {
     y = Math.max(a.y + 4, Math.min(y, a.y + a.h - h - 4));
     const card = $("#card");
     card.classList.remove("glassy");
-    const bd = await grabBackdrop({ x, y, w: BIG_W, h }, a);
+    // 胶囊透出它身后清晰的桌面（照原型）：截胶囊那一行，上下各留约 1 个球的余量（透镜取样最远到胶囊半高的 2.15 倍）。
+    // 和卡片的毛玻璃底图同时截；截不到（老系统、macOS 没授权）退回卡片那张（Windows），再不行就是原型的纯色底
+    const k = a.mon ? a.mon.s : 1,
+      S0 = mutable.SMALL,
+      row = flipY ? y + h - S0 : y;
+    const [bd, cl] = await Promise.all([
+      grabBackdrop({ x, y, w: BIG_W, h }, a),
+      grabCapLens({ x: x - S0 / 2, y: row - S0 * 0.5, w: BIG_W + S0, h: S0 * 2 }, k),
+    ]);
+    if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
+    else
+      setCapBackdrop(bd, {
+        x: Math.round(x * k),
+        y: Math.round(y * k),
+        w: Math.round(BIG_W * k),
+        h: Math.round(h * k),
+      });
     await reshape(BIG_W, h, x, y, flipX || flipY, () => {
       body.classList.toggle("flip-x", flipX);
       body.classList.toggle("flip-y", flipY);
       body.classList.add("big");
     });
+    syncLensWin();
     void body.offsetWidth; // 让小球先在新版面里排好，胶囊才是从小球的位置开始拉长
     S.open = true;
     body.classList.remove("collapsed");
     showView(view || "chat");
     fitNow();
-    measureCap(bd, BIG_W);
     if (bd) {
       card.style.setProperty("--bd", 'url("' + bd + '")');
       card.style.setProperty("--bd-size", BIG_W + "px " + h + "px");
@@ -217,6 +233,7 @@ export async function collapse() {
   } finally {
     mutable.morphing = false;
   }
+  lensSoon(); // 收起后重截球身后的桌面（展开期间可能变了）
   if (S.redock) {
     S.redock = 0;
     settle();
@@ -368,7 +385,7 @@ export async function settle() {
     setTimeout(() => (mutable.morphing = false), 60);
   }
   invoke("save_position", { x, y }).catch(() => {});
-  setTimeout(() => measureOrb({ x, y }), 400); // 等吸边动画停下再量身后
+  lensSoon(); // 停稳了：截一张新位置身后的桌面
 }
 
 export function initWindow() {

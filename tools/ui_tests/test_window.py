@@ -111,8 +111,6 @@ async def test_window(orb_page):
     check(g["pos"] == {"x": 274, "y": 212}, f"卡片在上方时小球留在原地（窗口往上长） {g['pos']}")
     check(g["glassy"] and g["args"]["w"] == 728 and g["args"]["h"] == 1168 and g["args"]["y"] == 424, f"展开前截下窗口后面的桌面当毛玻璃底 {g['args']}")
     await shot("12_capsule_glass")
-    capk = await pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--capk').trim()")
-    check(capk not in ("", "0.3"), f"胶囊按身后底图的亮度自适应加深 --capk={capk}")
     await pg.evaluate("__mock.backdrop = null")
     await pg.click("#orb"); await pg.wait_for_timeout(800)  # 卡片上不再有 ×（照原型），点小球收起
     m = await pg.evaluate("__mock")

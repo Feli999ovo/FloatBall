@@ -520,6 +520,15 @@
       case "backdrop":
         st.backdropArgs = a;
         return (typeof st.backdrop === "function" ? st.backdrop(a) : st.backdrop) || null;
+      // 小球透镜的底图：st.lens 是 { url, sig } 或按参数返回它的函数；没设就是拿不到（前端用原型的纯色底）
+      case "lens_backdrop": {
+        (st.lensArgs ||= []).push(a);
+        const r = typeof st.lens === "function" ? st.lens(a) : st.lens;
+        if (!r) return null;
+        if (a.knownSig != null && a.knownSig === r.sig)
+          return { url: null, x: a.x, y: a.y, w: a.w, h: a.h, sig: r.sig };
+        return { x: a.x, y: a.y, w: a.w, h: a.h, ...r };
+      }
       case "show_context_menu":
         st.menuShown = true;
         st.menuSharing = !!a.sharing;

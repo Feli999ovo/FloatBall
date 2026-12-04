@@ -292,6 +292,20 @@ function Circle([int]$cx, [int]$cy, [int]$r, [int]$ms) {
   $clock = [Diagnostics.Stopwatch]::StartNew(); $i = 0
   while ($clock.ElapsedMilliseconds -lt $ms) { $a = $i * 0.08; MoveTo ([int]($cx + $r * [Math]::Cos($a))) ([int]($cy + $r * [Math]::Sin($a))); $i++; Start-Sleep -Milliseconds 30 }
 }
+# 资源：程序和它的 WebView2 子进程，$sec 秒内的 CPU（占一个核的百分比）和结束时的工作集
+function AppProcs {
+  $all = @(Get-CimInstance Win32_Process)
+  $ids = @([uint32]$script:appPid); $more = $true
+  while ($more) { $more = $false; foreach ($p in $all) { if (($ids -contains $p.ParentProcessId) -and -not ($ids -contains $p.ProcessId)) { $ids += $p.ProcessId; $more = $true } } }
+  return @($ids | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+}
+function Res([string]$label, [int]$sec) {
+  $ps = AppProcs; $c0 = 0; foreach ($p in $ps) { $c0 += $p.TotalProcessorTime.TotalMilliseconds }
+  $t0 = Get-Date; Start-Sleep -Seconds $sec
+  $c1 = 0; $ws = 0; foreach ($p in $ps) { try { $p.Refresh(); $c1 += $p.TotalProcessorTime.TotalMilliseconds; $ws += $p.WorkingSet64 } catch {} }
+  $ms = ((Get-Date) - $t0).TotalMilliseconds
+  Note 'res' ("{0}：{1} 个进程，{2} 秒内 CPU {3:n2}%（一个核），工作集 {4:n0} MB" -f $label, $ps.Count, $sec, (100 * ($c1 - $c0) / $ms), ($ws / 1MB))
+}
 
 # ── 一个场景：开始录 → 动作 → 收尾等待 → 停 → 存帧 ──
 function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$tail, [scriptblock]$act) {
@@ -352,11 +366,37 @@ for ($k = 0; $k -lt 15; $k++) {
 if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
 
 $script:starts = 0
+# 小球透镜底图：第一次截图时探测「窗口不进截图」要等多久才生效，写进 floatball.log（见 commands/capture.rs lens::probe_wait）
+$env:FLOATBALL_LENS_PROBE = '1'
 try {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
 
   Scene 's01_待机呼吸' '待机：呼吸、漂浮、眨眼' 'orb' 30 3000 { MoveTo 120 700 }
+  if (Want 's01') { Shot '01b_小球透镜'; Res '待机（收起、桌面不变：每 3 秒按指纹查一次）' 30 }
+  # 小球左下角放一个走秒的小钟（26×16，在截图区域里、窗口外面）：只变零星几个像素，不该触发重截（日志「不重截」）
+  if (Want 's01') {
+    $cf = New-Object System.Windows.Forms.Form
+    $cf.FormBorderStyle = 'None'; $cf.TopMost = $true; $cf.ShowInTaskbar = $false; $cf.StartPosition = 'Manual'
+    $cf.Location = New-Object System.Drawing.Point(($BX - 79), ($BY + 40)); $cf.Size = New-Object System.Drawing.Size(26, 16)
+    $cf.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 40)
+    $cl = New-Object System.Windows.Forms.Label; $cl.Dock = 'Fill'; $cl.ForeColor = [System.Drawing.Color]::White
+    $cl.Font = New-Object System.Drawing.Font('Consolas', 9); $cl.TextAlign = 'MiddleCenter'
+    $cf.Controls.Add($cl); $cl.Text = (Get-Date).ToString('ss'); $cf.Show()
+    # WinForms 第一次 Show 会把窗口撑到最小 136×39：Show 之后再设一次大小
+    $cf.MinimumSize = New-Object System.Drawing.Size(1, 1); $cf.Size = New-Object System.Drawing.Size(26, 16)
+    $cf.Location = New-Object System.Drawing.Point(($BX - 79), ($BY + 40))
+    Log "走秒小钟出现 $($cf.Bounds)"
+    # 小钟刚出现那一下是一块新窗口，该重截一次；等 12 秒（至少三次检查）让它截完，之后只变秒数
+    $ct = Get-Date
+    while (((Get-Date) - $ct).TotalSeconds -lt 12) { $cl.Text = (Get-Date).ToString('ss'); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200 }
+    Log '走秒小钟开始'
+    $ct = Get-Date
+    while (((Get-Date) - $ct).TotalSeconds -lt 21) { $cl.Text = (Get-Date).ToString('ss'); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200 }
+    Shot '01c_走秒小钟'
+    $cf.Close(); $cf.Dispose()
+    Log '走秒小钟结束'
+  }
 
   Scene 's02_悬停眼睛跟随' '指针绕球一圈再移到球上：眼睛跟随、高光视差、好奇' 'orb' 30 1200 {
     MoveTo ($BX - 150) $BY; M 'circle'
