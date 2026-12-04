@@ -456,9 +456,10 @@ export function initWindow() {
     e.preventDefault();
     invoke("show_context_menu", { sharing: !!activeShare(S.conv) }).catch(toastErr);
   });
-  // 卡片随内容长高：消息、横幅、面板一变就重新量（同一帧里合并成一次）
+  // 卡片随内容长高：消息、横幅、面板一变就重新量。在观察回调里（微任务）当场量、当场改高度，
+  // 不等下一帧：等 rAF 的话中间那一下内容已经比卡片高，贴底滚动会把用户气泡顶出去
   const card = $("#card");
-  new MutationObserver(fitCard).observe(card, {
+  new MutationObserver(() => fitNow()).observe(card, {
     childList: true,
     subtree: true,
     characterData: true,
