@@ -46,6 +46,8 @@ async def test_settings(b, base_url, platform):
         P = f"[{plat}] "
         bc = await sp.get_attribute("body", "class") or ""
         check((("fx" in bc.split()) == (plat == "macos")) and (("win" in bc) == (plat == "windows")), P + f"平台样式 ({bc})")
+        sh = await sp.evaluate("[__mock.shown, !!document.querySelector('#paneModel:not([hidden]), #paneAdd:not([hidden])'), getComputedStyle(document.documentElement).getPropertyValue('--sbd').length > 0]")
+        check(sh[0] == 1 and sh[1] and sh[2] == (plat == "windows"), P + f"第一页和玻璃底图画好后才露出窗口，只露一次 {sh}")
         if plat == "windows":
             g = await sp.evaluate("[document.body.className, getComputedStyle(document.querySelector('.x-win.x-setw')).backgroundImage, getComputedStyle(document.querySelector('.x-win.x-setw')).backgroundPosition]")
             check("bd" in g[0].split() and "url(" in g[1] and "-480px -150px" in g[2], P + f"设置窗口用截图玻璃，按窗口位置对齐 {g[2]}")

@@ -296,7 +296,12 @@ button.x-lbtl[aria-pressed="true"] { background: rgb(58, 53, 112); box-shadow: r
 .x-win { max-height: calc(100% - 76px); }
 .x-setw { height: min(600px, 100% - 78px); max-height: none; }
 .x-setw .x-wb { align-items: stretch; }
-.x-setw .x-pane { align-self: stretch; max-height: 100%; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.22) transparent; }
+.x-setw .x-pane { align-self: stretch; max-height: 100%; }
+/* 原型的 scrollbar-width / scrollbar-color 只给不认 ::-webkit-scrollbar 的浏览器：Chromium 121 起（WebView2）两样都写时标准属性优先，
+   Windows 上会画出带上下箭头的系统滚动条，6px 的细滑块反而不生效 */
+@supports not selector(::-webkit-scrollbar) {
+  .x-setw .x-pane, .x-mlist { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.22) transparent; }
+}
 .x-setw .x-pane::-webkit-scrollbar { width: 6px; }
 .x-setw .x-pane::-webkit-scrollbar-track { background: transparent; }
 .x-setw .x-pane::-webkit-scrollbar-thumb { border-radius: 6px; background: rgba(255, 255, 255, 0.22); }
@@ -451,7 +456,8 @@ body.win .x-win.x-setw{border-radius:20px;box-shadow:inset 0 0 0 1px rgba(255,25
 .x-logo.x-logo-t{background:none;-webkit-mask:none;mask:none;border:1px solid currentColor;border-radius:4px;box-sizing:border-box;
   font:600 9px/14px var(--font, system-ui);text-align:center;font-style:normal;overflow:hidden}
 /* 真实的模型列表可能很长 */
-.x-mlist{max-height:240px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.22) transparent}
+.x-mlist{max-height:240px;overflow-y:auto}
+.x-mlist::-webkit-scrollbar{width:6px}.x-mlist::-webkit-scrollbar-thumb{border-radius:6px;background:rgba(255,255,255,.22)}
 .x-mlist .x-mle{padding:8px 10px;font:var(--type-small);color:rgba(255,255,255,.6)}
 /* 表单里的能力标签可以点：资料里没有或不对时手动改 */
 #fCapList .x-cap{border:0;cursor:pointer}

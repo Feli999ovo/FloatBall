@@ -8,6 +8,7 @@ const invoke = T.core.invoke,
   tell = (n, p) => T.event.emitTo("main", n, p).catch(() => {});
 const $ = (id) => document.getElementById(id);
 const L = $("grab"),
+  shotEl = $("shot"),
   hint = $("hint"),
   box = $("box"),
   sz = $("sz"),
@@ -16,6 +17,9 @@ const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const sizeTxt = (r) => `${Math.round(r.w)}×${Math.round(r.h)}`;
 let wins = [],
   shot = "",
+  // 截图到了没有（Windows 上窗口先露出来、截图随后才到）
+  shotReady = Promise.resolve(),
+  gotShot = () => {},
   orb = null,
   p0 = null,
   sel = null,
@@ -53,7 +57,7 @@ function reset() {
   L.style.cursor = "";
   clear();
 }
-function done(act) {
+async function done(act) {
   if (!on) return;
   on = false;
   const r = sel,
@@ -64,6 +68,7 @@ function done(act) {
   const fin = () => invoke("grab_finish", { x: r.l, y: r.t, w: r.w, h: r.h, act, title });
   // 小球原本藏着（或系统要求少动画）就不飞，直接交给小球
   if (!orb || matchMedia("(prefers-reduced-motion: reduce)").matches) return fin();
+  await shotReady; // 缩略图从截图里裁：截图还在路上（选得飞快）就等它
   shoot(r, win).then(fin, fin);
 }
 
@@ -107,14 +112,13 @@ async function shoot(r, win) {
   rip.setAttribute("aria-hidden", "true");
   rip.style.transform = `translate(${orb.x}px,${orb.y}px)`;
   rip.innerHTML = "<i></i><i></i>";
-  // 等真小球画上来再撤掉截图底：之后看到的是活的桌面（截图底是行内样式，连同 #grab 的黑底一起清掉，
-  // 不然冻住的截图连同图里的小球挡在真小球上面，看不到它的表情）
+  // 等真小球画上来再撤掉截图底（#shot）：之后看到的是活的桌面，
+  // 不然冻住的截图挡在真小球上面，看不到它的表情
   const live = fly.then(async () => {
     await frame();
     await frame();
     await wait(60);
     L.classList.add("x-grab-flying");
-    L.style.backgroundImage = "none";
     L.appendChild(rip);
   });
   const cx = orb.x,
@@ -265,19 +269,37 @@ addEventListener(
 // 失去焦点（切到别的程序）就当取消，免得一块冻住的截图挡在屏幕上
 addEventListener("blur", () => setTimeout(() => on && !document.hasFocus() && done(), 150));
 
+// 垫上截图（解码好再换，免得闪一下空白）
+async function setShot(url) {
+  const img = new Image();
+  img.src = url;
+  try {
+    await img.decode();
+  } catch (_) {}
+  shot = url;
+  shotEl.style.backgroundImage = `url("${shot}")`;
+}
+// 程序截好屏幕发 grab:show：windows = 这块屏幕上的窗口，orb = 小球中心。
+// url 有值：截图已经在里面（macOS 等：先截再露出窗口）；live：Windows 上先露出窗口压暗真桌面，截图随后用 grab:shot 送来，
+// 那张截图里没有小球，球那一圈挖空透出真小球（原型里球留在遮罩下面一起变暗）
 listen("grab:show", async ({ payload }) => {
   reset();
   wins = (payload.windows || []).filter((m) => m.w > 0 && m.h > 0);
   orb = payload.orb || null;
-  const img = new Image();
-  img.src = payload.url;
-  try {
-    await img.decode();
-  } catch (_) {}
-  shot = payload.url;
-  L.style.backgroundImage = `url("${shot}")`;
-  // 等截图画上去再露出窗口，免得闪一下上一次的截图或黑底
+  shot = "";
+  shotEl.style.backgroundImage = "none";
+  const hole = payload.live && orb ? `radial-gradient(circle at ${orb.x}px ${orb.y}px,transparent 47px,#000 49px)` : "";
+  shotEl.style.webkitMask = shotEl.style.mask = hole;
+  if (payload.url) {
+    shotReady = Promise.resolve();
+    await setShot(payload.url);
+  } else shotReady = new Promise((f) => (gotShot = f));
+  // 等画好再露出窗口，免得闪一下上一次的截图
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   on = true;
   invoke("grab_shown");
+});
+listen("grab:shot", async ({ payload }) => {
+  await setShot(payload.url);
+  gotShot();
 });

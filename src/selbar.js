@@ -131,9 +131,17 @@ function ddToggle(open) {
   invoke("sel_resize", size());
   glassPlace();
 }
+// 配置先取好放着（设置改了程序发 config 再取）：选中文字后不用再等一次 get_config，工具栏早约 100ms 出来
+let cfg = null;
+const loadCfg = () =>
+  invoke("get_config")
+    .then((c) => (cfg = c))
+    .catch(() => cfg);
+loadCfg();
+listen("config", loadCfg);
 listen("sel:show", async ({ payload }) => {
   try {
-    const c = await invoke("get_config");
+    const c = cfg || (await loadCfg());
     sel = c.sel;
     // 主控会的技能（和对话里一样：只有分给主控的技能它才读得到步骤）
     const lead = (c.agents || []).find((g) => g.id === "lead");

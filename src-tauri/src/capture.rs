@@ -494,6 +494,7 @@ fn grab_image(monitor: &xcap::Monitor) -> Result<image::RgbaImage, String> {
 }
 
 /// 选区窗口里垫在底下的那张：小球还显示着时截的（原型里球留在遮罩下面一起变暗），只用来显示，不拿来裁
+#[cfg(not(windows))] // Windows 截屏时小球不进截图（见 commands::capture::grab_start_live），用不着这张
 pub fn grab_backdrop(x: i32, y: i32) -> Result<image::RgbaImage, String> {
     grab_image(&grab_monitor(x, y)?)
 }

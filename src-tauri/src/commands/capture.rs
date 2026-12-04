@@ -62,9 +62,9 @@ struct Grab {
 }
 static GRAB: Mutex<Option<Grab>> = Mutex::new(None);
 
-/// 截屏提问：先连小球一起截下鼠标所在的整块屏幕（选区窗口里垫着显示，球照原型留在遮罩下面一起变暗），
-/// 再藏起小球截一张干净的用来裁；铺满屏幕的「grab」窗口显示第一张让用户框选（单击窗口截整个窗口）。
-/// 页面画好后调 grab_shown 才露出窗口；选好调 grab_fly（缩略图飞向小球）再调 grab_finish，Esc / 右键调 grab_cancel。
+/// 截屏提问：截下鼠标所在的整块屏幕（小球不在图里，用来裁），铺满屏幕的「grab」窗口压暗屏幕让用户框选（单击窗口截整个窗口），
+/// 球照原型留在遮罩下面一起变暗。Windows 先露出窗口、截图随后垫上（grab_start_live）；其他系统先截好再露出（grab_start_shot）。
+/// 页面准备好后调 grab_shown 才露出窗口；选好调 grab_fly（缩略图飞向小球）再调 grab_finish，Esc / 右键调 grab_cancel。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub async fn grab_start(app: AppHandle) -> Result<(), AppError> {
@@ -92,6 +92,85 @@ pub async fn grab_start(app: AppHandle) -> Result<(), AppError> {
     if let Some(bar) = app.get_webview_window("selbar") {
         selection::bar_hide(&bar);
     }
+    #[cfg(windows)]
+    {
+        grab_start_live(&app, &overlay, &win, ball, orb, (cx, cy)).await
+    }
+    #[cfg(not(windows))]
+    {
+        grab_start_shot(&app, &overlay, &win, ball, orb, (cx, cy)).await
+    }
+}
+
+/// Windows：不藏小球、不等截图编码送到页面，选区窗口尽快露出来（原型按下就出遮罩）。
+/// 截屏时让小球「不进截图」（SetWindowDisplayAffinity，屏幕上照样显示），截一张干净的；
+/// 选区窗口先透明露出来，压暗的是真桌面和真小球，截图编码好再用 grab:show 之后的 grab:shot 垫上（页面把球那一圈挖空）
+#[cfg(windows)]
+async fn grab_start_live(
+    app: &AppHandle,
+    overlay: &tauri::WebviewWindow,
+    win: &tauri::WebviewWindow,
+    ball: bool,
+    orb: Option<(i32, i32)>,
+    (cx, cy): (i32, i32),
+) -> Result<(), AppError> {
+    let t0 = std::time::Instant::now();
+    if ball {
+        let _ = win.set_content_protected(true);
+        // 换了显示属性要等 DWM 合成一帧才生效
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    let shot = tauri::async_runtime::spawn_blocking(move || capture::grab_shot(cx, cy))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    if ball {
+        let _ = win.set_content_protected(false);
+    }
+    let shot = shot?;
+    let screen = (shot.x, shot.y, shot.img.width(), shot.img.height());
+    let orb = orb
+        .and_then(|p| capture::point_logical(p, screen, shot.scale))
+        .map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
+    let _ = overlay.set_position(tauri::PhysicalPosition::new(shot.x, shot.y));
+    let _ = overlay.set_size(tauri::PhysicalSize::new(
+        shot.img.width(),
+        shot.img.height(),
+    ));
+    let _ = overlay.set_ignore_cursor_events(false);
+    let windows = shot.windows.clone();
+    let img = shot.img.clone();
+    *GRAB.lock().unwrap() = Some(Grab {
+        shot,
+        ball,
+        url: None,
+    });
+    let _ = app.emit_to(
+        "grab",
+        "grab:show",
+        serde_json::json!({ "url": null, "live": true, "windows": windows, "orb": orb }),
+    );
+    log::info!("截屏提问：截好 {} ms", t0.elapsed().as_millis());
+    let url = tauri::async_runtime::spawn_blocking(move || capture::encode_full(&img))
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Ok(url) = url {
+        let _ = app.emit_to("grab", "grab:shot", serde_json::json!({ "url": url }));
+    }
+    log::info!("截屏提问：截图送到页面 {} ms", t0.elapsed().as_millis());
+    Ok(())
+}
+
+/// 其他系统：先截好、截图画进页面再露出窗口（小球截之前藏起来）
+#[cfg(not(windows))]
+async fn grab_start_shot(
+    app: &AppHandle,
+    overlay: &tauri::WebviewWindow,
+    win: &tauri::WebviewWindow,
+    ball: bool,
+    orb: Option<(i32, i32)>,
+    (cx, cy): (i32, i32),
+) -> Result<(), AppError> {
     // 显示用的那张：小球还在（截不到就退回下面那张干净的）
     let shown = if ball {
         tauri::async_runtime::spawn_blocking(move || capture::grab_backdrop(cx, cy))
@@ -102,7 +181,7 @@ pub async fn grab_start(app: AppHandle) -> Result<(), AppError> {
         None
     };
     if ball {
-        hide_win(&win);
+        hide_win(win);
     }
     // 编码显示用的那张和等小球藏好同时做
     let enc =
@@ -118,7 +197,7 @@ pub async fn grab_start(app: AppHandle) -> Result<(), AppError> {
         Ok(v) => v,
         Err(e) => {
             if ball {
-                show_win(&win);
+                show_win(win);
             }
             return Err(e.into());
         }
@@ -129,7 +208,7 @@ pub async fn grab_start(app: AppHandle) -> Result<(), AppError> {
             Ok(u) => u,
             Err(e) => {
                 if ball {
-                    show_win(&win);
+                    show_win(win);
                 }
                 return Err(e.into());
             }

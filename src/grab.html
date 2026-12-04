@@ -8,6 +8,7 @@
 <body>
 <!-- 截屏选区（原型 openGrab）：盖住整块屏幕，底下是刚截下的屏幕；拖动框选，单击窗口截整个窗口，Esc / 右键取消 -->
 <div class="x-grab" id="grab" role="dialog" aria-label="截屏提问">
+  <div class="x-grab-shot" id="shot" aria-hidden="true"></div>
   <p class="x-grab-hint x-glassy" id="hint">拖动框选要问的区域 · 单击窗口截整个窗口 · Esc 取消</p>
   <div class="x-grab-box" id="box" hidden><span class="x-grab-sz" id="sz"></span></div>
   <div class="x-grab-bar x-glassy" id="bar" role="toolbar" aria-label="截图操作" hidden><button type="button" class="x-sb x-pri" data-g="ask">问问它</button><button type="button" class="x-sb" data-g="ocr">提取文字</button><button type="button" class="x-sb" data-g="tr">翻译</button><button type="button" class="x-sb" data-g="no">取消</button></div>

@@ -1107,6 +1107,9 @@
     setFocus: async () => {
       st.focused = true;
     },
+    show: async () => {
+      st.shown = (st.shown || 0) + 1;
+    },
     startDragging: async () => {
       st.dragStarted = true;
     },
