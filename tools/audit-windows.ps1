@@ -75,6 +75,13 @@ public static class W {
     }, IntPtr.Zero);
     return string.Join(" | ", names);
   }
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  // 屏幕上这一点的鼠标落到哪个进程的窗口（看 SetWindowRgn 让出来的透明区是不是真的穿透到后面）
+  public static uint PidAt(int x, int y) {
+    var h = GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
+    uint pid = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid); return pid;
+  }
   public static IntPtr MainWindowOf(uint pid) {
     var l = WindowsOf(pid);
     return l.Count > 0 ? (IntPtr)l[0][4] : IntPtr.Zero;
@@ -366,6 +373,12 @@ try {
     CpuPhase '待机·光标在球附近一直动' 10000 { Circle $BX $BY 140 10000 }
     MoveTo 120 700; Start-Sleep -Seconds 1
     CpuPhase '待机·光标在远处不动（第二次）' 10000 { MoveTo 120 700 }
+    # 睡着：Rust 端 16ms 读一次光标（只看动没动，不发事件），网页里只剩睡眠呼吸；光标静止量 10 秒（对比醒着不动的那一段）
+    RClick $BX $BY; Start-Sleep -Milliseconds 900
+    for ($k = 0; $k -lt 10; $k++) { Key 0x28 }   # ↓ 10 次 = 第 10 项「睡眠」（同 s11）
+    Key 0x0D; MoveTo 120 700; Start-Sleep -Seconds 3   # 过了入睡后 1.2 秒的宽限再量
+    CpuPhase '睡眠·光标静止' 10000 { }
+    Glide 120 700 $BX $BY 600; Start-Sleep -Milliseconds 800; MoveTo 120 700; Start-Sleep -Seconds 1   # 叫醒
     $script:cpu | ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')
   }
 
@@ -457,6 +470,17 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   # ── 需要后端的状态：假模型按关键词回 ──
   function AskQ([string]$q) { Click $BX $BY; Start-Sleep -Milliseconds 1400; TypeText $q; Start-Sleep -Milliseconds 300; Key 0x0D }
   Scene 's12_对话卡片回答' '展开后提问：卡片里流式回答' 'wide' 25 3500 { AskQ 'hello'; M 'sent' }
+  if (Want 's12') {
+    # 卡片随内容长高、窗口按最高留好：卡片上面透明的那一截要让给桌面（SetWindowRgn），卡片和胶囊照旧接鼠标
+    $hw = [Audit.W]::MainWindowOf([uint32]$script:appPid); $wr = New-Object Audit.W+RECT
+    if ($hw -ne [IntPtr]::Zero -and [Audit.W]::GetWindowRect($hw, [ref]$wr)) {
+      $mx = [int](($wr.Left + $wr.Right) / 2)
+      $hits = foreach ($dy in 6, 40, 80) { $y = $wr.Top + $dy; "窗口顶 +$dy → " + $(if ([Audit.W]::PidAt($mx, $y) -eq $script:appPid) { '小球' } else { '桌面/后面的窗口' }) }
+      $hits += foreach ($dy in 30, 120) { $y = $wr.Bottom - $dy; "窗口底 -$dy → " + $(if ([Audit.W]::PidAt($mx, $y) -eq $script:appPid) { '小球' } else { '桌面/后面的窗口' }) }
+      Note 's12' ("点击落点（窗口 {0},{1} {2}×{3}）：{4}" -f $wr.Left, $wr.Top, ($wr.Right - $wr.Left), ($wr.Bottom - $wr.Top), ($hits -join '；'))
+      Shot 's12_停住'
+    } else { Note 's12' '没找到小球窗口，量不了点击落点' }
+  }
   Ensure-Collapsed; Start-Sleep -Milliseconds 800
 
   # 收起用 Alt+Space（唤起/收起快捷键）：程序里 Esc 在生成中是「停止」，不是收起（window-glass.js keydown）

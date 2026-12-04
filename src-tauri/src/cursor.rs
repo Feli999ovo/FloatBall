@@ -3,9 +3,11 @@
 //! 换算成相对小球窗口左上角的逻辑像素（和网页的 clientX/clientY 同一个坐标系），光标动了才发 `orb:cursor` 给小球窗口。
 //!
 //! 什么时候读由前端说了算（`cursor_watch`）：收起且没在拖动时读，展开、拖动时完全不读（线程停在条件变量上）。
-//! 窗口隐藏、最小化、前台是全屏程序（Windows）时也不读，每 0.5 秒看一眼状态。
-//! 频率：光标在球附近（离窗口边 360px 内）并且刚动过 30Hz；附近但停了 0.5 秒以上 10Hz；
-//! 离得远或者球睡着了 4Hz（只用来唤醒和刷新空闲计时）。
+//! 窗口隐藏、最小化、前台是全屏程序（Windows 看系统的「请勿打扰」状态，macOS 看最前面的普通窗口是不是盖满一块屏幕）时也不读，
+//! 每 0.5 秒看一眼状态。
+//! 频率：光标在球附近（离窗口边 360px 内）并且刚动过 30Hz；附近但停了 0.5 秒以上 10Hz；离得远 4Hz（只用来刷新空闲计时）。
+//! 睡着时 60Hz 只看动没动：原型里指针一动当帧就醒，4Hz 会晚到 250ms。这时只读位置、不发事件
+//! （入睡 1.2 秒内的移动不算，照原型 sleptAt），真动了才发一次，网页醒来后就回到上面的档位。
 
 use serde::Serialize;
 use std::sync::{Condvar, Mutex};
@@ -21,6 +23,10 @@ pub const SLOW: Duration = Duration::from_millis(250);
 pub const PAUSED: Duration = Duration::from_millis(500);
 /// 停了这么久算「停着」，从 30Hz 降到 10Hz
 pub const STILL: Duration = Duration::from_millis(500);
+/// 睡着时多久读一次：一帧（60Hz），指针一动就醒
+pub const SLEEP_POLL: Duration = Duration::from_millis(16);
+/// 刚睡下这么久里指针动了不算（照原型 sleptAt：右键「睡眠」后挪开鼠标不会马上醒）
+pub const GRACE: Duration = Duration::from_millis(1200);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Watch {
@@ -66,6 +72,10 @@ pub struct Pace {
     last: Option<(f64, f64)>,
     /// 上一次真的动是什么时候（还没动过 = 停着）
     moved_at: Option<Instant>,
+    /// 这一觉从什么时候开始（醒着 = None）
+    slept_at: Option<Instant>,
+    /// 睡着时上一次发「动了」是什么时候：网页醒来要过一会儿才告诉这边，这中间不连发
+    woke_at: Option<Instant>,
 }
 
 impl Pace {
@@ -86,13 +96,45 @@ impl Pace {
         near: bool,
         sleeping: bool,
     ) -> (Option<Pos>, Duration) {
+        let moved = self
+            .last
+            .is_some_and(|q| (q.0 - p.0).abs() >= 0.5 || (q.1 - p.1).abs() >= 0.5);
+        if sleeping {
+            // 睡着：每帧读、位置随时记下（刚睡下时的移动被吸收掉），过了 1.2 秒真动了才发一次
+            let since = *self.slept_at.get_or_insert(now);
+            let first = self.last.is_none();
+            self.last = Some(p);
+            let out = if first {
+                Some(Pos {
+                    x: p.0,
+                    y: p.1,
+                    moved: false,
+                })
+            } else if moved
+                && now.duration_since(since) >= GRACE
+                && self.woke_at.is_none_or(|t| now.duration_since(t) >= SLOW)
+            {
+                self.woke_at = Some(now);
+                self.moved_at = Some(now);
+                Some(Pos {
+                    x: p.0,
+                    y: p.1,
+                    moved: true,
+                })
+            } else {
+                None
+            };
+            return (out, SLEEP_POLL);
+        }
+        self.slept_at = None;
+        self.woke_at = None;
         let out = match self.last {
             None => Some(Pos {
                 x: p.0,
                 y: p.1,
                 moved: false,
             }),
-            Some(q) if (q.0 - p.0).abs() >= 0.5 || (q.1 - p.1).abs() >= 0.5 => {
+            Some(_) if moved => {
                 self.moved_at = Some(now);
                 Some(Pos {
                     x: p.0,
@@ -105,7 +147,7 @@ impl Pace {
         if out.is_some() {
             self.last = Some(p);
         }
-        let next = if sleeping || !near {
+        let next = if !near {
             SLOW
         } else if self.moved_at.is_some_and(|t| now.duration_since(t) < STILL) {
             FAST
@@ -135,7 +177,7 @@ pub fn spawn<R: Runtime>(app: AppHandle<R>) {
 
 fn run<R: Runtime>(app: AppHandle<R>) {
     let mut pace = Pace::new();
-    // Windows 上 Source 有字段，其他平台是空结构体：统一用 default()
+    // Windows、macOS 上 Source 有字段，Linux 上是空结构体：统一用 default()
     #[allow(clippy::default_constructed_unit_structs)]
     let mut src = Source::default();
     loop {
@@ -164,7 +206,7 @@ fn run<R: Runtime>(app: AppHandle<R>) {
     }
 }
 
-/// 前台是全屏程序（游戏、放映、全屏视频）：Windows 的「请勿打扰」判断
+/// 前台是全屏程序（游戏、放映、全屏视频）：Windows 的「请勿打扰」判断（macOS 见 front_fullscreen）
 #[cfg(windows)]
 pub fn fullscreen_state(q: i32) -> bool {
     use windows_sys::Win32::UI::Shell::{
@@ -241,7 +283,11 @@ impl Source {
 
 #[cfg(not(windows))]
 #[derive(Default)]
-struct Source;
+struct Source {
+    /// 全屏判断一秒查一次（macOS）
+    #[cfg(target_os = "macos")]
+    full: Option<(Instant, bool)>,
+}
 
 #[cfg(not(windows))]
 impl Source {
@@ -250,6 +296,21 @@ impl Source {
         let w = app.get_webview_window("main")?;
         if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
             return None;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let now = Instant::now();
+            let v = match self.full {
+                Some((at, v)) if now.duration_since(at) < Duration::from_secs(1) => v,
+                _ => {
+                    let v = mac::fullscreen();
+                    self.full = Some((now, v));
+                    v
+                }
+            };
+            if v {
+                return None;
+            }
         }
         let c = app.cursor_position().ok()?;
         let p = w.outer_position().ok()?;
@@ -260,6 +321,147 @@ impl Source {
             size: (z.width as f64, z.height as f64),
             scale: w.scale_factor().unwrap_or(1.0),
         })
+    }
+}
+
+/// 屏幕上的一个窗口（CGWindowList 的一项）：属于哪个进程、哪一层（0 = 普通窗口）、透明度、位置大小（全局坐标，点）
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug)]
+pub struct Win {
+    pub pid: i64,
+    pub layer: i64,
+    pub alpha: f64,
+    pub rect: (f64, f64, f64, f64),
+}
+
+/// macOS 的「前台是全屏程序」：最前面的普通窗口（第 0 层、不是自己、看得见）正好盖满某一块屏幕。
+/// 全屏的视频、放映、游戏和系统全屏都是这样；只是放大到最大的窗口留着菜单栏，不算。wins 按从前到后的顺序
+#[cfg(any(target_os = "macos", test))]
+pub fn front_fullscreen(wins: &[Win], displays: &[(f64, f64, f64, f64)], own: i64) -> bool {
+    let Some(w) = wins.iter().find(|w| {
+        w.layer == 0 && w.pid != own && w.alpha > 0.01 && w.rect.2 > 1.0 && w.rect.3 > 1.0
+    }) else {
+        return false;
+    };
+    let same = |a: f64, b: f64| (a - b).abs() <= 1.0;
+    displays.iter().any(|d| {
+        same(w.rect.0, d.0) && same(w.rect.1, d.1) && same(w.rect.2, d.2) && same(w.rect.3, d.3)
+    })
+}
+
+/// macOS：用 CoreGraphics 的窗口列表判断前台全屏（只读窗口的位置大小，不读标题、不截图，不需要屏幕录制权限）
+#[cfg(target_os = "macos")]
+mod mac {
+    #![allow(non_upper_case_globals, non_snake_case)]
+    use super::{front_fullscreen, Win};
+    use std::ffi::c_void;
+
+    type Ref = *const c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFArrayGetCount(a: Ref) -> isize;
+        fn CFArrayGetValueAtIndex(a: Ref, i: isize) -> Ref;
+        fn CFDictionaryGetValue(d: Ref, k: Ref) -> Ref;
+        fn CFNumberGetValue(n: Ref, kind: isize, out: *mut c_void) -> u8;
+        fn CFRelease(r: Ref);
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        static kCGWindowLayer: Ref;
+        static kCGWindowBounds: Ref;
+        static kCGWindowOwnerPID: Ref;
+        static kCGWindowAlpha: Ref;
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> Ref;
+        fn CGRectMakeWithDictionaryRepresentation(d: Ref, rect: *mut CGRect) -> bool;
+        fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+    }
+
+    const ON_SCREEN_ONLY: u32 = 1;
+    const EXCLUDE_DESKTOP: u32 = 1 << 4;
+    const SINT64: isize = 4;
+    const FLOAT64: isize = 6;
+
+    unsafe fn int(d: Ref, k: Ref) -> Option<i64> {
+        let n = CFDictionaryGetValue(d, k);
+        if n.is_null() {
+            return None;
+        }
+        let mut v: i64 = 0;
+        CFNumberGetValue(n, SINT64, (&mut v as *mut i64).cast());
+        Some(v)
+    }
+
+    unsafe fn float(d: Ref, k: Ref) -> Option<f64> {
+        let n = CFDictionaryGetValue(d, k);
+        if n.is_null() {
+            return None;
+        }
+        let mut v: f64 = 0.0;
+        CFNumberGetValue(n, FLOAT64, (&mut v as *mut f64).cast());
+        Some(v)
+    }
+
+    pub fn fullscreen() -> bool {
+        unsafe {
+            let mut ids = [0u32; 16];
+            let mut n = 0u32;
+            if CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n) != 0 {
+                return false;
+            }
+            let displays: Vec<_> = ids[..(n as usize).min(16)]
+                .iter()
+                .map(|&d| {
+                    let r = CGDisplayBounds(d);
+                    (r.origin.x, r.origin.y, r.size.width, r.size.height)
+                })
+                .collect();
+            let list = CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP, 0);
+            if list.is_null() {
+                return false;
+            }
+            let mut wins = Vec::new();
+            for i in 0..CFArrayGetCount(list) {
+                let d = CFArrayGetValueAtIndex(list, i);
+                if d.is_null() {
+                    continue;
+                }
+                let b = CFDictionaryGetValue(d, kCGWindowBounds);
+                let mut r = CGRect::default();
+                if b.is_null() || !CGRectMakeWithDictionaryRepresentation(b, &mut r) {
+                    continue;
+                }
+                wins.push(Win {
+                    pid: int(d, kCGWindowOwnerPID).unwrap_or(-1),
+                    layer: int(d, kCGWindowLayer).unwrap_or(-1),
+                    alpha: float(d, kCGWindowAlpha).unwrap_or(1.0),
+                    rect: (r.origin.x, r.origin.y, r.size.width, r.size.height),
+                });
+            }
+            CFRelease(list);
+            front_fullscreen(&wins, &displays, std::process::id() as i64)
+        }
     }
 }
 
@@ -335,9 +537,33 @@ mod tests {
         // 离得远：4Hz，动不动都一样
         let (_, next) = p.step(t + STILL * 4, (900.0, 0.0), false, false);
         assert_eq!(next, SLOW);
-        // 睡着了：在附近动也只 4Hz
-        let (out, next) = p.step(t + STILL * 5, (8.0, 0.0), true, true);
-        assert_eq!((out.map(|o| o.moved), next), (Some(true), SLOW));
+    }
+
+    #[test]
+    fn sleeping_polls_every_frame_and_wakes_once() {
+        let t = Instant::now();
+        let mut p = Pace::new();
+        p.step(t, (0.0, 0.0), false, false);
+        // 刚睡下：每帧读，但 1.2 秒内动了不发（不会把刚睡下的球叫醒）
+        let (out, next) = p.step(t + SLEEP_POLL, (50.0, 0.0), false, true);
+        assert_eq!((out, next), (None, SLEEP_POLL));
+        let (out, _) = p.step(t + GRACE, (80.0, 0.0), true, true);
+        assert_eq!(out, None);
+        // 过了 1.2 秒、停着：不发
+        let (out, _) = p.step(t + GRACE * 2, (80.0, 0.0), false, true);
+        assert_eq!(out, None);
+        // 一动：这一帧就发「动了」，远处近处一样
+        let (out, next) = p.step(t + GRACE * 2 + SLEEP_POLL, (81.0, 0.0), false, true);
+        assert_eq!((out.map(|o| o.moved), next), (Some(true), SLEEP_POLL));
+        // 网页还没醒过来时接着动：不连发
+        let (out, _) = p.step(t + GRACE * 2 + SLEEP_POLL * 2, (90.0, 0.0), false, true);
+        assert_eq!(out, None);
+        // 醒了：回到平常的档位
+        let (out, next) = p.step(t + GRACE * 3, (95.0, 0.0), true, false);
+        assert_eq!((out.map(|o| o.moved), next), (Some(true), FAST));
+        // 再睡：重新算 1.2 秒
+        let (out, _) = p.step(t + GRACE * 4, (99.0, 0.0), true, true);
+        assert_eq!(out, None);
     }
 
     #[test]
@@ -360,6 +586,16 @@ mod tests {
         assert!(count(true, true) <= 31);
         assert!(count(true, false) <= 10);
         assert!(count(false, true) <= 4);
+        // 睡着：一秒最多 63 次（每帧一次）
+        let t0 = Instant::now();
+        let mut p = Pace::new();
+        let (mut t, mut n) = (t0, 0);
+        while t < t0 + Duration::from_secs(1) {
+            let (_, next) = p.step(t, (0.0, 0.0), false, true);
+            t += next;
+            n += 1;
+        }
+        assert!(n <= 63);
     }
 
     #[cfg(windows)]
@@ -371,6 +607,41 @@ mod tests {
         assert!(fullscreen_state(QUNS_BUSY));
         assert!(fullscreen_state(QUNS_RUNNING_D3D_FULL_SCREEN));
         assert!(!fullscreen_state(QUNS_ACCEPTS_NOTIFICATIONS));
+    }
+
+    #[test]
+    fn mac_fullscreen_is_front_window_covering_a_display() {
+        let disp = [(0.0, 0.0, 1512.0, 982.0), (1512.0, -200.0, 2560.0, 1440.0)];
+        let w = |pid, layer, rect| Win {
+            pid,
+            layer,
+            alpha: 1.0,
+            rect,
+        };
+        // 菜单栏（第 25 层）、自己的小球都跳过；最前面的普通窗口盖满副屏 = 全屏
+        let full = [
+            w(1, 25, (0.0, 0.0, 1512.0, 24.0)),
+            w(7, 0, (100.0, 100.0, 96.0, 96.0)),
+            w(2, 0, (1512.0, -200.0, 2560.0, 1440.0)),
+            w(3, 0, (0.0, 24.0, 800.0, 600.0)),
+        ];
+        assert!(front_fullscreen(&full, &disp, 7));
+        // 放大到最大的窗口留着菜单栏：不算
+        let zoomed = [w(2, 0, (0.0, 24.0, 1512.0, 958.0))];
+        assert!(!front_fullscreen(&zoomed, &disp, 7));
+        // 后面有全屏窗口、前面是普通窗口：不算（只看前台）
+        let behind = [
+            w(3, 0, (0.0, 24.0, 800.0, 600.0)),
+            w(2, 0, (0.0, 0.0, 1512.0, 982.0)),
+        ];
+        assert!(!front_fullscreen(&behind, &disp, 7));
+        // 透明的盖板窗口不算
+        let ghost = [Win {
+            alpha: 0.0,
+            ..w(4, 0, (0.0, 0.0, 1512.0, 982.0))
+        }];
+        assert!(!front_fullscreen(&ghost, &disp, 7));
+        assert!(!front_fullscreen(&[], &disp, 7));
     }
 
     #[test]

@@ -243,3 +243,66 @@ async def test_esc_collapses_without_stopping(orb_page):
     await pg.wait_for_timeout(300)
     check(await pg.evaluate("__mock.calls.includes('cancel_chat') && !S.busy"), "「停止生成」照常停止")
     check(not errs, f"没有前端报错 {errs}")
+
+
+GROW = """async () => { const w = await import('./app/window.js'); const c = document.querySelector('#card'), cr = c.getBoundingClientRect();
+    const m = document.querySelector('#msgs').getBoundingClientRect(), u = [...document.querySelectorAll('.m.user')].at(-1), s = document.querySelector('#stopBtn').getBoundingClientRect();
+    const hd = document.querySelector('#card header').getBoundingClientRect();
+    return { h: c.offsetHeight, need: w.cardNeed(), max: S.cardMax, top: cr.top, bottom: cr.bottom, win: innerHeight, region: __mock.hitRegion, busy: !!S.busy,
+             msgsTop: m.top, userTop: u ? u.getBoundingClientRect().top : null, stopShown: !document.querySelector('#stopRow').hidden,
+             stopInHeader: s.top >= hd.top - 0.5 && s.bottom <= hd.bottom + 0.5, flip: document.body.classList.contains('flip-y') }; }"""
+
+
+async def test_card_grows_with_content(orb_page):
+    """卡片照原型随内容长高（最矮 160、最高 S.cardMax），窗口按最高留好、透明部分不接鼠标；「停止生成」在卡片头里，不占对话区"""
+    pg, shot, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("__mock.pos = {x: 300, y: 700}")
+    await pg.evaluate("__mock.replyText = '你好！这是审计用的本地假模型。\\n\\n1. 第一项\\n2. 第二项\\n3. 第三项\\n4. 第四项'; __mock.slow = true")
+    await pg.evaluate("async () => { newChat(); await expand('chat'); }")
+    await pg.wait_for_timeout(600)
+    g0 = await pg.evaluate(GROW)
+    check(g0["flip"] and g0["max"] == 480 and g0["win"] == 584, f"窗口按卡片最高 480 留好 {g0}")
+    check(160 <= g0["h"] < 300 and g0["h"] == g0["need"], f"空白页：卡片按欢迎语的高度 {g0}")
+    check(g0["region"] == {"top": g0["top"] - 12, "bottom": g0["win"]}, f"卡片上面透明的那一截不接鼠标 {g0}")
+
+    await pg.fill("#ask", "hello"); await pg.press("#ask", "Enter")
+    seen = []
+    for _ in range(14):
+        await pg.wait_for_timeout(250)
+        seen.append(await pg.evaluate(GROW))
+    busy = [s for s in seen if s["busy"]]
+    check(busy and all(s["stopShown"] and s["stopInHeader"] for s in busy), f"生成中「停止生成」在卡片头里 {busy[:1]}")
+    check(all(s["userTop"] is not None and s["userTop"] >= s["msgsTop"] - 0.5 for s in busy), f"生成中用户气泡不被顶出卡片 {[(s['userTop'], s['msgsTop']) for s in busy]}")
+    hs = [s["h"] for s in seen]
+    check(hs == sorted(hs) and hs[-1] > g0["h"] - 60, f"边回答边长高，不回缩 {hs}")
+    check(all(s["region"]["top"] <= s["top"] - 12 + 0.5 for s in seen), f"长出来的部分先接鼠标再画 {[(s['region'], s['top']) for s in seen][-3:]}")
+    await pg.wait_for_function("!S.busy", timeout=15000); await pg.wait_for_timeout(400)
+    g1 = await pg.evaluate(GROW)
+    check(g1["h"] == g1["need"] and g1["h"] < 480 and not g1["stopShown"], f"短回答：卡片刚好放下一问一答 {g1}")
+    check(g1["userTop"] >= g1["msgsTop"] - 0.5, f"短回答：用户气泡完整可见 {g1}")
+    await shot("card_grow_short")
+
+    # 长回答：长到最高 480 后在卡片里滚动
+    await pg.evaluate("__mock.replyText = ''; __mock.slow = false")
+    await pg.fill("#ask", "长一点"); await pg.press("#ask", "Enter")
+    await pg.wait_for_function("!S.busy", timeout=15000); await pg.wait_for_timeout(400)
+    await pg.evaluate("__mock.replyText = ''")
+    await pg.fill("#ask", "再长一点"); await pg.press("#ask", "Enter")
+    await pg.wait_for_function("!S.busy", timeout=15000); await pg.wait_for_timeout(400)
+    g2 = await pg.evaluate(GROW)
+    check(g2["h"] == 480 and g2["region"] == {"top": g2["top"] - 12, "bottom": g2["win"]}, f"长回答：卡片长到最高 480 为止 {g2}")
+    await shot("card_grow_max")
+
+    # 新对话：缩回空白页的高度，接鼠标的那一段跟着缩
+    await pg.evaluate("newChat()"); await pg.wait_for_timeout(300)
+    g3 = await pg.evaluate(GROW)
+    check(g3["h"] == g0["h"] and g3["region"] == g0["region"], f"新对话：卡片缩回去 {g3}")
+    # 任务页照原型始终最高
+    await pg.click("#tabTask"); await pg.wait_for_timeout(300)
+    check((await pg.evaluate(GROW))["h"] == 480, "任务页用最高")
+    await pg.click("#tabChat"); await pg.wait_for_timeout(300)
+    # 收起：整个小窗口都接鼠标
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(900)
+    check(await pg.evaluate("__mock.hitRegion") == {"top": 0, "bottom": 0}, "收起后去掉限制")
+    check(not errs, f"没有前端报错 {errs}")

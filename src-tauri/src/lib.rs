@@ -83,6 +83,7 @@ macro_rules! floatball_commands {
             commands::mcp::delete_mcp_server,
             commands::mcp::test_mcp_server,
             commands::window::cursor_watch,
+            commands::window::hit_region,
         ]
     };
 }

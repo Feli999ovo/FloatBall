@@ -605,6 +605,11 @@
         st.cursorWatch = { on: a.on, sleeping: a.sleeping };
         (st.cursorWatchLog ||= []).push(st.cursorWatch);
         return null;
+      case "hit_region":
+        // 展开时只有卡片 + 胶囊那一段接鼠标（真机 SetWindowRgn）；测试里记下来看
+        st.hitRegion = { top: a.top, bottom: a.bottom };
+        (st.hitRegionLog ||= []).push(st.hitRegion);
+        return null;
       case "cancel_chat":
         st.cancelled = a.id;
         return null;
