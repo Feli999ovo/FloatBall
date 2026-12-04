@@ -43,8 +43,8 @@ def main():
     wf, pf = frames(win, "f"), frames(proto, "f")
     wd, pd = frames(os.path.join(win, "dock"), "d"), frames(os.path.join(proto, "dock"), "d")
     wbg, pbg = md.clean_bg(wf), md.clean_bg(pf)
-    wrest = sum(v for v in (md.ratio(md.load(p), wbg) for t, p in wf if t < 200) if v) / len([1 for t, _ in wf if t < 200])
-    prest = sum(v for v in (md.ratio(md.load(p), pbg) for t, p in pf if t < 200) if v) / len([1 for t, _ in pf if t < 200])
+    wrest = md.rest([(t, md.ratio(md.load(p), wbg)) for t, p in wf])
+    prest = md.rest([(t, md.ratio(md.load(p), pbg)) for t, p in pf])
 
     # 关键时刻（录制毫秒）：甩的拉伸峰值、松手（540）后 100 / 130 / 300 / 650ms；贴边停稳、悬停滑出、移开缩回
     keys = [

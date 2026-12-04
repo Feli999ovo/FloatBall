@@ -1,7 +1,8 @@
 # 在真实的 Windows 桌面上录两段拖动小球，同时连续截下小球周围（目标 60 帧/秒，截不过来就尽量快）：
 # 一、按下 → 快速拖约 400 像素 → 松手（约 2 秒）；二、拖到屏幕右边贴边 → 光标移上去 → 移开（约 3 秒，帧在 dock/ 里）。
 # 看的是界面自动测试看不到的东西：真窗口跟着光标走时有没有速度拉伸、松手后的落定晃动、贴边的平边、悬停滑出和移开后缩回、有没有闪。
-# 只录、不判断：帧和每帧的光标 / 窗口位置（frames.csv）、窗口每次挪动的时刻（winmoves.csv）在构建产物「拖动动效-windows」里，
+# 只录、不判断：帧和每帧的光标 / 窗口位置（frames.csv）、窗口每次挪动的时刻（winmoves.csv）、甩那段网页每帧玻璃的 transform
+# （drag-transform.json，经 WebView2 调试端口读）在构建产物「拖动动效-windows」里，
 # 由 tools/measure-drag.py 和原型（tools/record-drag-proto.py）对比。
 # 用法：pwsh -File tools\record-drag-windows.ps1 -Exe <floatball.exe> -Out <输出目录> [-Wallpaper <图片>]
 param(
@@ -249,8 +250,37 @@ function CloseDialogs {
 }
 CloseDialogs
 
+# 打开 WebView2 的调试端口（只在这次录制里）：甩的那段里每一帧读玻璃的 transform（网页实际画的拉伸），和原型的 probe.csv 逐帧对照。
+# 帧量的拉伸比受半透明玻璃、背景影响有 ±0.01–0.02 的误差，读 transform 没有
+$Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 $p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError (Join-Path $Out 'floatball-stderr.txt') -RedirectStandardOutput (Join-Path $Out 'floatball-stdout.txt')
 $script:appPid = $p.Id
+Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
+
+# 在小球的网页里执行一段脚本（Chrome 调试协议 Runtime.evaluate），返回值（JSON 字符串）；连不上返回 $null
+function Cdp([string]$expr) {
+  try {
+    $pg = @(Invoke-RestMethod -TimeoutSec 5 http://127.0.0.1:9222/json | Where-Object { $_.type -eq 'page' })[0]
+    $ws = [System.Net.WebSockets.ClientWebSocket]::new()
+    $ct = [System.Threading.CancellationToken]::None
+    $ws.ConnectAsync([Uri]$pg.webSocketDebuggerUrl, $ct).Wait(5000) | Out-Null
+    $msg = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $expr; returnByValue = $true } } | ConvertTo-Json -Compress -Depth 5
+    $b = [System.Text.Encoding]::UTF8.GetBytes($msg)
+    $ws.SendAsync([ArraySegment[byte]]::new($b), [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $ct).Wait(5000) | Out-Null
+    $buf = New-Object byte[] 1048576
+    $mem = New-Object System.IO.MemoryStream
+    do {
+      $r = $ws.ReceiveAsync([ArraySegment[byte]]::new($buf), $ct).Result
+      $mem.Write($buf, 0, $r.Count)
+    } while (-not $r.EndOfMessage)
+    $ws.Dispose()
+    $res = [System.Text.Encoding]::UTF8.GetString($mem.ToArray()) | ConvertFrom-Json
+    return $res.result.result.value
+  } catch {
+    Write-Host "调试端口连不上：$($_.Exception.Message)"
+    return $null
+  }
+}
 try {
   $r = $null
   for ($i = 0; $i -lt 40 -and -not $r; $i++) { Start-Sleep -Milliseconds 500; $r = WinRect }
@@ -284,8 +314,21 @@ try {
   $dist = 400
   $rx = $r.Left - 80; $ry = $r.Top - 70
   $rw = $ww + $dist + 160; $rh = $wh + 140
+  # 每一帧记下玻璃的 transform、按下 / 松手事件到网页的时刻（performance.now）
+  $ok = Cdp @'
+(() => {
+  const j = document.querySelector('#orb .jelly');
+  const R = (window.__dragRec = { s: [], ev: [], on: true });
+  for (const k of ['pointerdown', 'pointerup']) addEventListener(k, (e) => R.ev.push([k, performance.now(), e.timeStamp]), true);
+  (function f(now) { if (!R.on) return; R.s.push([now, j ? j.style.transform : '']); requestAnimationFrame(f); })(performance.now());
+  return 'ok';
+})()
+'@
+  Write-Host "网页逐帧记 transform：$ok"
   $n = [DragRec]::Record($rx, $ry, $rw, $rh, 60, 2200, [uint32]$p.Id, $cx, $cy, $dist, 0, 20, 13, 200)
   Write-Host "录了 $n 帧（区域 x=$rx y=$ry 宽=$rw 高=$rh）"
+  $st = Cdp '(() => { const R = window.__dragRec; if (!R) return ""; R.on = false; return JSON.stringify({ s: R.s, ev: R.ev }); })()'
+  if ($st) { Set-Content -Encoding utf8 (Join-Path $Out 'drag-transform.json') $st; Write-Host "网页逐帧的 transform：$($st.Length) 字节" }
   for ($i = 0; $i -lt $n; $i++) {
     $bmp = New-Object System.Drawing.Bitmap $rw, $rh, ([System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
     $lk = $bmp.LockBits((New-Object System.Drawing.Rectangle 0, 0, $rw, $rh), [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $bmp.PixelFormat)
