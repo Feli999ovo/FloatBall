@@ -104,9 +104,9 @@ export const commands = {
 	captureScreen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_screen", undefined, options),
 	captureWindow: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_window", undefined, options),
 	/**
-	 *  截屏提问：先连小球一起截下鼠标所在的整块屏幕（选区窗口里垫着显示，球照原型留在遮罩下面一起变暗），
-	 *  再藏起小球截一张干净的用来裁；铺满屏幕的「grab」窗口显示第一张让用户框选（单击窗口截整个窗口）。
-	 *  页面画好后调 grab_shown 才露出窗口；选好调 grab_fly（缩略图飞向小球）再调 grab_finish，Esc / 右键调 grab_cancel。
+	 *  截屏提问：截下鼠标所在的整块屏幕（小球不在图里，用来裁），铺满屏幕的「grab」窗口压暗屏幕让用户框选（单击窗口截整个窗口），
+	 *  球照原型留在遮罩下面一起变暗。Windows 先露出窗口、截图随后垫上（grab_start_live）；其他系统先截好再露出（grab_start_shot）。
+	 *  页面准备好后调 grab_shown 才露出窗口；选好调 grab_fly（缩略图飞向小球）再调 grab_finish，Esc / 右键调 grab_cancel。
 	 */
 	grabStart: (options?: InvokeOptions) => __TAURI_INVOKE<null>("grab_start", undefined, options),
 	/**  选区页面画好截图了：露出窗口、拿焦点（Esc 才收得到） */
