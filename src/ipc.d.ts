@@ -147,7 +147,7 @@ export const commands = {
 	 *  卡片上下多出来的透明部分让给后面的窗口（点击、滚轮落到桌面上）。bottom <= top：整个窗口都接（收起时）。
 	 *  只有 Windows 做（SetWindowRgn）；别的平台不改，整个窗口照旧接鼠标
 	 */
-	hitRegion: (top: number, bottom: number, options?: InvokeOptions) => __TAURI_INVOKE<void>("hit_region", { top, bottom }, options),
+	hitRegion: (top: number | null, bottom: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("hit_region", { top, bottom }, options),
 };
 
 /* Types */
