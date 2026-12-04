@@ -18,35 +18,37 @@ async def settle(pg):
 
 
 async def test_global_cursor_drives_eyes(orb_page):
-    """Rust 发来的全局光标（窗口外）让眼睛朝指针偏 ±2.5px、高光反向 ±4px，300px 外不动；展开、拖动时停读"""
+    """Rust 发来的全局光标（窗口外）让眼睛朝指针偏、高光反向偏（原型 96 像素球上 ±2.5 / ±4px，72 像素球 ×0.75），300px 外不动；展开、拖动时停读"""
     pg, shot, errs = orb_page
     await pg.wait_for_timeout(300)
-    # 还没设置模型时启动会好奇 4 秒：好奇时照原型的老算法，眼睛朝指针偏 5px × min(距离 / 160, 1)
+    # 还没设置模型时启动会好奇 4 秒：好奇时照原型的老算法，眼睛朝指针偏 6px（96 球）×0.75 × min(距离 / 160, 1)，球朝指针歪 min(距离 / 30, 8)°
     await cursor(pg, 48 + 150, 48)
     g = await settle(pg)
-    check("s-curious" in g["cls"] and abs(g["face"][0] - 5 * 150 / 160) < 0.05, f"好奇时眼睛偏得更多 {g}")
+    check("s-curious" in g["cls"] and abs(g["face"][0] - 4.5 * 150 / 160) < 0.05, f"好奇时眼睛偏得更多 {g}")
+    lean = await pg.evaluate("getComputedStyle(document.querySelector('#orb .breath')).rotate")
+    check(lean.startswith("5deg") or abs(float(lean.replace("deg", "")) - 5) < 0.05, f"好奇时球朝指针歪 150 / 30 = 5° {lean}")
     await enable_model(pg)
     await pg.evaluate("mood('idle')")
     log = await pg.evaluate("__mock.cursorWatchLog || []")
     check(log and log[-1] == {"on": True, "sleeping": False}, f"收起时请 Rust 读全局光标 {log}")
 
-    # 窗口右边 150px（球边外 114px）：满幅，眼睛向右 2.5、高光向左 4
+    # 窗口右边 150px（球边外 114px）：满幅，眼睛向右 1.875、高光向左 3
     await cursor(pg, 48 + 150, 48)
     g = await settle(pg)
-    check(abs(g["face"][0] - 2.5) < 0.05 and abs(g["face"][1]) < 0.05, f"指针在窗口外右侧：眼睛向右 2.5px {g}")
-    check(abs(g["hl"][0] + 4) < 0.05 and abs(g["hl"][1]) < 0.05, f"高光反向偏 4px {g}")
+    check(abs(g["face"][0] - 1.875) < 0.05 and abs(g["face"][1]) < 0.05, f"指针在窗口外右侧：眼睛向右 1.875px {g}")
+    check(abs(g["hl"][0] + 3) < 0.05 and abs(g["hl"][1]) < 0.05, f"高光反向偏 3px {g}")
     await shot("eyes_follow_right")
 
     # 左上方 45°
     await cursor(pg, 48 - 120, 48 - 120)
     g = await settle(pg)
-    k = 2.5 / 2 ** 0.5
+    k = 1.875 / 2 ** 0.5
     check(abs(g["face"][0] + k) < 0.05 and abs(g["face"][1] + k) < 0.05, f"指针在左上：眼睛朝左上 {g}")
 
     # 离球边 270px：强度一半（原型 (300 − 边距) / 60）
     await cursor(pg, 84 + 270, 48)
     g = await settle(pg)
-    check(abs(g["face"][0] - 1.25) < 0.05 and abs(g["hl"][0] + 2) < 0.05, f"240–300px 之间渐弱 {g}")
+    check(abs(g["face"][0] - 0.9375) < 0.05 and abs(g["hl"][0] + 1.5) < 0.05, f"240–300px 之间渐弱 {g}")
 
     # 离球边 400px：不动
     await cursor(pg, 84 + 400, 48)
@@ -109,13 +111,13 @@ async def test_global_cursor_wakes_sleeping_orb(orb_page):
 SLEEP = """(() => { const o = document.querySelector('#orb'), cs = (s) => getComputedStyle(o.querySelector(s));
     const a = o.querySelector('.arc.l').getBoundingClientRect(), b = o.querySelector('.arc.r').getBoundingClientRect();
     return { eye: cs('.eye').opacity, arcOp: cs('.arc.l').opacity, border: cs('.arc.l').borderTopWidth, radius: cs('.arc.l').borderTopLeftRadius,
-             clip: cs('.arc.l').clipPath, scale: cs('.arc.l').scale, path: getComputedStyle(o.querySelector('.arc.l path')).opacity,
-             face: cs('.face').opacity, bub: getComputedStyle(o.querySelector('.face'), '::after').animationName, glass: cs('.glass').filter, breath: cs('.breath').animationName,
+             clip: cs('.arc.l').clipPath, scale: cs('.arc.l').scale, svg: cs('.arc.l svg').display,
+             face: cs('.face').opacity, bub: cs('.bub').animationName, glass: cs('.glass').filter, lens: cs('.body .lens').opacity, breath: cs('.breath').animationName,
              l: [a.left, a.top, a.width, a.height], r: [b.left, b.top, b.width, b.height] }; })()"""
 
 
 async def test_sleep_looks_like_prototype(orb_page):
-    """睡眠照原型：闭眼是两道向下弯的弧线（不是短横）、脸变淡、玻璃压暗，球往下沉慢慢呼吸；眼睛不跟指针"""
+    """睡眠照原型：闭眼是两道向下弯的弧线（不是短横）、脸变淡、玻璃压暗、折射层降到一半，球往下沉慢慢呼吸；眼睛不跟指针"""
     pg, shot, errs = orb_page
     await shot("sleep_before")
     await cursor(pg, 48 + 150, 48)
@@ -124,16 +126,17 @@ async def test_sleep_looks_like_prototype(orb_page):
     await pg.wait_for_timeout(900)
     g = await pg.evaluate(SLEEP)
     check(float(g["eye"]) < 0.05, f"睡着时睁着的眼睛收起来 {g['eye']}")
-    check(float(g["arcOp"]) == 1 and g["path"] == "0", f"换成闭眼弧线 {g}")
+    check(float(g["arcOp"]) == 1 and g["svg"] == "none", f"换成闭眼弧线 {g}")
     check(g["border"] == "3px" and g["scale"] == "0.9" and g["radius"] == "50%" and "inset(50%" in g["clip"],
-          f"弧线 = 圆环只留下半（向下弯），3px × .9 = 2.7px 粗 {g}")
-    # 弧线是宽 9、只露下半的 4.5px：比原来的短横（3px 高）高，左右两只对称
-    check(abs(g["l"][2] - 9) < 0.3 and abs(g["l"][1] - g["r"][1]) < 0.01 and abs((g["l"][0] + g["r"][0]) / 2 + 4.5 - 48) < 2.5,
-          f"两道弧线一样高、大致左右对称 {g['l']} {g['r']}")
+          f"弧线 = 圆环只留下半（向下弯），原型 3px × .9 = 2.7px 粗 {g}")
+    # 原型 .x-arc 10×10 + 3px 边（content-box）、left 21 / 43、睡觉 top 22（80 单位的脸）→ 72 单位 ×0.9：外径 14.4，左上 (18.9, 19.8) / (38.7, 19.8)；
+    # 球在窗口 (12,12)、脸 72 单位 = 72 像素；球的漂浮、睡觉下沉、呼吸缩放都在，留 7px 余量，只比左右
+    check(abs(g["l"][2] - 14.4 * 0.99) < 0.6 and abs(g["l"][1] - g["r"][1]) < 0.01 and abs((g["r"][0] - g["l"][0]) - 19.8 * 0.99) < 0.6,
+          f"两道弧线一样高，间距照原型 {g['l']} {g['r']}")
     check(abs(float(g["face"]) - 0.6) < 0.01, f"脸变淡到 .6 {g['face']}")
-    check(g["glass"] == "brightness(0.55)", f"玻璃压暗到 .55 {g['glass']}")
-    check(g["breath"] == "sleep", f"睡觉的呼吸（下沉 6px） {g['breath']}")
-    check(g["bub"] == "sleep-bub", f"两眼之间升起小气泡 {g['bub']}")
+    check(g["glass"] == "brightness(0.55)" and abs(float(g["lens"]) - 0.5) < 0.01, f"玻璃压暗到 .55、折射层 .5 {g}")
+    check(g["breath"] == "sleep", f"睡觉的呼吸（下沉 8px × 72/96） {g['breath']}")
+    check(g["bub"] == "bub", f"两眼之间升起小气泡 {g['bub']}")
     e = await pg.evaluate(EYES)
     check(abs(e["face"][0]) < 0.05, f"睡着时眼睛不跟指针 {e}")
     await shot("sleep_arcs")
@@ -305,4 +308,56 @@ async def test_card_grows_with_content(orb_page):
     # 收起：整个小窗口都接鼠标
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(900)
     check(await pg.evaluate("__mock.hitRegion") == {"top": 0, "bottom": 0}, "收起后去掉限制")
+    check(not errs, f"没有前端报错 {errs}")
+
+
+STATE = """(() => { const o = document.querySelector('#orb'), q = (s) => o.querySelector(s), cs = (s) => getComputedStyle(q(s));
+    const op = (s) => +cs(s).opacity, rect = (s) => { const r = q(s).getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((v) => +v.toFixed(2)); };
+    return { eyeL: cs('.eye.l').transform, eyeR: cs('.eye.r').transform, eyeOp: op('.eye.l'), scale: cs('.eye.l').scale, eyeAnim: cs('.eye.l').animationName,
+             w: [...o.querySelectorAll('.w')].map((e) => getComputedStyle(e).animationName), wOp: op('.w'),
+             orbit: op('.orbit'), pbar: op('.pbar'), fill: getComputedStyle(q('.pbar i')).animationName, arcOp: op('.arc.l'), svg: cs('.arc.l svg').display,
+             spark: op('.spark'), sparkAnim: cs('.spark').animationName, breath: cs('.breath').animationName, halo: [cs('.halo').width, cs('.halo').height] }; })()"""
+
+
+async def to(pg, s, ms=900):
+    await pg.evaluate(f"mood('{s}')")
+    await pg.wait_for_timeout(ms)
+    return await pg.evaluate(STATE)
+
+
+async def test_states_match_prototype(orb_page):
+    """各表情照原型（design-reference 的「状态」一段，80 单位的脸 ×0.9）：好奇歪眼、聆听声波条、思考光点、工作进度胶囊、完成 ^ ^ + 星星、等你慢眨、眨眼"""
+    pg, shot, errs = orb_page
+    await enable_model(pg)
+    g = await to(pg, "idle")
+    check(g["eyeOp"] == 1 and g["eyeL"] == "none" and g["arcOp"] == 0 and g["wOp"] == 0 and g["orbit"] == 0 and g["pbar"] == 0, f"待机：只有两只眼睛 {g}")
+    check([round(float(v[:-2]), 1) for v in g["halo"]] == [50.5, 39.2], f"待机的暗晕 = 眼睛包围盒外扩（原型 +30 / +24 ×0.75） {g['halo']}")
+    # 好奇：rotate(28deg) translate(-2,-3) / rotate(28deg) translate(1,3) scale(1.18)（平移 ×0.9）
+    g = await to(pg, "curious")
+    c, s_ = 0.882948, 0.469472
+    check(g["eyeL"].startswith(f"matrix({c:.6f}, {s_:.6f}, {-s_:.6f}, {c:.6f}") and g["eyeR"].startswith(f"matrix({c * 1.18:.5f}"), f"好奇：两眼歪 28°、右眼 ×1.18 {g['eyeL']} {g['eyeR']}")
+    await shot("state_curious")
+    g = await to(pg, "listen")
+    check(g["eyeOp"] < 0.05 and g["wOp"] == 1 and g["w"] == ["wave"] * 5, f"聆听：眼睛收起，五根声波条 {g}")
+    await shot("state_listen")
+    g = await to(pg, "think")
+    check(g["eyeOp"] < 0.05 and g["orbit"] == 1, f"思考：三颗光点 {g}")
+    g = await to(pg, "work", 2200)
+    check(g["eyeOp"] < 0.05 and g["pbar"] == 1 and g["fill"] == "pfill", f"工作：两眼合成一颗慢慢灌满的发光胶囊 {g}")
+    fill = await pg.evaluate("document.querySelector('#orb .pbar i').getBoundingClientRect().width / document.querySelector('#orb .pbar').getBoundingClientRect().width")
+    check(0.4 < fill < 0.75, f"4 秒灌满：2.2 秒时灌了一半左右 {fill:.2f}")
+    await shot("state_work")
+    g = await to(pg, "done", 300)
+    check(g["eyeOp"] < 0.5 and g["svg"] == "block" and g["spark"] > 0.5 and g["sparkAnim"] == "twinkle" and g["breath"] == "squash",
+          f"完成：^ ^ 细弧 + 右上角星星，球压扁跳一下 {g}")
+    await pg.wait_for_timeout(600)
+    await shot("state_done")
+    g = await to(pg, "wait")
+    check(g["eyeL"] == "matrix(1, 0, 0, 1, 0, -2.7)" and g["eyeAnim"] == "slowblink", f"等你：眼睛上抬、慢眨 {g}")
+    # 眨眼：.face.blink → 眼睛 scaleY(.12)
+    await to(pg, "idle")
+    await pg.evaluate("document.querySelector('#face').classList.add('blink')")
+    await pg.wait_for_timeout(250)
+    check((await pg.evaluate(STATE))["scale"] == "1 0.12", "眨眼：眼睛压成 .12")
+    await pg.evaluate("document.querySelector('#face').classList.remove('blink')")
     check(not errs, f"没有前端报错 {errs}")

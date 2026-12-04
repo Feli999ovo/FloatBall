@@ -209,7 +209,7 @@ export async function expand(view) {
     }
     await appWin.setFocus();
     focusAsk();
-    mood("listen");
+    mood("idle"); // 原型展开后是待机的眼睛（「聆听」的声波条只在按住说话时出现）
   } finally {
     mutable.morphing = false;
   }
