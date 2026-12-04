@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>共享控制</title>
+<link rel="stylesheet" href="sharecap.css" />
+</head>
+<body>
+<!-- 共享控制胶囊（照原型 .x-shpill）和「自动提问」指令小浮窗（原型 .x-shpop）。位置、显示都由小球窗口（app/sharecap.js）管 -->
+<div class="x-shpill x-glassy" id="pill" role="group" aria-label="共享控制">
+  <span class="x-shpill-t" id="pillT"></span>
+  <span class="x-shseg" role="radiogroup" aria-label="提问方式"><button type="button" role="radio" data-m="ask" aria-checked="true">我问才看</button><button type="button" role="radio" data-m="auto" aria-checked="false">自动提问</button></span>
+  <button type="button" data-a="pause">暂停</button>
+  <button type="button" data-a="stop">停止</button>
+</div>
+<div class="x-shpop x-glassy" id="pop" role="dialog" aria-labelledby="shInstrL" hidden>
+  <label id="shInstrL" for="shInstr">先告诉它要做什么</label>
+  <textarea class="x-in" id="shInstr" rows="2" spellcheck="false" placeholder="比如：帮我盯着这份复盘，发现数字不对就提醒我"></textarea>
+  <small class="x-shpk-help">之后每次画面变化，它会自动按这条指令回答。</small>
+  <div class="x-wf"><button type="button" class="x-sb" data-b="no">取消</button><button type="button" class="x-sb x-pri" data-b="go">开始</button></div>
+</div>
+<script src="sharecap.js"></script>
+</body>
+</html>

@@ -1,0 +1,496 @@
+// 共享控制胶囊（照原型 shareToggle 的 .x-shpill「共享中 · 备忘录 0:12 | 我问才看 / 自动提问 | 暂停 | 停止」）。
+// 收起时小球窗口只有球那么大，放不下胶囊：胶囊画在单独的透明小窗口 sharecap（sharecap.html）里，
+// 这里（小球窗口）算它该在哪、把状态发过去，它点了什么再发回来。
+// 位置照原型 shPlace：球旁离屏幕边远的一侧、垂直居中；悬停小泡 / 回复气泡弹出时让到球下方（贴底时上方）；
+// 卡片展开时到屏幕上方中间。小球拖动时胶囊跟着走（原型是 transform .28s 的过渡，这里按同一条曲线挪窗口）。
+// 停止时胶囊缩进球心（380ms）。眼睛每 5.2 秒瞥一眼被共享的内容（1.5 秒）。
+// 「自动提问」：每 1.5 秒看一眼共享的内容（Rust share_probe：缩成 32×18 的灰度，不编码、不外传），
+// 画面变了并且停稳了，就按你写的指令自动问一次（截一张，和手动提问同一条路）；最多 5 秒一次。
+import { msgsEl } from "./appearance.js";
+import { activeShare, pauseShare, shareElapsed, sharingConvs, stopSharing } from "./attach.js";
+import { hv } from "./hover.js";
+import { mood } from "./orb.js";
+import { peekBox, showPeek } from "./peek.js";
+import { submitPrompt } from "./send.js";
+import { appWin, invoke, LogicalPosition, LogicalSize, orb, S, T } from "./state.js";
+import { toast } from "./toast.js";
+import { monitorArea, winPos } from "./window.js";
+
+const LABEL = "sharecap";
+const DEF_INSTR = "画面变了，看看有没有要提醒我的";
+const M = 36, // 窗口比胶囊大出的一圈，放得下 0 18px 44px 的影子
+  NEAR = 8; // 朝小球那一边只留 8px，窗口的透明边不能盖到球上（会挡住点击和拖动）
+// hark.css --ease-out: cubic-bezier(.23, 1, .32, 1)
+const ease = bezier(0.23, 1, 0.32, 1);
+
+export const cap = {
+  conv: null, // 胶囊管的是哪个对话的共享
+  shown: false,
+  win: null,
+  size: null, // 胶囊（和指令小浮窗）的大小，胶囊窗口量好发回来
+  rect: null, // 胶囊窗口现在的位置大小（逻辑像素）
+  sent: "", // 上一次发过去的状态（没变就不再发）
+  tween: 0,
+  poll: 0,
+  tick: 0,
+  probe: 0,
+  glance: 0,
+  bd: null,
+  bye: false,
+};
+
+function bezier(x1, y1, x2, y2) {
+  const f = (a, b, t) => 3 * a * t * (1 - t) ** 2 + 3 * b * t * t * (1 - t) + t ** 3;
+  return (x) => {
+    let lo = 0,
+      hi = 1,
+      t = x;
+    for (let i = 0; i < 20; i++) {
+      t = (lo + hi) / 2;
+      if (f(x1, x2, t) < x) lo = t;
+      else hi = t;
+    }
+    return f(y1, y2, t);
+  };
+}
+
+async function capWin() {
+  if (cap.win) return cap.win;
+  const W = T.window.Window;
+  cap.win = W && W.getByLabel ? await W.getByLabel(LABEL) : null;
+  return cap.win;
+}
+
+const emit = (name, payload) => T.event.emitTo(LABEL, name, payload).catch(() => {});
+
+// 胶囊管哪个共享：当前对话在共享就管它，否则管别的还在共享的对话
+function capConv() {
+  if (activeShare(S.conv)) return S.conv;
+  for (const c of sharingConvs.keys()) if (activeShare(c)) return c;
+  return null;
+}
+
+const fmt = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+};
+
+// 原型药丸上只写应用的短名（「备忘录」「Safari」）：窗口标题「季度复盘 - 记事本」取最后一段
+export const shortName = (title) => {
+  const parts = String(title)
+    .split(/\s+[-—–·|]\s+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  return parts.at(-1) || String(title);
+};
+
+function stateOf(share) {
+  return {
+    text: `${share.paused ? "已暂停" : "共享中"} · ${shortName(share.title)} ${fmt(shareElapsed(share))}`,
+    title: share.title,
+    paused: share.paused,
+    mode: share.mode,
+    instr: share.instr,
+  };
+}
+
+function say(t) {
+  if (S.open) toast(t);
+  else showPeek(t, false);
+}
+
+export function syncCap() {
+  const conv = capConv();
+  const share = conv && activeShare(conv);
+  if (!share) {
+    if (cap.shown && !cap.bye) hideCap();
+    cap.conv = null;
+    return;
+  }
+  cap.conv = conv;
+  const st = stateOf(share);
+  const key = JSON.stringify(st);
+  if (key !== cap.sent) {
+    cap.sent = key;
+    emit("cap:state", st);
+  }
+  if (!cap.shown) showCap();
+  share.mode === "auto" && !share.paused ? startProbe() : stopProbe();
+}
+
+async function showCap() {
+  cap.shown = true;
+  cap.bye = false;
+  cap.rect = null;
+  cap.pill = null;
+  clearInterval(cap.tick);
+  cap.tick = setInterval(syncCap, 1000); // 计时一秒走一格
+  clearInterval(cap.poll);
+  cap.poll = setInterval(place, 300); // 展开 / 收起 / 贴边 / 冒气泡都会挪小球：跟着量
+  clearInterval(cap.glance);
+  cap.glance = setInterval(glance, 5200);
+  // 玻璃底：先截一次整块屏幕（胶囊还没出来），胶囊按自己的位置露出对应的那块；拖到别处也对得上
+  cap.bd = null;
+  try {
+    const m = await T.window.currentMonitor();
+    if (m) {
+      const s = m.scaleFactor || 1;
+      const url = await Promise.race([
+        invoke("backdrop", {
+          px: Math.round(m.position.x + m.size.width / 2),
+          py: Math.round(m.position.y + m.size.height / 2),
+          x: 0,
+          y: 0,
+          w: m.size.width,
+          h: m.size.height,
+        }).catch(() => null),
+        new Promise((r) => setTimeout(() => r(null), 400)),
+      ]);
+      if (url) cap.bd = { url, x: m.position.x / s, y: m.position.y / s, w: m.size.width / s, h: m.size.height / s };
+    }
+  } catch (_) {}
+  if (!cap.shown) return;
+  emit("cap:show", { bd: cap.bd, tint: getComputedStyle(document.documentElement).getPropertyValue("--tint").trim() });
+  cap.sent = "";
+  syncCap();
+}
+
+function hideCap() {
+  cap.shown = false;
+  cap.visible = false;
+  clearInterval(cap.tick);
+  clearInterval(cap.poll);
+  clearInterval(cap.glance);
+  cancelAnimationFrame(cap.tween);
+  stopProbe();
+  cap.sent = "";
+  capWin().then((w) => w && w.hide().catch(() => {}));
+}
+
+// 停止共享：胶囊缩进球心（原型 shStop：380ms cubic-bezier(.5,0,.75,0)），然后藏起窗口
+export async function capStop(conv) {
+  if (!cap.shown || cap.bye || cap.conv !== conv) return;
+  cap.bye = true;
+  clearInterval(cap.tick);
+  clearInterval(cap.poll);
+  clearInterval(cap.glance);
+  cancelAnimationFrame(cap.tween);
+  stopProbe();
+  const o = await orbRect(),
+    r = cap.rect;
+  if (!r || !o) {
+    cap.bye = false;
+    hideCap();
+    return;
+  }
+  // 窗口长到把球心包进来，胶囊才能一路缩进球里
+  const x = Math.min(r.x, o.cx - 4),
+    y = Math.min(r.y, o.cy - 4),
+    w = Math.max(r.x + r.w, o.cx + 4) - x,
+    h = Math.max(r.y + r.h, o.cy + 4) - y;
+  emit("cap:bye", { x, y, cx: o.cx, cy: o.cy });
+  const win = await capWin();
+  if (win) {
+    // 先改大小（左上角不动，胶囊不跳），再挪左上角：胶囊页面看着窗口挪了就把胶囊往回补
+    await win.setSize(new LogicalSize(w, h)).catch(() => {});
+    await win.setPosition(new LogicalPosition(x, y)).catch(() => {});
+  }
+  cap.rect = { x, y, w, h };
+  setTimeout(() => {
+    if (cap.bye) {
+      cap.bye = false;
+      if (!capConv()) hideCap();
+      else syncCap();
+    }
+  }, 520);
+}
+
+async function orbRect() {
+  try {
+    const p = await winPos(),
+      r = orb.getBoundingClientRect();
+    return {
+      l: p.x + r.left,
+      t: p.y + r.top,
+      r: p.x + r.right,
+      b: p.y + r.bottom,
+      cx: p.x + r.left + r.width / 2,
+      cy: p.y + r.top + r.height / 2,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// 照原型 shPlace 算胶囊（和指令小浮窗）该放哪，再把透明窗口摆过去
+export async function place() {
+  if (!cap.shown || cap.bye || !cap.size) return;
+  const o = await orbRect(),
+    a = await monitorArea();
+  if (!o || !cap.shown || cap.bye) return;
+  const { pw, ph, qw, qh } = cap.size;
+  const H = a.y + a.h,
+    top = a.y + 10;
+  let px,
+    py,
+    side = "";
+  if (S.open) {
+    px = a.x + (a.w - pw) / 2;
+    py = a.y + 14;
+  } else if (hv.shown || peekBox) {
+    px = o.cx - pw / 2;
+    if (o.b + ph + 20 > H) {
+      py = o.t - ph - 10;
+      side = "b";
+    } else {
+      py = o.b + 10;
+      side = "t";
+    }
+  } else {
+    const right = o.cx < a.x + a.w / 2;
+    px = right ? o.r + 10 : o.l - 10 - pw;
+    py = o.cy - ph / 2;
+    side = right ? "l" : "r";
+    if (px < a.x + 8 || px + pw > a.x + a.w - 8) {
+      px = o.cx - pw / 2;
+      const upR = o.t - 10 - top,
+        dnR = H - 8 - (o.b + 10);
+      if (dnR >= ph && (dnR >= upR || upR < ph)) {
+        py = o.b + 10;
+        side = "t";
+      } else {
+        py = o.t - 10 - ph;
+        side = "b";
+      }
+    }
+  }
+  px = clamp(px, a.x + 8, Math.max(a.x + 8, a.x + a.w - pw - 8));
+  py = clamp(py, top, Math.max(top, H - ph - 8));
+  // 指令小浮窗：胶囊上方 8px，放不下就放下方
+  let qx = 0,
+    qy = 0;
+  if (qw) {
+    qx = clamp(px + pw / 2 - qw / 2, a.x + 8, Math.max(a.x + 8, a.x + a.w - qw - 8));
+    qy = py - qh - 8 >= top ? py - qh - 8 : Math.min(py + ph + 8, Math.max(top, H - qh - 8));
+  }
+  const L = Math.min(px, qw ? qx : px),
+    Tp = Math.min(py, qw ? qy : py),
+    R = Math.max(px + pw, qw ? qx + qw : 0),
+    B = Math.max(py + ph, qw ? qy + qh : 0);
+  const m = {
+    l: side === "l" ? NEAR : M,
+    r: side === "r" ? NEAR : M,
+    t: side === "t" ? NEAR : M,
+    b: side === "b" ? NEAR : M,
+  };
+  const rect = {
+    x: Math.round(L - m.l),
+    y: Math.round(Tp - m.t),
+    w: Math.round(R - L + m.l + m.r),
+    h: Math.round(B - Tp + m.t + m.b),
+  };
+  const lay = {
+    ox: px - rect.x,
+    oy: py - rect.y,
+    qx: qx - rect.x,
+    qy: qy - rect.y,
+    x: rect.x,
+    y: rect.y,
+  };
+  const win = await capWin();
+  if (!win || !cap.shown || cap.bye) return;
+  const old = cap.rect,
+    from = cap.pill;
+  const apply = async (x, y) => {
+    cap.rect = { ...rect, x, y };
+    await win.setPosition(new LogicalPosition(x, y)).catch(() => {});
+    emit("cap:at", { x, y });
+  };
+  if (!old || old.w !== rect.w || old.h !== rect.h || old.ox !== lay.ox || old.oy !== lay.oy) {
+    // 大小或胶囊在窗口里的位置变了（打开指令小浮窗、换到球的另一侧）：先换好，窗口左上角按胶囊现在的位置算，胶囊不跳
+    cancelAnimationFrame(cap.tween);
+    cap.to = null;
+    emit("cap:place", lay);
+    await win.setSize(new LogicalSize(rect.w, rect.h)).catch(() => {});
+    const at = cap.visible && from ? from : { x: px, y: py };
+    await apply(Math.round(at.x - lay.ox), Math.round(at.y - lay.oy));
+    cap.rect.ox = lay.ox;
+    cap.rect.oy = lay.oy;
+    if (!cap.visible) {
+      cap.visible = true;
+      cap.pill = { x: px, y: py };
+      await win.show().catch(() => {});
+      emit("cap:in", {});
+      return;
+    }
+  }
+  if (cap.pill.x === px && cap.pill.y === py) return;
+  if (cap.to && cap.to.x === px && cap.to.y === py) return;
+  // 挪位置：照原型 transform .28s var(--ease-out) 的过渡，胶囊按同一条曲线挪过去
+  cancelAnimationFrame(cap.tween);
+  const p0 = { ...cap.pill },
+    t0 = performance.now();
+  cap.to = { x: px, y: py };
+  const step = () => {
+    const k = clamp((performance.now() - t0) / 280, 0, 1),
+      e = ease(k);
+    cap.pill = { x: p0.x + (px - p0.x) * e, y: p0.y + (py - p0.y) * e };
+    apply(Math.round(cap.pill.x - lay.ox), Math.round(cap.pill.y - lay.oy));
+    if (k < 1) cap.tween = requestAnimationFrame(step);
+    else cap.to = null;
+  };
+  cap.tween = requestAnimationFrame(step);
+}
+
+// 眼睛瞥一眼被共享的内容（原型：每 5.2 秒，看 1.5 秒；暂停、展开、拖动、睡觉时不瞥）
+async function glance() {
+  const share = cap.conv && activeShare(cap.conv);
+  if (!share || share.paused || S.open || orb.classList.contains("dragging") || orb.className.includes("s-sleep"))
+    return;
+  const o = await orbRect();
+  if (!o) return;
+  let pt;
+  if (share.at) pt = share.at;
+  else {
+    const a = await monitorArea();
+    pt = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
+  }
+  const gx = pt.x - o.cx,
+    gy = pt.y - o.cy,
+    d = Math.hypot(gx, gy) || 1,
+    k = (3 * 72) / 96; // 原型 96px 的球瞥 3px；眼睛按 72px 的球画（.face 整体缩放）
+  const keep = [orb.style.getPropertyValue("--lx"), orb.style.getPropertyValue("--ly")];
+  orb.style.setProperty("--lx", ((gx / d) * k).toFixed(1) + "px");
+  orb.style.setProperty("--ly", ((gy / d) * k).toFixed(1) + "px");
+  clearTimeout(cap.glT);
+  cap.glT = setTimeout(() => {
+    orb.style.setProperty("--lx", keep[0] || "0px");
+    orb.style.setProperty("--ly", keep[1] || "0px");
+  }, 1500);
+}
+
+/* ───────── 自动提问 ───────── */
+const differ = (a, b) => {
+  if (!a || !b || a.length !== b.length) return 0;
+  let n = 0;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 12) n++;
+  return n;
+};
+export const CHANGED = 6; // 32×18 里有 6 格以上明显变了才算画面变了（光标闪、时钟跳一下不算）
+
+function startProbe() {
+  if (cap.probe) return;
+  cap.probe = setInterval(probe, 1500);
+  probe();
+}
+function stopProbe() {
+  clearInterval(cap.probe);
+  cap.probe = 0;
+}
+
+async function probe() {
+  const conv = cap.conv,
+    share = conv && activeShare(conv);
+  if (!share || share.paused || share.mode !== "auto" || share.probing) return;
+  share.probing = true;
+  let got = null;
+  try {
+    got = await invoke("share_probe", { target: share.target });
+  } catch (_) {
+    got = null;
+  } finally {
+    share.probing = false;
+  }
+  if (!got || activeShare(conv) !== share || share.paused || share.mode !== "auto") return;
+  const s = await appWin.scaleFactor().catch(() => 1);
+  share.at = { x: (got.x + got.w / 2) / s, y: (got.y + got.h / 2) / s };
+  const prev = share.last;
+  share.last = got.sig;
+  if (!share.base) {
+    share.base = got.sig;
+    return;
+  }
+  // 画面和上次比已经停稳（不在滚动、动画中途），又和上次自动提问时不一样：问一次
+  if (differ(prev, got.sig) >= CHANGED || differ(share.base, got.sig) < CHANGED) return;
+  if (Date.now() - (share.lastAuto || 0) < 5000 || conv.busy || S.sending) return;
+  share.base = got.sig;
+  share.lastAuto = Date.now();
+  autoAsk(conv, share);
+}
+
+export async function autoAsk(conv, share) {
+  if (conv === S.conv) mood("think");
+  let url = null;
+  try {
+    url = await invoke("capture_shared", { target: share.target });
+  } catch (_) {
+    url = null;
+  }
+  if (!url || activeShare(conv) !== share || share.paused || conv.busy) {
+    if (conv === S.conv && !conv.busy) mood("idle");
+    return;
+  }
+  const tag = document.createElement("p");
+  tag.className = "shauto";
+  tag.textContent = "自动 · 画面变化";
+  (conv === S.conv ? msgsEl : conv.dom).appendChild(tag);
+  submitPrompt(conv, {
+    text: share.instr || DEF_INSTR,
+    attach: [],
+    shared: { kind: "image", url },
+    plan: conv.plan,
+    temporary: conv.tmp || conv.tmpChanging,
+  });
+}
+
+function setMode(mode, instr) {
+  const share = cap.conv && sharingConvs.get(cap.conv);
+  if (!share) return;
+  if (mode === "auto") {
+    if (S.cfg?.lead_vision !== true) {
+      say("当前模型不支持图片，用不了自动提问");
+      cap.sent = "";
+      syncCap();
+      return;
+    }
+    share.mode = "auto";
+    share.instr = instr || DEF_INSTR;
+    share.base = share.last = null;
+    say("自动提问已开启 · 画面变化时按你的指令回答");
+  } else if (share.mode !== "ask") {
+    share.mode = "ask";
+    say("自动提问已关闭 · 你问它才看");
+  }
+  syncCap();
+}
+
+export function initShareCap() {
+  cap.visible = false;
+  T.event.listen("cap:size", (e) => {
+    cap.size = e.payload;
+    place();
+  });
+  T.event.listen("cap:act", (e) => {
+    const { a, instr } = e.payload || {};
+    const conv = cap.conv;
+    if (!conv) return;
+    if (a === "stop") stopSharing(conv);
+    else if (a === "pause") pauseShare(conv);
+    else if (a === "auto") setMode("auto", (instr || "").trim());
+    else if (a === "ask") setMode("ask");
+  });
+  T.event.listen("cap:gone", () => {
+    if (!cap.bye) return;
+    cap.bye = false;
+    cap.visible = false;
+    if (!capConv()) hideCap();
+    else syncCap();
+  });
+  // 小球被藏起来又回来（隐藏小球、截图时让开）：胶囊跟着回来
+  T.event.listen("ball:shown", () => {
+    if (cap.shown && cap.visible) capWin().then((w) => w && w.show().catch(() => {}));
+  });
+  appWin.onMoved(() => place());
+}

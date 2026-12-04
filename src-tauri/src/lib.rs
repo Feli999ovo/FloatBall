@@ -65,6 +65,7 @@ macro_rules! floatball_commands {
             commands::capture::capture_window,
             commands::capture::share_sources,
             commands::capture::capture_shared,
+            commands::capture::share_probe,
             commands::capture::open_screen_privacy,
             commands::capture::backdrop,
             commands::capture::read_text_file,
@@ -182,6 +183,12 @@ fn hide_win<R: Runtime>(w: &WebviewWindow<R>) {
         *LAST_POS.lock().unwrap() = Some(p);
     }
     let _ = w.hide();
+    // 共享控制胶囊（sharecap 窗口）跟着小球一起藏：隐藏小球、截屏时让开
+    if w.label() == "main" {
+        if let Some(c) = w.app_handle().get_webview_window("sharecap") {
+            let _ = c.hide();
+        }
+    }
 }
 
 fn show_win<R: Runtime>(w: &WebviewWindow<R>) {
@@ -191,6 +198,10 @@ fn show_win<R: Runtime>(w: &WebviewWindow<R>) {
         if let Some(p) = *LAST_POS.lock().unwrap() {
             let _ = w.set_position(p);
         }
+    }
+    // 小球回来了：还在共享的话，小球窗口会把胶囊也叫回来（app/sharecap.js 听 ball:shown）
+    if w.label() == "main" {
+        let _ = w.emit_to("main", "ball:shown", ());
     }
 }
 

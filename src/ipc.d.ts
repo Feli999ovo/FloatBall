@@ -105,6 +105,8 @@ export const commands = {
 	captureWindow: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_window", undefined, options),
 	shareSources: (options?: InvokeOptions) => __TAURI_INVOKE<Source_Serialize[]>("share_sources", undefined, options),
 	captureShared: (target: Target, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("capture_shared", { target }, options),
+	/**  自动提问：看一眼共享的内容有没有变（缩成 32×18 的灰度，不编码、不外传） */
+	shareProbe: (target: Target, options?: InvokeOptions) => __TAURI_INVOKE<SharePeek>("share_probe", { target }, options),
 	openScreenPrivacy: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_screen_privacy", undefined, options),
 	/**  卡片的毛玻璃底图（见 capture::backdrop_at）。拿不到就返回空，前端用不透明的底。 */
 	backdrop: (px: number, py: number, x: number, y: number, w: number, h: number, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("backdrop", { px, py, x, y, w, h }, options),
@@ -764,6 +766,14 @@ export type Sel_Serialize = {
 	tr: string,
 	/**  不在这些应用里出现（按应用名或程序文件名匹配，不分大小写） */
 	apps: string[],
+};
+
+export type SharePeek = {
+	sig: number[],
+	x: number,
+	y: number,
+	w: number,
+	h: number,
 };
 
 export type Skill = Skill_Serialize | Skill_Deserialize;

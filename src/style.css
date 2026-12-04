@@ -49,10 +49,16 @@ body:not(.collapsed) .cap { opacity: 1; transition: opacity 0.1s; }
 /* ───────── 小球 ───────── */
 #orb { position: relative; z-index: 2; width: var(--orb); height: var(--orb); flex: none; border-radius: 50%; outline: none; cursor: grab; touch-action: none; }
 #orb:focus-visible { box-shadow: 0 0 0 3px rgba(169, 156, 255, 0.7); }
-.share-arc { display: none; position: absolute; inset: -4px; border: 2px solid transparent; border-top-color: #FFF1DC; border-radius: 50%; pointer-events: none; }
-#orb.sharing .share-arc { display: block; animation: share-arc 8s linear infinite; }
-body.calm #orb.sharing .share-arc { animation: none; }
+/* 共享中的光弧（照原型 .x-sharc）：96px 的球外 108px 的圈，按球的大小等比；12 秒转一圈，淡入淡出 .45s，展开成胶囊时藏起来 */
+.share-arc { position: absolute; left: 50%; top: 50%; width: calc(var(--orb) * 1.125); height: calc(var(--orb) * 1.125); margin: calc(var(--orb) * -0.5625) 0 0 calc(var(--orb) * -0.5625);
+  overflow: visible; fill: none; stroke: none; pointer-events: none; opacity: 0; transition: opacity 0.45s; animation: share-arc 12s linear infinite; filter: drop-shadow(0 0 3px rgba(255, 240, 215, 0.9)); }
+#orb.sharing .share-arc { opacity: 1; }
+body:not(.collapsed) #orb .share-arc { opacity: 0; }
+body.calm .share-arc { animation: none; }
+@media (prefers-reduced-motion: reduce) { .share-arc { animation: none; } }
 @keyframes share-arc { to { transform: rotate(360deg); } }
+/* 自动提问的回答前的小签（照原型 .x-shauto） */
+.shauto { align-self: flex-start; width: max-content; margin: 8px 0 2px; padding: 2px 8px; border-radius: 100px; font-size: 12px; line-height: 1.3; color: #fff1dc; background: rgba(255, 241, 220, 0.12); }
 .float, .breath { width: 100%; height: 100%; position: relative; }
 .float { animation: float 4.8s ease-in-out infinite; }
 .breath { animation: breath 3.6s ease-in-out infinite; transition: transform 0.4s var(--spring); }

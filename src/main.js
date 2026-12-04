@@ -16,6 +16,7 @@ import { initRoutineForm } from "./app/routine-form.js";
 import { initRoutines } from "./app/routines.js";
 import { initSelection } from "./app/selection.js";
 import { initSend } from "./app/send.js";
+import { cap, initShareCap } from "./app/sharecap.js";
 import { initStartup } from "./app/startup.js";
 import { ask, initState, mutable, orb, S } from "./app/state.js";
 import { initTasks, pendingCards } from "./app/tasks.js";
@@ -49,6 +50,7 @@ initAgents();
 initApproval();
 initInput();
 initAttach();
+initShareCap();
 initHistory();
 initMonitors();
 initSelection();
@@ -62,6 +64,7 @@ if (window.__mock) {
     S,
     ask,
     askTmp,
+    cap,
     collapse,
     expand,
     goConv,

@@ -1,0 +1,53 @@
+/* 共享控制胶囊窗口：样式照原型 .x-shpill / .x-shseg / .x-shpop（design-reference/index.html）。
+   窗口本身透明，比胶囊大出一圈放影子；胶囊、浮窗的位置由小球窗口算好发过来（left / top）。 */
+:root{--r-pill:100px;--type-caption:400 12px/1.3 var(--sans);--type-small:400 14px/1.3 var(--sans);--type-label:500 14px/1.3 var(--sans);
+  --ease-out:cubic-bezier(.23,1,.32,1);
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;font-family:var(--sans);user-select:none;-webkit-user-select:none}
+/* 原型 .x-glassy：rgba(14,12,40,.58) 的墨层盖在模糊过的桌面上。网页透不过窗口看桌面，
+   所以和对话卡片一样：拿到截下来模糊好的桌面底图就垫在墨层下面（--bd），拿不到就用卡片同款不透明的底 */
+.x-glassy{isolation:isolate;background:linear-gradient(180deg,rgba(34,30,58,.94),rgba(23,20,42,.95));
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.25),0 18px 44px rgba(0,0,0,.42);color:#fff}
+.x-glassy::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;opacity:0;
+  background:linear-gradient(rgba(14,12,40,var(--tint,.58)),rgba(14,12,40,var(--tint,.58))),var(--bd,none) var(--bd-pos,0 0)/var(--bd-size,auto) no-repeat}
+body.glassy .x-glassy{background:none}
+body.glassy .x-glassy::before{opacity:1}
+
+/* 共享药丸：球旁（离边远的一侧）；胶囊展开时移到屏幕上方中间 */
+.x-shpill{position:absolute;left:0;top:0;z-index:8;display:flex;align-items:center;gap:4px;width:max-content;padding:4px 4px 4px 12px;border-radius:var(--r-pill);font:var(--type-small);white-space:nowrap;
+  opacity:0;transition:opacity .2s}
+body.in .x-shpill{opacity:1}
+.x-shpill-t{display:inline-flex;align-items:center;gap:6px;margin-right:4px;font-variant-numeric:tabular-nums;max-width:260px;overflow:hidden;text-overflow:ellipsis}
+.x-shpill-t::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:#ff8a6b;box-shadow:0 0 8px 1px rgba(255,138,107,.75);animation:x-shdot 1.8s ease-in-out infinite}
+.x-shpill.x-shpause .x-shpill-t{color:rgba(255,255,255,.7)}
+.x-shpill.x-shpause .x-shpill-t::before{background:rgba(255,255,255,.5);box-shadow:none;animation:none}
+.x-shpill button{min-height:30px;padding:0 10px;border:0;border-radius:var(--r-pill);background:rgba(255,255,255,.1);color:#fff;font:var(--type-caption);cursor:pointer}
+.x-shpill button:hover{background:rgba(255,255,255,.2)}
+.x-shpill button:focus-visible{outline:2px solid rgba(255,241,220,.8);outline-offset:1px}
+.x-shpill button[data-a=stop]{background:rgba(255,255,255,.9);color:#17142A}
+@keyframes x-shdot{50%{opacity:.45}}
+.x-shseg{display:inline-flex;gap:2px;padding:2px;margin-right:2px;border-radius:var(--r-pill);background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.x-shpill .x-shseg button{min-height:26px;padding:0 9px;background:none;color:rgba(255,255,255,.72)}
+.x-shpill .x-shseg button:hover{background:rgba(255,255,255,.12);color:#fff}
+.x-shpill .x-shseg button[aria-checked=true]{background:rgba(255,241,220,.2);color:#FFF1DC;box-shadow:inset 0 0 0 1px rgba(255,241,220,.45)}
+
+/* 「自动提问」指令小浮窗：药丸上方 */
+.x-shpop{position:absolute;left:0;top:0;z-index:9;width:300px;padding:12px;border-radius:16px;opacity:0;transition:opacity .16s var(--ease-out)}
+.x-shpop[hidden]{display:none}
+.x-shpop.on{opacity:1}
+.x-shpop label{display:block;margin-bottom:5px;font:var(--type-small);color:rgba(255,255,255,.72)}
+.x-in{display:block;width:100%;height:38px;padding:0 10px;border:0;border-radius:10px;outline:none;color:#FFF1DC;caret-color:#FFF1DC;font:var(--type-label);
+  background:rgba(10,8,32,.45);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+.x-in::placeholder{color:rgba(255,241,220,.45)}
+.x-in:focus{box-shadow:inset 0 0 0 1px rgba(255,255,255,.4)}
+.x-shpop textarea.x-in{min-height:60px;padding-top:8px;resize:none;user-select:text;-webkit-user-select:text}
+.x-shpk-help{display:block;margin-top:5px;font:var(--type-caption);color:rgba(255,255,255,.6)}
+.x-wf{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:10px}
+.x-sb{flex:0 0 auto;min-height:38px;padding:0 12px;border:0;border-radius:10px;cursor:pointer;color:#fff;font:var(--type-label);white-space:nowrap;
+  background:rgba(10,8,32,.4);box-shadow:inset 0 0 0 1px rgba(255,255,255,.26)}
+.x-sb:hover{background:rgba(60,52,120,.55)}
+.x-sb:active{transform:scale(.97)}
+.x-pri{background:rgba(255,255,255,.92);color:#17142A;box-shadow:none}
+.x-pri:hover{background:#fff}
+@media (prefers-reduced-motion:reduce){.x-shpill-t::before{animation:none}}
