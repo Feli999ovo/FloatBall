@@ -1,10 +1,17 @@
 import { errorMessage, isScreenPermission } from "../error-message.js";
-import { mood } from "./orb.js";
-import { peekBox, showPeek } from "./peek.js";
-import { $, appWin, ask, invoke, orb, S, T } from "./state.js";
+import { msgsEl } from "./appearance.js";
+import { scrollEnd, updateEmpty } from "./conversation.js";
+import { autosize } from "./input.js";
+import { feedLook, mood, swallowFx } from "./orb.js";
+import { hidePeek, peekBox, showPeek } from "./peek.js";
+import { send } from "./send.js";
+import { $, appWin, ask, invoke, listen, orb, S, T } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
-import { expand, focusAsk } from "./window.js";
+import { collapse, expand, focusAsk } from "./window.js";
+
+// 原型截屏提问「问问它」之后输入框的提示语
+const SHOT_PH = "问点什么…关于这张截图";
 
 export let SHARE_MS, sharingConvs, shareList, shareStatus, shareSettings, sharePicker;
 
@@ -12,7 +19,15 @@ export let SHARE_MS, sharingConvs, shareList, shareStatus, shareSettings, shareP
 export function renderAttach() {
   const box = $("#attach");
   box.innerHTML = "";
+  let chips = 0;
   S.attach.forEach((a, i) => {
+    const drop = () => {
+      S.attach.splice(i, 1);
+      renderAttach();
+    };
+    // 截屏提问的截图不占胶囊（288 宽放不下）：照原型 afterShot 放进对话里，等你写问题（见 shotStage）
+    if (a.kind === "image" && a.label) return;
+    chips++;
     const c = document.createElement("div");
     c.className = "chip";
     if (a.kind === "image") {
@@ -28,18 +43,99 @@ export function renderAttach() {
     x.type = "button";
     x.textContent = "×";
     x.setAttribute("aria-label", "移除");
-    x.onclick = () => {
-      S.attach.splice(i, 1);
-      renderAttach();
-    };
+    x.onclick = drop;
     c.appendChild(x);
     box.appendChild(c);
   });
-  box.hidden = S.attach.length === 0;
-  if (!S.attach.some((a) => a.kind === "file")) ask.placeholder = "问点什么";
+  box.hidden = chips === 0;
+  shotStage();
+  if (!S.attach.some((a) => a.kind === "file"))
+    ask.placeholder = S.attach.some((a) => a.kind === "image" && a.label) ? SHOT_PH : "问点什么";
+}
+
+// 截图小卡（原型 shotChip）先摆在对话末尾，发出问题时换成带问题的那条消息；× 不要这张截图
+function shotStage() {
+  document.querySelectorAll(".m.user.stage").forEach((e) => e.remove());
+  const i = S.attach.findIndex((a) => a.kind === "image" && a.label);
+  if (i >= 0) {
+    const a = S.attach[i],
+      el = document.createElement("div"),
+      c = document.createElement("span"),
+      q = document.createElement("span"),
+      im = document.createElement("img"),
+      t = document.createElement("span"),
+      x = document.createElement("button");
+    el.className = "m user stage";
+    c.className = "x-grab-q";
+    q.className = "x-grab-qi";
+    im.src = a.url;
+    im.alt = "";
+    t.textContent = a.label;
+    c.title = a.label;
+    x.type = "button";
+    x.className = "x-grab-x";
+    x.textContent = "×";
+    x.setAttribute("aria-label", "不要这张截图");
+    x.onclick = () => {
+      S.attach.splice(S.attach.indexOf(a), 1);
+      renderAttach();
+    };
+    q.appendChild(im);
+    c.append(q, t, x);
+    el.appendChild(c);
+    msgsEl.appendChild(el);
+    scrollEnd();
+  }
+  updateEmpty();
+}
+
+// 截屏提问（原型 openGrab）：先收成小球（原型 grabPrep），Rust 截屏，铺满屏幕的选区窗口里框选，球留在遮罩下面一起变暗；
+// 选好后缩略图飞进小球（grab:feed 时张嘴），飞完发 grab:done 回来（见 initAttach）
+export async function startGrab() {
+  if (S.sending) return;
+  try {
+    hidePeek().catch(() => {});
+    if (S.open) await collapse();
+    await invoke("grab_start");
+  } catch (e) {
+    if (isScreenPermission(e)) await sharePermission();
+    else {
+      await expand("chat");
+      toastErr(e);
+    }
+  }
+}
+
+let swallowing = null,
+  swallowAt = null;
+// 选区选好了：截图放进输入框（标签「截图 宽×高」，单击窗口时是「窗口 · 标题」）。
+// 问问它：等你写问题；提取文字 / 翻译：直接发出去（原型 afterShot）
+async function grabDone({ url, act, w, h, title, fly }) {
+  const label = title ? "窗口 · " + title : `截图 ${w}×${h}`;
+  // 吞下去了：等大口吞、消化、打嗝放完再打开对话（原型 afterShot 在 swallow 开始后 1950 毫秒）
+  if (fly) {
+    const t0 = swallowAt || performance.now();
+    await (swallowing || Promise.resolve());
+    swallowing = swallowAt = null;
+    await new Promise((r) => setTimeout(r, Math.max(0, 1950 - (performance.now() - t0))));
+  }
+  S.attach = S.attach.filter((a) => a.kind !== "image");
+  S.attach.push({ kind: "image", url, label });
+  renderAttach();
+  await expand("chat");
+  if (S.cfg?.lead_vision === false) toast("当前模型设置为不支持图片，截图不会发给它（设置里可改）");
+  if (act === "ocr" || act === "tr") {
+    ask.value = act === "ocr" ? "提取文字" : "翻译成英文";
+    autosize();
+    send();
+    return;
+  }
+  mood("listen");
+  ask.focus();
 }
 
 export async function captureAsk(command = "capture_screen") {
+  if (command === "capture_screen") return startGrab();
   const conv = S.conv;
   if (S.sending) return;
   try {
@@ -158,6 +254,15 @@ export async function toggleShare() {
 }
 
 export function initAttach() {
+  listen("grab:done", ({ payload }) => grabDone(payload));
+  // 缩略图正飞过来：变大睁圆眼等着（原型 startFeed），眼睛跟着缩略图（选区窗口每帧发它离球心多远）；
+  // 换成小卡片往球心飞时开始吞（原型 swallow）
+  listen("grab:feed", () => mood("feed"));
+  listen("grab:look", ({ payload }) => orb.className.includes("s-feed") && feedLook(payload));
+  listen("grab:swallow", () => {
+    swallowAt = performance.now();
+    swallowing = swallowFx();
+  });
   SHARE_MS = 10 * 60 * 1000;
   sharingConvs = new Map();
   shareList = $("#shareList");
@@ -171,13 +276,21 @@ export function initAttach() {
     const p = e.payload;
     if (p.type === "enter" || p.type === "over") {
       if (!orb.className.includes("s-feed")) mood("feed");
+      // 眼睛盯着拖进来的文件（位置是窗口里的物理像素）
+      const r = orb.getBoundingClientRect(),
+        k = devicePixelRatio || 1;
+      if (p.position)
+        feedLook({ dx: p.position.x / k - (r.left + r.width / 2), dy: p.position.y / k - (r.top + r.height / 2) });
       return;
     }
     if (p.type === "leave") {
+      feedLook(null);
       mood("idle");
       return;
     }
     if (p.type === "drop") {
+      feedLook(null);
+      const fed = orb.className.includes("s-feed");
       let n = 0;
       for (const path of p.paths || []) {
         try {
@@ -188,6 +301,7 @@ export function initAttach() {
           toastErr(err);
         }
       }
+      if (n && fed) await swallowFx(); // 吞一口（原型 swallow）再放进附件
       renderAttach();
       if (n) {
         mood("done", 1200);

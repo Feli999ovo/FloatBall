@@ -13,6 +13,14 @@
   --pad: 12px;
   --orb: 72px;
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  /* 原型 hark.css 的字号令牌（type-small 14、caption 12、label 14 中粗，行高 1.3）。以前只在 .x-tw / .x-plan 里定义，
+     任务页、交给终端等处的 font: var(--type-caption) 在别处落空，退成继承的 14px */
+  --ff: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --type-small: 400 14px/1.3 var(--ff);
+  --type-caption: 400 12px/1.3 var(--ff);
+  --type-label: 500 14px/1.3 var(--ff);
+  --weight-medium: 500;
+  --r-pill: 100px;
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
   font-size: 14px;
   color: var(--txt);
@@ -188,9 +196,52 @@ body.collapsed #orb[data-prog-n]:not(.s-sleep) .prog-n { opacity: 1; }
 html.calm #orb[data-prog="spin"] .prog { animation: none; }
 html.calm #orb[data-prog="spin"] .prog-v { stroke-dashoffset: 50; }
 @media (prefers-reduced-motion: reduce) { .s-wait .eye, body.collapsed #orb.s-wait .breath::before, .s-confirm .amb, .s-confirm .breath { animation: none; } }
-/* 喂文件（拖进来） */
-.s-feed .breath { transform: scale(1.14); animation: none; }
-.s-feed .eye { height: 24px; top: 22px; box-shadow: 0 0 16px var(--eye-glow), 0 0 4px #fff; }
+/* 拖文件进来（照原型的「喂文件」：兴奋 → 吸入 → 大口吞 → 消化 → 打嗝；feed.js 切换 s-feed / gulp / eat / digest / happy）。
+   原型的球 96 像素、脸按 80 单位画；这里球 72、脸按 72 单位画：球上的尺寸 ×0.75，脸上的 ×0.9，时长和曲线照搬 */
+body.collapsed #orb.s-feed .breath { animation: none; transform: scale(1.25); transition: transform 0.45s cubic-bezier(0.3, 1.9, 0.5, 1); }
+body.collapsed #orb.s-feed .float::before, body.collapsed #orb.s-feed .float::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 50%; pointer-events: none;
+  border: 1.5px solid rgba(255, 226, 190, 0.75); box-shadow: 0 0 13.5px rgba(255, 190, 140, 0.7), inset 0 0 10.5px rgba(255, 190, 140, 0.45); animation: feed-ripple 1.6s ease-out infinite; }
+body.collapsed #orb.s-feed .float::after { animation-delay: 0.8s; }
+/* 涟漪放到 2.4 倍：平时 .float 只留 1.4 倍的边（贴边时裁掉屏幕外那半边），喂食时放开 */
+body.collapsed #orb.s-feed:not(.docked) .float { clip-path: inset(-100% -100% -100% -100% round 0); }
+@keyframes feed-ripple { 0% { transform: scale(1.1); opacity: 0.9; } 100% { transform: scale(2.4); opacity: 0; } }
+/* 睁圆眼、更亮 */
+.s-feed .eye { width: 14.4px; height: 14.4px; top: 26.1px; box-shadow: 0 0 16.2px var(--eye-glow), 0 0 7.2px var(--eye-glow), 0 0 1.8px #fff; }
+.s-feed .eye.l { left: 18.9px; } .s-feed .eye.r { left: 38.7px; }
+/* 大口吞：球先压扁再拉长回弹；眼睛眯成 >< */
+body.collapsed #orb.gulp .breath { animation: feed-gulp 0.8s ease-out; }
+@keyframes feed-gulp { 0% { transform: scale(1.25); } 22% { transform: scale(1.35, 0.7); } 48% { transform: scale(0.85, 1.2); } 66% { transform: scale(1.1, 0.92); } 82% { transform: scale(0.97, 1.04); } 100% { transform: scale(1); } }
+#orb.gulp .eye { width: 8.1px; height: 8.1px; top: 27.9px; animation: none; background: none; border: solid var(--c); border-width: 2.7px 2.7px 0 0; border-radius: 1.8px;
+  box-shadow: none; filter: drop-shadow(0 0 3.6px var(--eye-glow)); transform: rotate(45deg); }
+#orb.gulp .eye.r { transform: rotate(-135deg); }
+/* 吞下去的文件影子打着转变小，碎屑绕圈散开 */
+.gut, .dig { position: absolute; border-radius: 50%; overflow: hidden; pointer-events: none; }
+.gut { inset: 7.5px; }
+.gut .ghost, .gut i { position: absolute; left: 50%; top: 50%; opacity: 0; }
+.gut .ghost { width: 18px; height: 22.5px; margin: -11.25px 0 0 -9px; border-radius: 3.75px; background: rgba(255, 255, 255, 0.3);
+  box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.55), 0 0 9px rgba(255, 214, 170, 0.6); }
+.gut i { width: 3px; height: 3px; margin: -1.5px; border-radius: 50%; background: #fff4e0; box-shadow: 0 0 4.5px rgba(255, 212, 150, 0.95); }
+#orb.eat .gut .ghost { animation: feed-ghost 0.55s ease-in forwards; }
+@keyframes feed-ghost { 0% { opacity: 0.75; transform: rotate(18deg); } 45% { opacity: 0.6; transform: rotate(-6deg) scale(0.95); } 100% { opacity: 0; transform: rotate(30deg) scale(0.3); filter: blur(2.25px); } }
+#orb.eat .gut i { animation: feed-pt 0.75s ease-out 0.3s forwards; }
+@keyframes feed-pt { 0% { opacity: 1; transform: rotate(var(--a)) translateX(1.5px) scale(1.3); } 60% { opacity: 0.9; } 100% { opacity: 0; transform: rotate(calc(var(--a) + 320deg)) translateX(var(--r)) scale(0.4); } }
+/* 消化：几颗光点往上冒；眯眼笑，头顶冒个嗝 */
+.dig { inset: 12px; }
+.dig b { position: absolute; bottom: 6px; width: 3.75px; height: 3.75px; border-radius: 50%; background: #fff4e0; box-shadow: 0 0 6px rgba(255, 212, 150, 0.95), 0 0 2.25px #fff; opacity: 0; }
+#orb.digest .dig b { animation: feed-dig 0.45s ease-out forwards; }
+@keyframes feed-dig { 0% { opacity: 0; transform: translateY(0) scale(0.6); } 25% { opacity: 1; } 100% { opacity: 0; transform: translateY(-30px) scale(1.1); } }
+#orb.happy .eye { opacity: 0; transform: scale(0.3); }
+#orb.happy .arc { opacity: 1; }
+.burp { position: absolute; left: 50%; top: -4.5px; width: 8.25px; height: 8.25px; margin-left: -4.125px; border-radius: 50%; pointer-events: none; opacity: 0;
+  border: 1.125px solid rgba(255, 255, 255, 0.85); background: radial-gradient(circle at 35% 35%, #fff 0 18%, rgba(255, 255, 255, 0.12) 45%); }
+#orb.happy .burp { animation: feed-burp 0.45s ease-out forwards; }
+@keyframes feed-burp { 0% { opacity: 0; transform: translateY(6px) scale(0.3); } 60% { opacity: 1; transform: translateY(-10.5px) scale(1); } 100% { opacity: 0; transform: translateY(-15px) scale(1.8); } }
+/* 吞完眼睛直接回原位，不弹回去 */
+.face.snap > * { transition: none !important; }
+/* 本分支（截屏提问）：收起时窗口只有 96，放不下 2.4 倍的涟漪 —— 只在窗口扩成方块（#80 的 body.feeding）时画；
+   截屏提问的涟漪由铺满屏幕的选区窗口画在球的周围（grab.css .x-grab-rip） */
+body.collapsed:not(.feeding) #orb.s-feed .float::before, body.collapsed:not(.feeding) #orb.s-feed .float::after { content: none; }
+body.collapsed:not(.feeding) #orb.s-feed:not(.docked) .float { clip-path: inset(-20% -20% -20% -20% round 0); }
 /* 睡觉 */
 .s-sleep .eye { height: 3px; top: 34px; opacity: 0.75; }
 .s-sleep .breath { animation: breath 6s ease-in-out infinite; }
@@ -313,13 +364,13 @@ body:not(.collapsed) #orb.tmp .eye { box-shadow: 0 0 5px rgba(232, 238, 255, 0.6
 .seg button:hover { color: #fff; }
 .seg button[aria-selected="true"] { background: rgba(255, 255, 255, 0.2); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25); }
 .seg .badge { margin-left: 4px; padding: 0 5px; border-radius: 99px; background: var(--eye); color: var(--ink); font-size: 10.5px; font-weight: 700; }
-#tasks { flex: 1; overflow-y: auto; padding: 8px 8px 12px; display: flex; flex-direction: column; gap: 2px; }
+#tasks { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 2px 8px 10px; display: flex; flex-direction: column; }
 #tasks .none { margin: auto; padding-bottom: 30px; font-size: 13px; color: var(--mut); }
-.tk { padding: 7px 10px 9px; border-radius: 12px; font-size: 13px; }
-.tk:hover { background: rgba(255, 255, 255, 0.06); }
+.tk { position: relative; flex: none; min-width: 0; padding: 6px 10px 8px; border-radius: 12px; font: var(--type-small); }
+.tk:hover, .tk:focus-within { background: rgba(255, 255, 255, 0.08); }
 .tk[data-st="done"] { cursor: pointer; }
-.tk .row { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.tk .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk .row { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.tk .name { flex: 1; min-width: 0; font-weight: var(--weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk[data-st="done"] .name { opacity: 0.75; }
 .tk .when { flex: none; font-size: 12px; color: var(--mut); font-variant-numeric: tabular-nums; }
 .tk .ok { color: var(--ok); }
@@ -337,8 +388,8 @@ body:not(.collapsed) #peek { display: none; }
 .view[hidden] { display: none; }
 
 #msgs { flex: 1; overflow-y: auto; padding: 14px 16px 8px; display: flex; flex-direction: column; gap: 12px; user-select: text; -webkit-user-select: text; }
-#msgs::-webkit-scrollbar, #histList::-webkit-scrollbar, .form::-webkit-scrollbar { width: 6px; }
-#msgs::-webkit-scrollbar-thumb, #histList::-webkit-scrollbar-thumb, .form::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 3px; }
+#msgs::-webkit-scrollbar, #histList::-webkit-scrollbar, .form::-webkit-scrollbar, #tasks::-webkit-scrollbar { width: 6px; }
+#msgs::-webkit-scrollbar-thumb, #histList::-webkit-scrollbar-thumb, .form::-webkit-scrollbar-thumb, #tasks::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 3px; }
 .m { max-width: 100%; line-height: 1.6; word-wrap: break-word; overflow-wrap: anywhere; }
 .m.user { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 16px 16px 4px 16px; background: rgba(169, 156, 255, 0.2); white-space: pre-wrap; }
 .m.user img { display: block; max-width: 180px; border-radius: 8px; margin-bottom: 6px; }
@@ -702,19 +753,28 @@ body:not(.collapsed) #vcBub, body:not(.collapsed) #vcRip { display: none; }
 .x-plan ~ .txt.cursor:empty, .x-ap ~ .txt.cursor:empty { display: none; }
 
 /* 任务页分组 + 定时任务（B5，照原型 .x-hg / .x-rt / .x-rd） */
-#tasks .hg { margin: 10px 8px 4px; font: var(--type-caption); color: rgba(255, 255, 255, 0.6); }
-#tasks .hg:first-child { margin-top: 2px; }
-.tk.rt { cursor: default; }
-.tk.rt .name { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 4px; }
+#tasks .hg { flex: none; margin: 10px 8px 4px; font: var(--type-caption); color: rgba(255, 255, 255, 0.6); }
+/* 照原型 .x-rt：整行可点开详情，名字是键盘可达的开关；悬停时右边出「立即运行 / 删除」 */
+.tk.rt { cursor: pointer; }
+.tk.rt .name { flex: 1; min-height: 24px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: var(--weight-medium); line-height: 24px; text-align: left; cursor: pointer; border-radius: 4px; }
 .tk.rt .name:focus-visible { outline: 2px solid rgba(255, 241, 220, 0.7); outline-offset: 2px; }
-.tk.rt .rts { margin: 2px 0 0; font: var(--type-caption); color: rgba(255, 255, 255, 0.6); }
-.tk.rt.off .name, .tk.rt.off .rts { opacity: 0.55; }
-.tk .x-sw { position: relative; flex: 0 0 auto; width: 44px; height: 26px; margin: -3px -4px -3px 0; padding: 0; border: 0; background: none; cursor: pointer; }
-.tk .x-sw::before { content: ""; position: absolute; left: 5px; top: calc(50% - 10px); width: 34px; height: 20px; border-radius: 99px; background: rgba(255, 255, 255, 0.18); transition: background 0.2s; }
-.tk .x-sw::after { content: ""; position: absolute; left: 7px; top: calc(50% - 8px); width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 0.2s var(--spring, ease); }
+.tk.rt .rts { margin: -4px 0 0; font: var(--type-caption); color: rgba(255, 255, 255, 0.6); }
+.tk.rt.off .name, .tk.rt.off .rts { opacity: 0.45; }
+.tk .tka { display: none; flex: none; gap: 2px; }
+.tk:hover .tka, .tk:focus-within .tka { display: flex; }
+@media (hover: none) { .tk .tka { display: flex; } }
+.tk .tka button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: none; color: rgba(255, 255, 255, 0.85); font: 400 15px/1.3 var(--ff); cursor: pointer; }
+.tk .tka button:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.tk .tka svg { width: 14px; height: 14px; fill: currentColor; stroke: none; }
+/* 开关：原型 .x-sw 原样（44×30，磨砂轨道 + 渐变圆钮） */
+.tk .x-sw { position: relative; flex: none; width: 44px; height: 30px; padding: 0; border: 0; background: none; cursor: pointer; }
+.tk .x-sw::before { content: ""; position: absolute; left: 5px; top: calc(50% - 10px); width: 34px; height: 20px; border-radius: var(--r-pill); background: rgba(255, 255, 255, 0.12); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28), inset 0 1px 2px rgba(0, 0, 0, 0.2); backdrop-filter: blur(6px); transition: background 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+.tk .x-sw::after { content: ""; position: absolute; left: 7px; top: calc(50% - 8px); width: 16px; height: 16px; border-radius: 50%; background: linear-gradient(180deg, #fff, rgba(255, 255, 255, 0.75)); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1); }
 .tk .x-sw[aria-checked="true"]::before { background: rgba(120, 220, 150, 0.5); }
 .tk .x-sw[aria-checked="true"]::after { transform: translateX(14px); }
+.tk .x-sw:disabled { opacity: 0.4; cursor: default; }
 .tk .x-sw:focus-visible { outline: 2px solid rgba(255, 241, 220, 0.7); outline-offset: 0; border-radius: 99px; }
+@media (prefers-reduced-motion: reduce) { .tk .x-sw::before, .tk .x-sw::after { transition: none; } }
 #tasks .rd { margin: 8px 0 2px; padding: 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); cursor: default; }
 #tasks .rd .rth { margin: 0 0 8px; font: var(--type-label); color: #FFF1DC; }
 #tasks .rd dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 12px; margin: 0; font: var(--type-caption); align-items: center; }
@@ -745,10 +805,12 @@ body:not(.collapsed) #vcBub, body:not(.collapsed) #vcRip { display: none; }
 #tasks .pending-row { display: block; width: 100%; min-height: 30px; padding: 4px 9px; border: 1px solid rgba(255, 215, 160, 0.22); background: rgba(255, 215, 160, 0.08); color: #FFF1DC; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #tasks .rtadd { align-self: flex-start; margin: 4px 8px 0; padding: 4px 10px; border: 1px dashed rgba(255, 255, 255, 0.28); border-radius: 8px; background: none; color: rgba(255, 241, 220, 0.85); font: var(--type-caption); cursor: pointer; }
 #tasks .rtadd:hover, #tasks .rtadd:focus-visible { background: rgba(255, 255, 255, 0.06); outline: none; border-color: rgba(255, 241, 220, 0.6); }
-#tasks .rnote { margin: 6px 8px 0; font: var(--type-caption); color: rgba(255, 255, 255, 0.45); }
+#tasks .rnote { flex: none; margin: 6px 10px 2px; font: var(--type-caption); color: rgba(255, 255, 255, 0.6); }
 
 /* 交给终端（B4，照原型 #ho / .x-ar）：卡片只有 260 高，每项一行、标签在左；说明收成一句摘要，按钮固定在底下 */
 #card.ho .ctab, #card.ho > header { display: none; }
+/* 任务页：原型 .x-taskon 把对话的标题栏（新对话 / 历史 / ⋯）整个收起，只留「对话 | 任务」 */
+#card.task > header { display: none; }
 .skill-draft .vh { padding: 10px 16px 4px; }
 .skill-fields { min-height: 0; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 3px 16px 8px; }
 .skill-fields label { display: grid; gap: 3px; font-size: 12px; }
@@ -780,3 +842,12 @@ body:not(.collapsed) #vcBub, body:not(.collapsed) #vcRip { display: none; }
 #vHo .x-sw[aria-checked="true"]::before { background: rgba(120, 220, 150, 0.5); }
 #vHo .x-sw[aria-checked="true"]::after { transform: translateX(14px); }
 #vHo .x-sw:focus-visible { outline: 2px solid rgba(255, 241, 220, 0.7); border-radius: 99px; }
+
+/* 截屏提问的截图小卡（原型 .x-grab-q / .x-grab-qi / .x-grab-qt 原样，缩略图用 img 铺满） */
+.x-grab-q { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 4px 10px 4px 4px; border-radius: 10px; background: rgba(10, 8, 32, 0.35); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); font: var(--type-small); }
+.x-grab-q > span:not(.x-grab-qi) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.x-grab-x { flex: none; width: 20px; height: 20px; margin: 0 -4px 0 -2px; padding: 0; border: 0; border-radius: 6px; background: none; color: rgba(255, 255, 255, 0.6); font: 400 14px/1 var(--ff); }
+.x-grab-x:hover { color: #fff; background: rgba(255, 255, 255, 0.12); }
+.x-grab-qi { flex: none; display: grid; place-items: center; width: 40px; height: 30px; border-radius: 6px; overflow: hidden; background: rgba(255, 255, 255, 0.1); }
+.m.user .x-grab-qi img { display: block; width: 100%; height: 100%; max-width: none; margin: 0; border-radius: 0; object-fit: contain; }
+.x-grab-qt { display: block; margin-top: 6px; }

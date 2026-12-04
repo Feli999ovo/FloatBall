@@ -21,7 +21,8 @@ export function showView(v) {
   $("#vHo").hidden = v !== "ho";
   $("#vShare").hidden = v !== "share";
   $("#vSkill").hidden = v !== "skill";
-  $("#card").classList.toggle("ho", v === "ho" || v === "skill"); // 交给终端打开时把「对话 | 任务」和标题栏让给面板：卡片只有 260 高
+  $("#card").classList.toggle("ho", v === "ho" || v === "skill");
+  $("#card").classList.toggle("task", v === "task"); // 原型 .x-taskon：任务页收起对话标题栏 // 交给终端打开时把「对话 | 任务」和标题栏让给面板：卡片只有 260 高
   $("#histBtn").setAttribute("aria-pressed", v === "hist");
   if (v === "hist") loadHistory();
   if (v === "task") {

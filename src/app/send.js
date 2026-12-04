@@ -52,7 +52,7 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary }) {
     } catch {}
   }
   if (conv.msgs.length === 1) {
-    conv.title = text.slice(0, 24) || "截图提问";
+    conv.title = text.slice(0, 24) || attach.find((a) => a.label)?.label || "截图提问";
     if (conv === S.conv) $("#title").textContent = conv.title;
   }
   run(shared ? buildContent(text, shown) : undefined, conv, plan);

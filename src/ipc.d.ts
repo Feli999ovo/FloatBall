@@ -103,6 +103,26 @@ export const commands = {
 	forgetMemory: (agent: string, id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("forget_memory", { agent, id }, options),
 	captureScreen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_screen", undefined, options),
 	captureWindow: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_window", undefined, options),
+	/**
+	 *  截屏提问：截下鼠标所在的整块屏幕（小球不在图里，用来裁），铺满屏幕的「grab」窗口压暗屏幕让用户框选（单击窗口截整个窗口），
+	 *  球照原型留在遮罩下面一起变暗。Windows 先露出窗口、截图随后垫上（grab_start_live）；其他系统先截好再露出（grab_start_shot）。
+	 *  页面准备好后调 grab_shown 才露出窗口；选好调 grab_fly（缩略图飞向小球）再调 grab_finish，Esc / 右键调 grab_cancel。
+	 */
+	grabStart: (options?: InvokeOptions) => __TAURI_INVOKE<null>("grab_start", undefined, options),
+	/**  选区页面画好截图了：露出窗口、拿焦点（Esc 才收得到） */
+	grabShown: (options?: InvokeOptions) => __TAURI_INVOKE<void>("grab_shown", undefined, options),
+	/**
+	 *  点了「问问它 / 提取文字 / 翻译」：先裁好（返回给页面做飞向小球的缩略图），小球回来张嘴等着（原型 shoot → startFeed）；
+	 *  选区窗口这时不再接鼠标，页面把底图去掉、只剩飞的缩略图，飞完调 grab_finish
+	 */
+	grabFly: (x: number | null, y: number | null, w: number | null, h: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("grab_fly", { x, y, w, h }, options),
+	/**
+	 *  选好了：按选区（逻辑像素）裁出来交给小球（飞过的就用 grab_fly 裁好的那张）。
+	 *  act：ask 问问它 / ocr 提取文字 / tr 翻译；title：单击的是窗口时它的标题
+	 */
+	grabFinish: (x: number | null, y: number | null, w: number | null, h: number | null, act: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("grab_finish", { x, y, w, h, act, title }, options),
+	/**  Esc、右键或点了「取消」：收起选区窗口，小球回来 */
+	grabCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("grab_cancel", undefined, options),
 	shareSources: (options?: InvokeOptions) => __TAURI_INVOKE<Source_Serialize[]>("share_sources", undefined, options),
 	captureShared: (target: Target, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("capture_shared", { target }, options),
 	openScreenPrivacy: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_screen_privacy", undefined, options),

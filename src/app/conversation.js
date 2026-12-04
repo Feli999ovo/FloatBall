@@ -219,7 +219,29 @@ export function addUserBubble(text, attach, conv = S.conv) {
   const el = document.createElement("div");
   el.className = "m user";
   for (const a of attach || []) {
-    if (a.kind === "image") {
+    if (a.kind === "image" && a.label) {
+      // 截屏提问的截图：原型 shotChip（40×30 缩略 + 「截图 宽×高」）
+      const c = document.createElement("span"),
+        q = document.createElement("span"),
+        i = document.createElement("img"),
+        t = document.createElement("span");
+      c.className = "x-grab-q";
+      q.className = "x-grab-qi";
+      i.src = a.url;
+      i.alt = "";
+      t.textContent = a.label;
+      q.appendChild(i);
+      c.append(q, t);
+      c.title = a.label;
+      el.appendChild(c);
+      if (text) {
+        const s = document.createElement("span");
+        s.className = "x-grab-qt";
+        s.textContent = text;
+        el.appendChild(s);
+        text = "";
+      }
+    } else if (a.kind === "image") {
       const i = document.createElement("img");
       i.src = a.url;
       i.alt = "截图";

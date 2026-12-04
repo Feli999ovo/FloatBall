@@ -63,6 +63,23 @@
         "visible": false,
         "visibleOnAllWorkspaces": true,
         "acceptFirstMouse": true
+      },
+      {
+        "label": "grab",
+        "title": "截屏提问",
+        "url": "grab.html",
+        "width": 800,
+        "height": 600,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false,
+        "visible": false,
+        "visibleOnAllWorkspaces": true,
+        "acceptFirstMouse": true
       }
     ],
     "security": {

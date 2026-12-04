@@ -4,6 +4,9 @@ import { renderTasks } from "./tasks.js";
 import { toast, toastErr } from "./toast.js";
 
 export let WK, rtNext, rtOpen, hm2, RT_ALLOW, rtComplete;
+// 原型 ICON.play
+const PLAY =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L8.5 4.64A1 1 0 0 0 7 5.5z"/></svg>';
 
 export function rtSched(r) {
   switch (r.every) {
@@ -92,18 +95,57 @@ export function rtRow(r) {
     e.stopPropagation();
     rtSave({ ...r, on: !r.on }, `${r.on ? "已关闭" : "已开启"}：${r.name}`);
   };
-  row.append(name, sw);
+  // 悬停时出「立即运行 / 删除」（原型 rtRow 的 .x-tka）。删除沿用详情里的「确认删除」，不一点就删
+  const acts = document.createElement("span");
+  acts.className = "tka";
+  [
+    [
+      PLAY,
+      "立即运行",
+      () => {
+        rtRun(r, "手动运行");
+        toast(`已开始：${r.name}`);
+      },
+    ],
+    [
+      "×",
+      "删除",
+      () => {
+        rtOpen = r.id;
+        r._edit = null;
+        r._del = true;
+        renderTasks();
+      },
+    ],
+  ].forEach(([h, l, f]) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.innerHTML = h;
+    b.title = l;
+    b.setAttribute("aria-label", `${l}「${r.name}」`);
+    b.onclick = (e) => {
+      e.stopPropagation();
+      f();
+    };
+    acts.appendChild(b);
+  });
+  row.append(name, acts, sw);
   const sub = document.createElement("p");
   sub.className = "rts";
   const status = rtComplete(r) ? "已完成" : !r.on ? "已关闭" : rtNext[r.id] ? "下次 " + rtWhen(rtNext[r.id]) : "";
   sub.textContent = rtSched(r) + (status ? " · " + status : "");
   d.append(row, sub);
   if (rtOpen === r.id) d.appendChild(r._edit ? rtForm(r._edit) : rtDetail(r));
-  name.onclick = () => {
+  // 名字是键盘可达的开关；点整行也能展开（原型 rtRow）
+  const tog = (e) => {
+    e.stopPropagation();
     rtOpen = rtOpen === r.id ? "" : r.id;
+    if (rtOpen !== r.id) r._del = false;
     mutable.rtFocus = "rtN" + r.id;
     renderTasks();
   };
+  name.onclick = tog;
+  d.onclick = tog;
   return d;
 }
 

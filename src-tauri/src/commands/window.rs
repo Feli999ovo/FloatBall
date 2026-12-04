@@ -44,8 +44,13 @@ pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
         .title("悬浮球设置")
         .inner_size(480.0, 600.0)
         .min_inner_size(440.0, 480.0)
-        .center();
-        #[cfg(any(windows, target_os = "macos"))]
+        .center()
+        // 先不显示：页面画好第一页和玻璃底图后自己 show（见 settings/startup.js 的 reveal）
+        .visible(false);
+        // Windows 不要系统阴影：有阴影时系统给无边框窗口画方角外框（Windows 11 是 8px 圆角），盖不住页面照原型画的 20px 圆角
+        #[cfg(windows)]
+        let b = b.decorations(false).transparent(true).shadow(false);
+        #[cfg(target_os = "macos")]
         let b = b.decorations(false).transparent(true).shadow(true);
         #[cfg(target_os = "macos")]
         let b = if system_glass() {
@@ -61,6 +66,16 @@ pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
         let built = b.build();
         if let Err(e) = built {
             log::error!("settings window: {e}");
+            return;
+        }
+        // 页面出错没能自己露出来：1.5 秒后兜底显示
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        if let Some(w) = app.get_webview_window("settings") {
+            if !w.is_visible().unwrap_or(true) {
+                log::warn!("设置窗口页面没有自己显示，兜底显示");
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
         }
     });
 }
