@@ -161,7 +161,9 @@ async def main():
             gx, gy, SW = 687, 346, VW
             ex = SW - 60
             plan2 = [(0, 0, gx, gy), (150, 1, gx, gy)] + [(230 + 15 * i, 0, int(gx + (ex - gx) * i / 20), gy) for i in range(1, 21)]
-            plan2 += [(560, 2, ex, gy), (900, 0, SW - 360, gy - 160), (1700, 0, SW - 30, gy), (2050, 0, SW - 360, gy - 160)]
+            plan2 += [(560, 2, ex, gy), (900, 0, SW - 360, gy - 160)]
+            plan2 += [(1610 + 15 * i, 0, round((SW - 360) + 330 * i / 6), round((gy - 160) + 160 * i / 6)) for i in range(1, 7)]  # 6 步滑到球上，1700ms 到
+            plan2 += [(2050, 0, SW - 360, gy - 160)]
             k2 = await record(page, plan2, 3200, (SW - 320, max(0, gy - 110), 320, 220), os.path.join(out, "dock"), "d")
             print(f"甩：{k1} 帧；贴边段：{k2} 帧")
             await b.close()

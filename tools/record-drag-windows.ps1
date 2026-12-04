@@ -317,7 +317,8 @@ try {
   for ($i = 1; $i -le 20; $i++) { $plan.AddRange([int[]]((230 + 15 * $i), 0, [int]($gx + ($ex - $gx) * $i / 20), $gy)) }
   $plan.AddRange([int[]](560, 2, $ex, $gy))
   $plan.AddRange([int[]](900, 0, ($SW - 360), ($gy - 160)))   # 先移开（松手时光标还在球上，不移开就不算「移上去」）
-  $plan.AddRange([int[]](1700, 0, ($SW - 30), $gy))          # 移到贴边的球上
+  # 移到贴边的球上：照真人移鼠标，从移开处分 6 步（每步 15ms）滑过去，1700ms 到球上（不是一下瞬移过去）
+  for ($i = 1; $i -le 6; $i++) { $plan.AddRange([int[]]((1610 + 15 * $i), 0, [int](($SW - 360) + 330 * $i / 6), [int](($gy - 160) + 160 * $i / 6))) }
   $plan.AddRange([int[]](2050, 0, ($SW - 360), ($gy - 160))) # 350ms 后移开（悬停菜单要 470ms 才弹）
   $dy0 = [Math]::Max(0, $gy - 110)
   $dw = 320; $dh = 220; $dx0 = $SW - $dw
@@ -333,7 +334,7 @@ try {
     $bmp.Save((Join-Path $dock ('d{0:d3}.png' -f $i)), [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
   }
-  # ev：做到计划里第几个动作（0 挪到球上、1 按下、2–21 拖、22 松手、23 移开、24 移到贴边的球上、25 再移开）
+  # ev：做到计划里第几个动作（0 挪到球上、1 按下、2–21 拖、22 松手、23 移开、24–29 移到贴边的球上（29 到球上）、30 再移开）
   @('frame,ms,cursor_x,cursor_y,win_x,win_y,win_w,win_h,ev') + [DragRec]::Meta[0..($n2 - 1)] | Set-Content -Encoding utf8 (Join-Path $dock 'frames.csv')
   @('ms,win_x,win_y') + [DragRec]::Moves.ToArray() | Set-Content -Encoding utf8 (Join-Path $dock 'winmoves.csv')
   $r = WinRect
