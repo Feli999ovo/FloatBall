@@ -26,7 +26,37 @@ addEventListener('DOMContentLoaded', () => {
   const mv = (e) => { c.style.transform = `translate(${e.clientX}px,${e.clientY}px)`; };
   addEventListener('pointermove', mv, true); addEventListener('mousemove', mv, true); addEventListener('dragover', mv, true);
 });
+// 页面自己收到输入的时刻（墙钟秒，和 screencast 帧的时间戳、Python 的 time.time() 同一把尺；
+// 不用 performance.timeOrigin：它和墙钟能差出上百毫秒）：动作标记按它校正，消掉 Python 发指令到页面收到之间的延迟
+window.__ev = [];
+for (const t of ['pointerdown', 'pointerup', 'keydown'])
+  addEventListener(t, (e) => __ev.push([(Date.now() - (performance.now() - e.timeStamp)) / 1000, t, e.button ?? -1, e.key || '']), true);
 """
+# 动作标记 → 页面里对应的第一个输入事件（标记之后 1 秒内）。click 之后另记一个 up（页面收到松手的时刻，展开从这一刻起）。
+# Windows 那边 M 'click' 紧挨着 SendInput 按下，M 'up' 紧挨着松开，两边这样才对得上
+EV_MARK = {"click": ("pointerdown", 0), "down": ("pointerdown", 0), "rclick": ("pointerdown", 2), "dbl": ("pointerdown", 0),
+           "release": ("pointerup", 0), "up": ("pointerup", 0), "esc": ("keydown", "Escape"), "enter": ("keydown", "Enter")}
+
+
+def fix_marks(run, ev):
+    used = set()
+    for i, (t, s) in enumerate(run.marks):
+        want = EV_MARK.get(s)
+        if not want:
+            continue
+        typ, arg = want
+        hit = next((j for j, e in enumerate(ev) if j not in used and e[1] == typ and t - 0.05 <= e[0] <= t + 1
+                    and (e[3] == arg if isinstance(arg, str) else e[2] == arg)), None)
+        if hit is None:
+            continue
+        used.add(hit)
+        run.marks[i] = (ev[hit][0], s)
+        if s == "click":   # 松手
+            up = next((e for e in ev if e[1] == "pointerup" and e[0] >= ev[hit][0] and e[2] == 0), None)
+            if up:
+                run.marks.append((up[0], "up"))
+    end = [m for m in run.marks if m[1] == "end"]   # end 留在最后（save 用最后一个标记当录制结束）
+    run.marks[:] = sorted((m for m in run.marks if m[1] != "end"), key=lambda m: m[0]) + end
 
 
 class Run:
@@ -188,6 +218,10 @@ async def record(out, only, url):
             except Exception as e:  # 原型里没有这个入口、超时等
                 err = str(e)[:300]; print("  动作出错", sid, err)
             await asyncio.sleep(tail / 1000); run.mark("end")
+            try:
+                fix_marks(run, await page.evaluate("window.__ev.splice(0)"))
+            except Exception as e:
+                print("  标记没校正", sid, str(e)[:120])
             await cdp.send("Page.stopScreencast")
             await asyncio.sleep(0.2)
             cdp.remove_listener("Page.screencastFrame", run.on_frame)
