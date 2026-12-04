@@ -23,7 +23,7 @@ REC = """async () => {
             app: +getComputedStyle(app).opacity, glass: +getComputedStyle(glass).opacity, cap: +getComputedStyle(cap).opacity,
             card: +cs.opacity, cardVis: cs.visibility, bar: R(bar), cardR: R(card), barW: bar.getBoundingClientRect().width,
             eye: +getComputedStyle(eye).opacity, arc: +getComputedStyle(arc).opacity,
-            pos: { ...__mock.pos }, size: { ...__mock.size }, hit: __mock.hit, open: S.open });
+            pos: { ...__mock.pos }, size: { ...__mock.size }, hit: __mock.hit, open: S.open, core: orb.style.getPropertyValue('--core') });
         requestAnimationFrame(f);
     };
     requestAnimationFrame(f);
@@ -116,6 +116,11 @@ async def test_stage_expand_collapse(stage_page):
         if abs(f["barW"] - g["gw"]) > 0.6 or abs(f["glass"] - (1 - g["xf"])) > 0.02 or abs(f["cap"] - g["xf"]) > 0.02:
             off.append((round(f["T"]), round(f["barW"], 1), round(g["gw"], 1), f["glass"], f["cap"]))
     check(not off, f"每帧胶囊宽、球与胶囊的交叉淡入照原型时间轴 {off[:3]}")
+    mid = [f for f in mv if f["anim"] and 250 < f["T"] < 550]
+    core = [(round(f["T"]), float(f["core"] or 1)) for f in mid]
+    check(len(core) > 5 and all(1 > c > 0.3 for _, c in core) and all(b[1] <= a[1] for a, b in zip(core, core[1:]))
+          and all(abs(c - (1 - (lambda u: 2 * u * u if u < 0.5 else 1 - (-2 * u + 2) ** 2 / 2)((t - 250) / 650))) < 0.03 for t, c in core),
+          f"球拉伸那段（T 250–550）玻璃由暗心渐清（原型 coreK） {core[:2]}…{core[-2:]}")
     check(all(f["card"] < 0.01 for f in rec), f"点小球只拉成胶囊：卡片一帧都不出来（照原型，没有内容不开卡片） {[(round(f['t']), round(f['T']), f['card']) for f in rec if f['card'] >= 0.01][:5]}")
     sq = [f for f in mv if f["T"] < 400]
     check(sq and all(f["arc"] > 0.5 for f in sq[len(sq) // 2:]), "形变前半段眼睛眯成 ^^（原型 squint）")
@@ -359,4 +364,17 @@ async def test_stage_dock_peel_hover_screens(stage_page):
     v = await pg.evaluate(V)
     check(abs(v["x"] - 1968) < 1 and abs(v["y"] - 310.5) < 1, f"鼠标到副屏：小球滑到副屏同样的相对位置 {v}")
     await pg.evaluate("__mock.screens = null; __mock.cursor = null")
+    check(not errs, f"没有前端报错 {errs}")
+
+
+async def test_empty_enter_collapses(stage_page):
+    """照原型（ask 的 keydown）：输入框什么都没写就回车 = 收起；写了字回车照常发送"""
+    pg, shot, errs = stage_page
+    await enable_model(pg)
+    await pg.wait_for_timeout(300)
+    await pg.click("#orb"); await pg.wait_for_timeout(1100)
+    await pg.fill("#ask", "   ")
+    await pg.press("#ask", "Enter"); await pg.wait_for_timeout(900)
+    st = await pg.evaluate("[S.open, document.body.classList.contains('collapsed'), morphing, document.querySelectorAll('#msgs .m').length]")
+    check(st == [False, True, False, 0], f"空输入回车：收起、不发送 {st}")
     check(not errs, f"没有前端报错 {errs}")

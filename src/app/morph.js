@@ -6,6 +6,7 @@ import { $, body, CAP_W, orb } from "./state.js";
      0–250   压扁（整块 scale(1 + 0.14q, 1 − 0.16q)，q = sin(πT/250)）+ 腮红，眼睛眯成 ^^
      250–550 球横向拉伸（宽到胶囊起始宽 0.55·288、高压到 0.8，二次缓入缓出），430–550 交叉淡入胶囊（120ms）
      550–900 胶囊带过冲弹到全宽（back 曲线），眼睛跟着胶囊左端、缩到胶囊里的大小
+     250–900 玻璃的暗心按 ease 淡到 0（原型 coreK，球的材质 → 清透胶囊），看得见的是 250–550 球拉伸时由暗心渐清
    展开按 1 倍速正放（900ms），收起按 1.5 倍速倒放（600ms）；中途反向就从当前 T 接着走。走到头后照原型落定晃动一下。
    往左长（小球在屏幕右半边）时以右端为锚，往右长以左端为锚。减少动态效果时直接跳到头。
    程序的结构和原型不同（胶囊是 #bar 里单独的 .cap，球的底和玻璃是 .body / .glass），这里每帧把同样的数值写到对应的元素上；
@@ -70,6 +71,8 @@ export function frameAt(T, S, dir) {
     ky: 1 - (1 - EYE_KY) * mm,
     fdx,
     squint: moving && T < 550,
+    // 原型 coreK：球的暗心 1 → 胶囊的清透 0（T 250–900，收起时同一曲线倒放）
+    core: 1 - ease(clamp((T - 250) / 650, 0, 1)),
   };
 }
 
@@ -99,6 +102,7 @@ function apply() {
   orb.style.setProperty("--fx", f.kx.toFixed(4));
   orb.style.setProperty("--fy", f.ky.toFixed(4));
   orb.style.setProperty("--fdx", f.fdx.toFixed(2) + "px");
+  orb.style.setProperty("--core", f.core.toFixed(3));
   e.face.classList.toggle("squint", f.squint);
 }
 
@@ -109,7 +113,7 @@ function clear() {
   for (const k of ["opacity", "width", "left", "right", "transform", "transformOrigin"]) e.cap.style[k] = "";
   for (const el of e.shape) el.style.opacity = el.style.transform = el.style.transformOrigin = "";
   e.breath.style.transform = "";
-  for (const k of ["--fx", "--fy", "--fdx"]) orb.style.removeProperty(k);
+  for (const k of ["--fx", "--fy", "--fdx", "--core"]) orb.style.removeProperty(k);
   e.face.classList.remove("squint");
   body.classList.remove("morph");
 }

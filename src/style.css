@@ -72,12 +72,14 @@ body.calm #orb.sharing .share-arc { animation: none; }
 @keyframes breath { 50% { transform: scale(1.025, 0.985); } }
 /* 玻璃球的材质（照原型）：原型用整张壁纸做逐像素透镜折射，再按 1−0.372·(1−r²) 把中心压暗、向深海军蓝 #0E1030 偏 15%·(1−r)；
    外加 .x-shade 一层 15% 的暗底和 .x-thick 的深色边带。程序窗口本身是透明的，桌面直接透过来，这里用同样曲线的半透明层叠出同样的明暗，
-   所以球不再是实心的墨色，而是透出身后桌面的玻璃。 */
+   所以球不再是实心的墨色，而是透出身后桌面的玻璃。
+   --core：原型的 coreK（球 1 → 胶囊 0）。展开时 T 250–900 按 ease 从 1 降到 0（morph.js 每帧写），暗心和身后亮时的加深随它淡掉，
+   球在拉伸那段（250–550）由暗心渐渐变清透，交叉淡入胶囊时两者已是相近的材质 */
 .body { position: absolute; inset: 2.5%; border-radius: 50%;
   background:
-    radial-gradient(closest-side, rgba(8, 8, 24, var(--orbk, 0.12)) 0%, rgba(8, 8, 24, calc(var(--orbk, 0.12) * 0.6)) 80%, transparent 100%), /* 身后亮时加深（measureOrb） */
+    radial-gradient(closest-side, rgba(8, 8, 24, calc(var(--orbk, 0.12) * var(--core, 1))) 0%, rgba(8, 8, 24, calc(var(--orbk, 0.12) * 0.6 * var(--core, 1))) 80%, transparent 100%), /* 身后亮时加深（measureOrb） */
     radial-gradient(closest-side, transparent 72%, rgba(20, 10, 60, 0.35) 89%, rgba(20, 10, 60, 0.35) 100%),
-    radial-gradient(closest-side, rgba(4, 5, 15, 0.47) 0%, rgba(4, 4, 12, 0.42) 25%, rgba(3, 4, 11, 0.33) 50%, rgba(2, 2, 7, 0.2) 75%, rgba(2, 2, 6, 0.08) 92%, transparent 100%),
+    radial-gradient(closest-side, rgba(4, 5, 15, calc(0.47 * var(--core, 1))) 0%, rgba(4, 4, 12, calc(0.42 * var(--core, 1))) 25%, rgba(3, 4, 11, calc(0.33 * var(--core, 1))) 50%, rgba(2, 2, 7, calc(0.2 * var(--core, 1))) 75%, rgba(2, 2, 6, calc(0.08 * var(--core, 1))) 92%, transparent 100%),
     radial-gradient(closest-side, rgba(0, 0, 0, 0.15) 65%, transparent);
   transition: background 0.5s, opacity 0.15s 0.22s; }
 /* 厚水晶的细节（照原型 .x-disp / .x-hl / .x-caus）：色散细线、左上新月高光、右下一点暖白焦散 */
