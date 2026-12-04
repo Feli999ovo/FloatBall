@@ -83,8 +83,12 @@ fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
         )
         .title(spec.title)
         .inner_size(spec.size.0, spec.size.1)
-        .min_inner_size(spec.min.0, spec.min.1)
-        .center();
+        .min_inner_size(spec.min.0, spec.min.1);
+        // 照原型 avoidWin：默认居中；压到小球（外扩 12）就往远离球的一侧平移，留 16 边。量不到就交给系统居中
+        let b = match glass_win_pos(&app, spec.size) {
+            Some((x, y)) => b.position(x, y),
+            None => b.center(),
+        };
         #[cfg(any(windows, target_os = "macos"))]
         let b = b.decorations(false).transparent(true).shadow(true);
         #[cfg(target_os = "macos")]
@@ -103,6 +107,84 @@ fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
             log::error!("{} window: {e}", spec.label);
         }
     });
+}
+
+/// 主窗口留给阴影的边（前端 state.js 的 PAD），逻辑像素
+const ORB_PAD: f64 = 12.0;
+
+/// 小球在屏幕上的矩形（物理像素）。收起时就是主窗口去掉阴影边；展开时按记下的收起位置算
+/// （设置 / 技能库一打开，卡片失焦就收回小球，所以要避开的是收起后的球）。小球藏起来时不用避
+fn orb_screen_rect<R: Runtime>(app: &AppHandle<R>) -> Option<(f64, f64, f64, f64)> {
+    let w = main_window(app)?;
+    if !w.is_visible().unwrap_or(false) {
+        return None;
+    }
+    let sf = w.scale_factor().ok()?;
+    let pos = w.outer_position().ok()?;
+    let size = w.inner_size().ok()?;
+    let st = app.try_state::<AppState>()?;
+    let (orb, saved) = {
+        let c = st.cfg.lock().unwrap();
+        (c.orb_size as f64, c.position)
+    };
+    let small = (orb + ORB_PAD * 2.0) * sf;
+    let (ox, oy) = if (size.width as f64) <= small + 2.0 * sf {
+        (pos.x as f64, pos.y as f64)
+    } else {
+        let (x, y) = saved?;
+        (x * sf, y * sf)
+    };
+    let (l, t) = (ox + ORB_PAD * sf, oy + ORB_PAD * sf);
+    Some((l, t, l + orb * sf, t + orb * sf))
+}
+
+/// 设置 / 技能库窗口的初始位置（逻辑像素）：在鼠标所在屏幕的工作区里居中，再按原型避开小球
+fn glass_win_pos<R: Runtime>(app: &AppHandle<R>, size: (f64, f64)) -> Option<(f64, f64)> {
+    let c = app.cursor_position().ok()?;
+    let mon = app
+        .monitor_from_point(c.x, c.y)
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())?;
+    let sf = mon.scale_factor();
+    let (wp, wz) = (mon.work_area().position, mon.work_area().size);
+    let work = (wp.x as f64, wp.y as f64, wz.width as f64, wz.height as f64);
+    let (ww, wh) = (size.0 * sf, size.1 * sf);
+    let wl = work.0 + ((work.2 - ww) / 2.0).max(0.0);
+    let wt = work.1 + ((work.3 - wh) / 2.0).max(0.0);
+    let dx = match orb_screen_rect(app) {
+        Some(o) => win_avoid((wl, wt, ww, wh), o, 12.0 * sf, 16.0 * sf, work),
+        None => 0.0,
+    };
+    Some(((wl + dx) / sf, wt / sf))
+}
+
+/// 原型 avoidWin 的平移量：窗口 (l,t,w,h) 压到小球外扩 m 的范围时，往远离球的一侧挪，离工作区边留 edge；
+/// 挪不开也只挪到边为止（球始终在最上层，压住也点得到）
+pub(crate) fn win_avoid(
+    win: (f64, f64, f64, f64),
+    orb: (f64, f64, f64, f64),
+    m: f64,
+    edge: f64,
+    work: (f64, f64, f64, f64),
+) -> f64 {
+    let (wl, wt, ww, wh) = win;
+    let (al, at, ar, ab) = (orb.0 - m, orb.1 - m, orb.2 + m, orb.3 + m);
+    let hit = |l: f64| l < ar && l + ww > al && wt < ab && wt + wh > at;
+    if !hit(wl) {
+        return 0.0;
+    }
+    let (x0, x1) = (work.0, work.0 + work.2);
+    let dx = if (orb.0 + orb.2) / 2.0 > (x0 + x1) / 2.0 {
+        0f64.min((al - (wl + ww)).max(x0 + edge - wl))
+    } else {
+        0f64.max((ar - wl).min(x1 - edge - (wl + ww)))
+    };
+    if dx.abs() >= 0.5 {
+        dx.round()
+    } else {
+        0.0
+    }
 }
 
 /// 设置窗口取走它的玻璃底图（只取一次，图只在内存里）
@@ -568,6 +650,24 @@ mod ctx_tests {
             ctx_rect(-50.0, 10.0, 216.0, 300.0, (-1920.0, 0.0, 1920.0, 1080.0)),
             (-266.0, 10.0)
         );
+    }
+    #[test]
+    fn glass_window_moves_off_orb_like_prototype() {
+        let work = (0.0, 0.0, 1024.0, 768.0);
+        // 技能库 780×560 居中在 (122,104)
+        let win = (122.0, 104.0, 780.0, 560.0);
+        // 小球在右边压到了：往左挪，挪到窗口右边离球外扩 12 刚好不压
+        let orb = (874.0, 322.0, 970.0, 418.0);
+        assert_eq!(win_avoid(win, orb, 12.0, 16.0, work), -40.0);
+        // 小球在中间偏左：往右挪，挪不开也只挪到离工作区右边 16
+        let orb = (400.0, 322.0, 496.0, 418.0);
+        assert_eq!(win_avoid(win, orb, 12.0, 16.0, work), 106.0);
+        // 小球在左边：往右挪
+        let orb = (60.0, 300.0, 132.0, 372.0);
+        assert_eq!(win_avoid(win, orb, 12.0, 16.0, work), 22.0);
+        // 不压：不动
+        let orb = (930.0, 20.0, 1002.0, 92.0);
+        assert_eq!(win_avoid(win, orb, 12.0, 16.0, work), 0.0);
     }
     #[test]
     fn ctx_menu_sits_beside_orb_like_prototype() {
