@@ -115,12 +115,12 @@ export const commands = {
 	 *  点了「问问它 / 提取文字 / 翻译」：先裁好（返回给页面做飞向小球的缩略图），小球回来张嘴等着（原型 shoot → startFeed）；
 	 *  选区窗口这时不再接鼠标，页面把底图去掉、只剩飞的缩略图，飞完调 grab_finish
 	 */
-	grabFly: (x: number, y: number, w: number, h: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("grab_fly", { x, y, w, h }, options),
+	grabFly: (x: number | null, y: number | null, w: number | null, h: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("grab_fly", { x, y, w, h }, options),
 	/**
 	 *  选好了：按选区（逻辑像素）裁出来交给小球（飞过的就用 grab_fly 裁好的那张）。
 	 *  act：ask 问问它 / ocr 提取文字 / tr 翻译；title：单击的是窗口时它的标题
 	 */
-	grabFinish: (x: number, y: number, w: number, h: number, act: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("grab_finish", { x, y, w, h, act, title }, options),
+	grabFinish: (x: number | null, y: number | null, w: number | null, h: number | null, act: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("grab_finish", { x, y, w, h, act, title }, options),
 	/**  Esc、右键或点了「取消」：收起选区窗口，小球回来 */
 	grabCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("grab_cancel", undefined, options),
 	shareSources: (options?: InvokeOptions) => __TAURI_INVOKE<Source_Serialize[]>("share_sources", undefined, options),
