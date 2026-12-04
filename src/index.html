@@ -55,6 +55,7 @@
     <header>
       <div class="title" id="title">新对话</div>
       <button type="button" class="ib pnb" id="pinMark" title="取消钉住" aria-label="取消钉住" aria-pressed="true" hidden><svg viewBox="0 0 24 24"><path class="pnh" d="M9 3.5h6l-.9 5.6 3.4 3.4v1.6h-11v-1.6l3.4-3.4z"/><path d="M12 14.1v6.4"/></svg></button>
+      <span id="stopRow" hidden><button type="button" class="ib" id="stopBtn" title="停止生成" aria-label="停止生成"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><rect x="9.2" y="9.2" width="5.6" height="5.6" rx="1"/></svg></button></span>
       <button class="ib" id="newBtn" title="新对话" aria-label="新对话"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
       <button class="ib" id="histBtn" title="历史记录" aria-label="历史记录"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></button>
       <button type="button" class="ib" id="moreBtn" title="更多" aria-label="更多：钉住、临时对话、交给终端" aria-haspopup="menu" aria-expanded="false" aria-controls="moreDd"><svg viewBox="0 0 24 24" class="dots"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg></button>
@@ -92,7 +93,6 @@
           <button data-q="用三句话解释：">三句话解释</button>
         </div>
       </div>
-      <div id="stopRow" hidden><button id="stopBtn">停止生成</button></div>
     </div>
 
     <div class="view" id="vShare" role="dialog" aria-labelledby="shareTitle" hidden>

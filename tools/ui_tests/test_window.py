@@ -99,13 +99,17 @@ async def test_window(orb_page):
         const bar = document.querySelector('#bar').getBoundingClientRect(), card = document.querySelector('#card');
         const cr = card.getBoundingClientRect();
         return { barW: Math.round(bar.width), cardW: Math.round(cr.width), cardH: Math.round(cr.height), barTop: bar.top, cardBottom: card.getBoundingClientRect().bottom,
-                 cls: document.body.className, glassy: card.classList.contains('glassy'), args: __mock.backdropArgs, pos: __mock.pos };
+                 cls: document.body.className, glassy: card.classList.contains('glassy'), args: __mock.backdropArgs, pos: __mock.pos, size: __mock.size,
+                 cardTop: cr.top, region: __mock.hitRegion, max: S.cardMax };
     }""")
     check(g["barW"] == 288, f"展开后胶囊照原型 288 长，不跟窗口宽 {g['barW']}")
-    check(g["cardW"] == 340 and g["cardH"] == 260, f"卡片照原型 340×260 {g['cardW']}×{g['cardH']}")
+    # 卡片照原型随内容长高（最矮 160，最高 480）；窗口按最高留好，上面多出来的透明部分不接鼠标
+    check(g["cardW"] == 340 and 160 <= g["cardH"] <= 480, f"卡片照原型 340 宽、高度随内容 {g['cardW']}×{g['cardH']}")
+    check(g["max"] == 480 and g["size"] == {"w": 364, "h": 584}, f"上方空间够：窗口按卡片最高 480 留好 {g['max']} {g['size']}")
+    check(g["region"] == {"top": max(0, g["cardTop"] - 12), "bottom": 584}, f"只有卡片和胶囊那一段接鼠标 {g['region']} 卡片顶 {g['cardTop']}")
     check("flip-y" in g["cls"] and g["cardBottom"] <= g["barTop"], "上方放得下时卡片在胶囊上方")
-    check(g["pos"] == {"x": 274, "y": 432}, f"卡片在上方时小球留在原地（窗口往上长） {g['pos']}")
-    check(g["glassy"] and g["args"]["w"] == 728 and g["args"]["h"] == 728 and g["args"]["y"] == 864, f"展开前截下窗口后面的桌面当毛玻璃底 {g['args']}")
+    check(g["pos"] == {"x": 274, "y": 212}, f"卡片在上方时小球留在原地（窗口往上长） {g['pos']}")
+    check(g["glassy"] and g["args"]["w"] == 728 and g["args"]["h"] == 1168 and g["args"]["y"] == 424, f"展开前截下窗口后面的桌面当毛玻璃底 {g['args']}")
     await shot("12_capsule_glass")
     capk = await pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--capk').trim()")
     check(capk not in ("", "0.3"), f"胶囊按身后底图的亮度自适应加深 --capk={capk}")

@@ -1,4 +1,3 @@
-import { stop } from "./agents.js";
 import { closeShareView } from "./attach.js";
 import { closeSkillDraft } from "./handoff.js";
 import { closeFeedPermission } from "./selection.js";
@@ -99,7 +98,7 @@ export function initWindowGlass() {
       if (!$("#feedPermission").hidden) closeFeedPermission();
       else if (!$("#vShare").hidden) closeShareView();
       else if (!$("#vSkill").hidden) closeSkillDraft();
-      else if (S.busy) stop();
+      // 生成中 / 等确认时也只收起（照原型）：任务在后台接着跑，球上显示思考 / 工作 / 等确认；停止只走卡片里的「停止生成」
       else if (!$("#vChat").hidden) collapse();
       else showView("chat");
     }

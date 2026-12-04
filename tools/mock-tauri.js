@@ -86,10 +86,12 @@
       this.onmessage = () => {};
     }
   }
+  // st.replyText：测试里换成别的回答（比如审计假模型那段短回答）
   const reply = (q) =>
     q.includes("错误")
       ? null
-      : "好的，这是**三个要点**：\n\n1. 先把窗口做成透明置顶\n2. 再接上 `chat/completions` 流式接口\n3. 最后加托盘和快捷键\n\n```rust\nfn main() {\n    floatball_lib::run()\n}\n```\n\n需要的话我可以继续展开。";
+      : st.replyText ||
+        "好的，这是**三个要点**：\n\n1. 先把窗口做成透明置顶\n2. 再接上 `chat/completions` 流式接口\n3. 最后加托盘和快捷键\n\n```rust\nfn main() {\n    floatball_lib::run()\n}\n```\n\n需要的话我可以继续展开。";
   const cur = () => st.cfg.models.find((m) => m.id === st.cfg.default_model);
   const view = () => {
     const m = cur(),
@@ -598,6 +600,16 @@
         for (const list of Object.values(st.changesByTask || {}))
           for (const c of list) if (c.id === a.id) c.status = "undone";
         return true;
+      case "cursor_watch":
+        // 小球眼睛跟随：真机上 Rust 端开始 / 停止读全局光标；测试里用 __emit("orb:cursor", …) 假装光标动了
+        st.cursorWatch = { on: a.on, sleeping: a.sleeping };
+        (st.cursorWatchLog ||= []).push(st.cursorWatch);
+        return null;
+      case "hit_region":
+        // 展开时只有卡片 + 胶囊那一段接鼠标（真机 SetWindowRgn）；测试里记下来看
+        st.hitRegion = { top: a.top, bottom: a.bottom };
+        (st.hitRegionLog ||= []).push(st.hitRegion);
+        return null;
       case "cancel_chat":
         st.cancelled = a.id;
         return null;

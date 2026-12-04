@@ -390,9 +390,75 @@ pub fn hide_ball(app: AppHandle) {
     refresh_menus(&app);
 }
 
+/// 小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn cursor_watch(on: bool, sleeping: bool) {
+    crate::cursor::set(crate::cursor::Watch { on, sleeping });
+}
+
+/// 展开时窗口按卡片能长到的最高留好，卡片在里面随内容长高；只有 top..bottom 这一段（逻辑像素，整宽）接鼠标，
+/// 卡片上下多出来的透明部分让给后面的窗口（点击、滚轮落到桌面上）。bottom <= top：整个窗口都接（收起时）。
+/// 只有 Windows 做（SetWindowRgn）；别的平台不改，整个窗口照旧接鼠标
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn hit_region(app: AppHandle, top: f64, bottom: f64) {
+    #[cfg(windows)]
+    if let Some(w) = main_window(&app) {
+        set_region(&w, top, bottom);
+    }
+    #[cfg(not(windows))]
+    let _ = (app, top, bottom);
+}
+
+/// 逻辑像素的一段 → 窗口里的物理像素（往外取整，宁可多接一像素也不切掉卡片的边）
+#[cfg(any(windows, test))]
+pub fn region_px(top: f64, bottom: f64, scale: f64) -> Option<(i32, i32)> {
+    if bottom <= top {
+        return None;
+    }
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    Some((
+        (top * s).floor().max(0.0) as i32,
+        (bottom * s).ceil() as i32,
+    ))
+}
+
+#[cfg(windows)]
+fn set_region<R: Runtime>(w: &WebviewWindow<R>, top: f64, bottom: f64) {
+    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+    let Ok(h) = w.hwnd() else { return };
+    let hwnd = h.0 as windows_sys::Win32::Foundation::HWND;
+    let scale = w.scale_factor().unwrap_or(1.0);
+    unsafe {
+        match region_px(top, bottom, scale) {
+            None => {
+                SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+            }
+            Some((y0, y1)) => {
+                let wide = w.outer_size().map(|z| z.width as i32).unwrap_or(16384);
+                // 系统接管这个区域，不用（也不能）自己释放
+                let r = CreateRectRgn(0, y0, wide, y1);
+                if !r.is_null() {
+                    SetWindowRgn(hwnd, r, 1);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod ctx_tests {
     use super::*;
+    #[test]
+    fn hit_region_rounds_outward() {
+        assert_eq!(region_px(0.0, 0.0, 1.5), None);
+        assert_eq!(region_px(10.0, 5.0, 1.0), None);
+        // 150%：10.3..200.1 逻辑像素 → 15..301 物理像素
+        assert_eq!(region_px(10.3, 200.1, 1.5), Some((15, 301)));
+        assert_eq!(region_px(-4.0, 96.0, 2.0), Some((0, 192)));
+        assert_eq!(region_px(0.0, 96.0, 0.0), Some((0, 96)));
+    }
     #[test]
     fn ctx_menu_flips_near_edges() {
         let mon = (0.0, 0.0, 1920.0, 1080.0);

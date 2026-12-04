@@ -9,6 +9,9 @@ import {
   BIG_W,
   bigH,
   body,
+  CARD_H,
+  CARD_MAX,
+  CARD_MIN,
   invoke,
   jslog,
   LogicalPosition,
@@ -156,11 +159,14 @@ export async function expand(view) {
     const a = await monitorArea();
     const cx = S.anchor.x + mutable.SMALL / 2;
     const flipX = cx > a.x + a.w / 2;
-    // 卡片放在胶囊上方（照原型）；只有贴着屏幕顶、上面放不下时才翻到下面。两边都放不下就挪窗口
-    const h = bigH(),
-      above = S.anchor.y + mutable.SMALL - a.y - 4,
+    // 卡片放在胶囊上方（照原型）；只有贴着屏幕顶、上面放不下时才翻到下面。两边都放不下就挪窗口。
+    // 窗口按卡片在这一侧能长到的最高留好（最高 480），卡片在里面随内容长高（fitCard）：
+    // 窗口往上长时 Windows 上有一两帧画的是旧版面，边回答边改窗口大小胶囊会跟着抖
+    const above = S.anchor.y + mutable.SMALL - a.y - 4,
       below = a.y + a.h - S.anchor.y - 4;
-    const flipY = above >= h || above > below;
+    const flipY = above >= bigH(CARD_H) || above > below;
+    S.cardMax = Math.min(CARD_MAX, Math.max(CARD_H, (flipY ? above : below) - bigH(0)));
+    const h = bigH(S.cardMax);
     let x = flipX ? S.anchor.x + mutable.SMALL + OVER - BIG_W : S.anchor.x - OVER;
     let y = flipY ? S.anchor.y + mutable.SMALL - h : S.anchor.y;
     x = Math.max(a.x + 4, Math.min(x, a.x + a.w - BIG_W - 4));
@@ -177,6 +183,7 @@ export async function expand(view) {
     S.open = true;
     body.classList.remove("collapsed");
     showView(view || "chat");
+    fitNow();
     measureCap(bd, BIG_W);
     if (bd) {
       card.style.setProperty("--bd", 'url("' + bd + '")');
@@ -199,11 +206,13 @@ export async function collapse() {
     S.open = false;
     body.classList.add("collapsed");
     await new Promise((r) => setTimeout(r, 340)); // 等胶囊缩回小球
+    setRegion(0, 0); // 收起：整个小窗口都接鼠标
     const flipped = body.classList.contains("flip-x") || body.classList.contains("flip-y");
     const p = S.anchor || (await winPos());
     await reshape(mutable.SMALL, mutable.SMALL, p.x, p.y, flipped, () =>
       body.classList.remove("flip-x", "flip-y", "big"),
     );
+    $("#card").style.height = "";
     if (!S.busy) mood("idle");
   } finally {
     mutable.morphing = false;
@@ -212,6 +221,103 @@ export async function collapse() {
     S.redock = 0;
     settle();
   } // 展开前贴着边：缩回后贴回去
+}
+
+/* ───────── 卡片随内容长高（照原型 placeChat） ─────────
+   对话页：最后一条消息的底 + 12（.x-msgs 的下内边距）+ 卡片在对话区以下的部分；空白页按欢迎语的高度；历史页按列表；
+   任务等别的面板始终最高。最矮 160，最高 S.cardMax（展开时按这一侧的空间算好，窗口也按它留好）。
+   卡片外面透明的那一截不接鼠标（hit_region）：长高时先放开再长，变矮时先变矮、画完再收，卡片的边不会被切掉一帧。 */
+let fitRaf = 0,
+  fitSeq = 0,
+  region = "";
+
+export function fitCard() {
+  if (!fitRaf) fitRaf = requestAnimationFrame(() => ((fitRaf = 0), fitNow()));
+}
+
+function shown(el) {
+  return !!el && !el.hidden && el.getClientRects().length > 0;
+}
+
+function lastShown(el) {
+  for (let c = el.lastElementChild; c; c = c.previousElementSibling) if (shown(c)) return c;
+  return null;
+}
+
+// 卡片要多高才放得下：el 是卡片里会滚动的那一块，last 是它最后一个看得见的子元素，pad 是它的下内边距
+function needFor(card, el, last, pad) {
+  const below = card.offsetHeight - (el.offsetTop + el.offsetHeight);
+  return Math.ceil(last.offsetTop + last.offsetHeight + pad + below);
+}
+
+export function cardNeed() {
+  const card = $("#card"),
+    max = S.cardMax || CARD_H,
+    min = Math.min(CARD_MIN, max);
+  let h = max;
+  const msgs = $("#msgs"),
+    empty = $("#empty"),
+    list = $("#histList");
+  if (shown($("#vChat"))) {
+    const last = shown(msgs) && lastShown(msgs);
+    if (last) h = needFor(card, msgs, last, 12);
+    else if (shown(empty)) {
+      const kids = [...empty.children].filter(shown);
+      if (kids.length) {
+        const top = kids[0].offsetTop,
+          bot = kids[kids.length - 1].offsetTop + kids[kids.length - 1].offsetHeight;
+        h = Math.ceil(card.offsetHeight - empty.offsetHeight + (bot - top) + 20 + 20); // 欢迎语上下各留 20
+      } else h = min;
+    } else h = min;
+  } else if (shown($("#vHist")) && list) {
+    const last = lastShown(list);
+    h = last ? needFor(card, list, last, 12) : min;
+  }
+  return Math.max(min, Math.min(max, h));
+}
+
+// 要接鼠标的一段（窗口里的逻辑像素）：卡片 + 胶囊，卡片外留 12 给阴影。
+// 生成中卡片一行行往上长：多放开 80，长出来的那一行不用等这边的设置生效就能画出来（照原型每帧跟着内容长，不晚一帧）
+const LEAD = 80;
+function solid(card, h) {
+  const lead = S.busy ? LEAD : 0;
+  if (body.classList.contains("flip-y")) {
+    const bottom = card.offsetTop + card.offsetHeight;
+    return [Math.max(0, bottom - h - PAD - lead), innerHeight];
+  }
+  return [0, Math.min(innerHeight, card.offsetTop + h + PAD + lead)];
+}
+
+function setRegion(top, bottom) {
+  const key = top + "/" + bottom;
+  if (key === region) return;
+  region = key;
+  invoke("hit_region", { top, bottom }).catch(() => {});
+}
+
+function glassPos(card) {
+  if (card.classList.contains("glassy"))
+    card.style.setProperty("--bd-pos", -card.offsetLeft + "px " + -card.offsetTop + "px");
+}
+
+export async function fitNow() {
+  if (!S.open) return;
+  const card = $("#card"),
+    seq = ++fitSeq,
+    h = cardNeed(),
+    grow = h > card.offsetHeight || !card.style.height;
+  const [top, bottom] = solid(card, h);
+  body.style.setProperty("--dead", (body.classList.contains("flip-y") ? 0 : innerHeight - bottom) + "px");
+  // 长高：先放开再长（同一帧里，原型也是每帧跟着内容长）；变矮：先变矮，画完两帧再收，卡片的边不会被切掉
+  if (grow) setRegion(top, bottom);
+  if (card.style.height !== h + "px") {
+    card.style.height = h + "px";
+    glassPos(card);
+  }
+  if (grow) return;
+  await frame();
+  await frame();
+  if (seq === fitSeq && S.open) setRegion(...solid(card, h));
 }
 
 export function toggle() {
@@ -350,6 +456,17 @@ export function initWindow() {
     e.preventDefault();
     invoke("show_context_menu", { sharing: !!activeShare(S.conv) }).catch(toastErr);
   });
+  // 卡片随内容长高：消息、横幅、面板一变就重新量。在观察回调里（微任务）当场量、当场改高度，
+  // 不等下一帧：等 rAF 的话中间那一下内容已经比卡片高，贴底滚动会把用户气泡顶出去
+  const card = $("#card");
+  new MutationObserver(() => fitNow()).observe(card, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["hidden", "class", "open"],
+  });
+  card.addEventListener("load", fitCard, true);
   // 拖完停下 350ms 后：贴边吸附 + 记住位置
   moveTimer = 0;
   appWin.onMoved(() => {
