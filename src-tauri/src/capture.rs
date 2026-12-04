@@ -488,9 +488,9 @@ fn grab_monitor(x: i32, y: i32) -> Result<xcap::Monitor, String> {
 }
 
 fn grab_image(monitor: &xcap::Monitor) -> Result<image::RgbaImage, String> {
-    monitor.capture_image().map_err(|e| {
-        format!("截屏失败（macOS 请检查「屏幕与系统录音」或「屏幕录制」权限）：{e}")
-    })
+    monitor
+        .capture_image()
+        .map_err(|e| format!("截屏失败（macOS 请检查「屏幕与系统录音」或「屏幕录制」权限）：{e}"))
 }
 
 /// 选区窗口里垫在底下的那张：小球还显示着时截的（原型里球留在遮罩下面一起变暗），只用来显示，不拿来裁
@@ -686,7 +686,9 @@ mod tests {
             .unwrap();
         let back = image::load_from_memory(&b).unwrap();
         assert_eq!((back.width(), back.height()), (20, 20));
-        assert!(encode_full(&img).unwrap().starts_with("data:image/jpeg;base64,"));
+        assert!(encode_full(&img)
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,"));
     }
 
     #[test]

@@ -140,7 +140,10 @@ pub async fn grab_start(app: AppHandle) -> Result<(), AppError> {
         .and_then(|p| capture::point_logical(p, screen, shot.scale))
         .map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
     let _ = overlay.set_position(tauri::PhysicalPosition::new(shot.x, shot.y));
-    let _ = overlay.set_size(tauri::PhysicalSize::new(shot.img.width(), shot.img.height()));
+    let _ = overlay.set_size(tauri::PhysicalSize::new(
+        shot.img.width(),
+        shot.img.height(),
+    ));
     let _ = overlay.set_ignore_cursor_events(false);
     let windows = shot.windows.clone();
     *GRAB.lock().unwrap() = Some(Grab {
