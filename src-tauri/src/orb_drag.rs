@@ -70,6 +70,7 @@ pub(crate) struct DragStart {
 
 /// 悬停线程报给网页的一次进出：on 进来 / 离开，x、y 是这时光标在窗口里的位置（逻辑像素，网页据此判断
 /// 离开时是不是停在小球和屏幕边之间让出来的那一条里）
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct Hover {
     pub on: bool,
