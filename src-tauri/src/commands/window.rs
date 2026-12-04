@@ -45,7 +45,10 @@ pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
         .inner_size(480.0, 600.0)
         .min_inner_size(440.0, 480.0)
         .center();
-        #[cfg(any(windows, target_os = "macos"))]
+        // Windows 不要系统阴影：有阴影时系统给无边框窗口画方角外框（Windows 11 是 8px 圆角），盖不住页面照原型画的 20px 圆角
+        #[cfg(windows)]
+        let b = b.decorations(false).transparent(true).shadow(false);
+        #[cfg(target_os = "macos")]
         let b = b.decorations(false).transparent(true).shadow(true);
         #[cfg(target_os = "macos")]
         let b = if system_glass() {

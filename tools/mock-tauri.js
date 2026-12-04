@@ -530,6 +530,23 @@
       case "capture_window":
         if (st.captureError) throw st.captureError;
         return image;
+      // 截屏提问的选区窗口：小球这边只记下开始了；测试用 __emit("grab:done", …) 模拟选好。选区页面那边记下选了什么
+      case "grab_start":
+        if (st.captureError) throw st.captureError;
+        st.grabStarted = (st.grabStarted || 0) + 1;
+        return null;
+      case "grab_shown":
+        st.grabShown = (st.grabShown || 0) + 1;
+        return null;
+      case "grab_fly":
+        st.grabFly = { ...a };
+        return image;
+      case "grab_finish":
+        st.grabDone = { ...a };
+        return null;
+      case "grab_cancel":
+        st.grabCancel = (st.grabCancel || 0) + 1;
+        return null;
       case "share_sources":
         if (st.captureError) throw st.captureError;
         return [

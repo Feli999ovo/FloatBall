@@ -434,8 +434,9 @@ button.x-lbtl[aria-pressed="true"] { background: rgb(58, 53, 112); box-shadow: r
 body:not(.fx) .x-win.x-setw{background:linear-gradient(160deg,#2a2552,#17142A 60%,#22183a)}
 /* Windows：截图玻璃（settings.js 的 placeBackdrop）——原型 .x-glassy 的墨层 + 窗口身后那块桌面（已缩小模糊、提饱和度） */
 body.bd .x-win.x-setw{background:linear-gradient(rgba(14,12,40,.58),rgba(14,12,40,.58)),var(--sbd) var(--sbx) var(--sby)/var(--sbw) var(--sbh) no-repeat}
-/* Windows 的窗口圆角和外框由系统画 */
-body.win .x-win.x-setw{border-radius:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+/* Windows：系统不画圆角和外框（程序关掉了系统阴影，见 commands/window.rs），照原型画 20px 圆角和 .x-glassy 那圈 .25 白的内描边；
+   窗口之外画不了，原型的外投影（0 18px 44px）没有 */
+body.win .x-win.x-setw{border-radius:20px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
 .x-wh h2{flex:1;cursor:default}
 /* 提示条：原型的 .x-toast。原型里它在整个页面顶部；独立窗口里放顶部会压住分类标题，改到窗口底部 */
 .x-toast{position:fixed;left:50%;bottom:18px;z-index:12;padding:10px 16px;border-radius:var(--r-pill);font:var(--type-label);white-space:nowrap;
