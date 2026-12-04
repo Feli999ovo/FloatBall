@@ -819,11 +819,19 @@ T.event.listen("skills:goto", (e) => select(e.payload));
     await reload();
     document.body.classList.toggle("fx", cfg.fx === true);
     document.body.classList.toggle("win", cfg.platform === "windows");
-    if (!cfg.fx) initBackdrop();
+    if (!cfg.fx) await initBackdrop();
     const goto = await invoke("skills_goto").catch(() => null);
     lbSel = (goto && skOf(goto) ? goto : null) || (saved()[0] && saved()[0].id);
     select(null);
   } catch (e) {
     jslog("启动：" + e);
   }
+  // 窗口建好时是藏着的（Rust 端 wait_ready）：底图垫好、列表排好、画完一帧再显示，免得先闪一个空的透明窗口框
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  try {
+    if (!(await win.isVisible())) {
+      await win.show();
+      await win.setFocus();
+    }
+  } catch (_) {}
 })();

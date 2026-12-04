@@ -289,6 +289,8 @@ export function initWindow() {
   // 点住小球：移动超过 4 像素算拖动，否则算点击
   press = null;
   orb.addEventListener("pointerdown", (e) => {
+    // 右键：菜单松手才弹，按下时先让程序截好玻璃底图，菜单出来得快
+    if (e.button === 2) invoke("ctx_prefetch").catch(() => {});
     if (e.button !== 0) return;
     press = { x: e.screenX, y: e.screenY, dragged: false, voice: false, lt: 0 };
     try {

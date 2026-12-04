@@ -199,6 +199,11 @@ async def record(out, only, url):
                 for i, t in enumerate(tabs):
                     await page.evaluate("(t) => document.querySelector(`.x-tabs [data-tab=${t}]`).click()", t); await page.wait_for_timeout(700)
                     await page.screenshot(path=os.path.join(out, "shots", f"s23_设置_{i + 1}_{t}.png"))
+            if sid.startswith("s24") and not err:   # 技能库：和 Windows 的 shots/ 一样，留列表和「+ 新建技能」两张静止截图
+                os.makedirs(os.path.join(out, "shots"), exist_ok=True)
+                await page.screenshot(path=os.path.join(out, "shots", "s24_技能库.png"))
+                await page.evaluate("document.getElementById('lbNew').click()"); await page.wait_for_timeout(700)
+                await page.screenshot(path=os.path.join(out, "shots", "s24_技能库_新建.png"))
             print("ok", sid, n, "帧", err or "", flush=True)
         await b.close()
 

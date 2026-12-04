@@ -570,6 +570,9 @@
       case "ctx_act":
         (st.ctxActs ||= []).push(a.id);
         return null;
+      case "ctx_prefetch":
+        st.ctxPrefetch = (st.ctxPrefetch || 0) + 1;
+        return null;
       case "capture_screen":
         return image;
       case "capture_window":
@@ -1134,6 +1137,11 @@
     },
     setFocus: async () => {
       st.focused = true;
+    },
+    isVisible: async () => st.visible !== false,
+    show: async () => {
+      st.visible = true;
+      st.shown = (st.shown || 0) + 1;
     },
     startDragging: async () => {
       st.dragStarted = true;

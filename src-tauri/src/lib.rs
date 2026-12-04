@@ -76,6 +76,7 @@ macro_rules! floatball_commands {
             commands::capture::read_text_file,
             commands::window::show_context_menu,
             commands::window::ctx_act,
+            commands::window::ctx_prefetch,
             commands::window::hide_ball,
             commands::capture::js_log,
             commands::voice::transcribe,

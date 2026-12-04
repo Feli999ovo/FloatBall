@@ -128,6 +128,11 @@ export const commands = {
 	showContextMenu: (sharing: boolean, orb: OrbBox | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("show_context_menu", { sharing, orb }, options),
 	/**  菜单里点了一项（或点别处、Esc 关掉时 id 为空） */
 	ctxAct: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("ctx_act", { id }, options),
+	/**
+	 *  右键在小球上按下：菜单要等松手才弹，先在后台把鼠标所在的屏幕截下来备着（Windows 的玻璃底图），
+	 *  菜单就不用松手后再等截屏
+	 */
+	ctxPrefetch: (options?: InvokeOptions) => __TAURI_INVOKE<void>("ctx_prefetch", undefined, options),
 	hideBall: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hide_ball", undefined, options),
 	/**  前端的报错打到终端（npm run dev 时能看到），方便排查 */
 	jsLog: (msg: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("js_log", { msg }, options),
@@ -361,13 +366,13 @@ export type ConvSummary = {
 
 /**
  *  右键菜单：照原型 .x-menu，自绘在一个透明小窗口（ctxmenu.html）里，和卡片同一种玻璃。
- *  项目先放程序已有的功能；以后的功能 PR 再往 ctx_items 里加。
+ *  菜单项和顺序照原型 #menu；「交给终端」照原型放在对话卡片的「⋯」里，不在这里。
  */
 export type CtxItem = CtxItem_Serialize | CtxItem_Deserialize;
 
 /**
  *  右键菜单：照原型 .x-menu，自绘在一个透明小窗口（ctxmenu.html）里，和卡片同一种玻璃。
- *  项目先放程序已有的功能；以后的功能 PR 再往 ctx_items 里加。
+ *  菜单项和顺序照原型 #menu；「交给终端」照原型放在对话卡片的「⋯」里，不在这里。
  */
 export type CtxItem_Deserialize = {
 	id: string,
@@ -378,7 +383,7 @@ export type CtxItem_Deserialize = {
 
 /**
  *  右键菜单：照原型 .x-menu，自绘在一个透明小窗口（ctxmenu.html）里，和卡片同一种玻璃。
- *  项目先放程序已有的功能；以后的功能 PR 再往 ctx_items 里加。
+ *  菜单项和顺序照原型 #menu；「交给终端」照原型放在对话卡片的「⋯」里，不在这里。
  */
 export type CtxItem_Serialize = {
 	id: string,
@@ -794,6 +799,10 @@ export type Sel_Serialize = {
 	apps: string[],
 };
 
+/**
+ *  技能 = 一份做法说明书（照原型技能库）：名称 · 说明（Agent 靠它判断什么时候用）· 做法 · 附带文件 · 需要的工具。
+ *  谁能用不存在这里：就是各个 Agent 的 skills（Agent 编辑页「会的技能」），两边是同一份数据。
+ */
 export type Skill = Skill_Serialize | Skill_Deserialize;
 
 /**  技能的附带文件：存在数据目录「技能文件」下（key = 子目录/文件名），不是用户原来那个文件 */

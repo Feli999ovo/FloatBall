@@ -19,6 +19,7 @@ pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
             title: "悬浮球设置",
             size: (480.0, 600.0),
             min: (440.0, 480.0),
+            wait_ready: false,
         },
     );
 }
@@ -33,6 +34,7 @@ pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
             title: "技能库",
             size: (780.0, 560.0),
             min: (600.0, 440.0),
+            wait_ready: true,
         },
     );
 }
@@ -43,6 +45,8 @@ pub(crate) struct GlassWin {
     title: &'static str,
     size: (f64, f64),
     min: (f64, f64),
+    /// 先藏着，等页面画好（底图垫好、列表排好）自己 show：免得先闪一帧空的透明窗口框
+    wait_ready: bool,
 }
 
 fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
@@ -102,9 +106,19 @@ fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
         } else {
             b
         };
-        let built = b.build();
-        if let Err(e) = built {
-            log::error!("{} window: {e}", spec.label);
+        let b = b.visible(!spec.wait_ready);
+        match b.build() {
+            Err(e) => log::error!("{} window: {e}", spec.label),
+            // 页面万一没能自己 show（脚本出错），1.5 秒后兜底显示
+            Ok(w) if spec.wait_ready => {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                if !w.is_visible().unwrap_or(true) {
+                    log::warn!("{} 窗口页面没有自己显示，兜底显示", spec.label);
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+            Ok(_) => {}
         }
     });
 }
@@ -591,7 +605,22 @@ pub async fn show_context_menu(
         let (bx, by) = ((x - mrect.0).round() as i32, (y - mrect.1).round() as i32);
         let (bw, bh) = (w.round() as u32, h.round() as u32);
         let (px, py) = ((x + w / 2.0) as i32, (y + h / 2.0) as i32);
+        let (fx, fy) = (x.round() as i32, y.round() as i32);
+        // 右键按下时已经开始截屏（ctx_prefetch）：用那张，省掉松手后再截的时间；没有或不合用再现截
+        let pre = CTX_SHOT
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|(at, _)| at.elapsed() < std::time::Duration::from_millis(1500));
+        let wait = std::time::Duration::from_millis(240);
         let shot = tauri::async_runtime::spawn_blocking(move || {
+            if let Some((_, rx)) = pre {
+                if let Ok(Ok((ox, oy, img))) = rx.recv_timeout(wait) {
+                    if let Ok(url) = capture::blur_region(img, fx - ox, fy - oy, bw, bh) {
+                        return Ok(url);
+                    }
+                }
+            }
             capture::backdrop_at(px, py, bx, by, bw, bh)
         });
         match tokio::time::timeout(std::time::Duration::from_millis(250), shot).await {
@@ -611,6 +640,36 @@ pub async fn show_context_menu(
     menu.show().map_err(|e| e.to_string())?;
     let _ = menu.set_focus();
     Ok(())
+}
+
+/// 右键按下时截好的整块屏幕（屏幕左上角 + 图），松手弹菜单时拿来做玻璃底图
+#[cfg(windows)]
+type CtxShot = (
+    std::time::Instant,
+    std::sync::mpsc::Receiver<Result<(i32, i32, image::DynamicImage), String>>,
+);
+#[cfg(windows)]
+static CTX_SHOT: std::sync::Mutex<Option<CtxShot>> = std::sync::Mutex::new(None);
+
+/// 右键在小球上按下：菜单要等松手才弹，先在后台把鼠标所在的屏幕截下来备着（Windows 的玻璃底图），
+/// 菜单就不用松手后再等截屏
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn ctx_prefetch(app: AppHandle) {
+    #[cfg(windows)]
+    {
+        let Ok(c) = app.cursor_position() else {
+            return;
+        };
+        let (px, py) = (c.x as i32, c.y as i32);
+        let (tx, rx) = std::sync::mpsc::channel();
+        *CTX_SHOT.lock().unwrap() = Some((std::time::Instant::now(), rx));
+        std::thread::spawn(move || {
+            let _ = tx.send(capture::monitor_shot_at(px, py));
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = app;
 }
 
 /// 菜单里点了一项（或点别处、Esc 关掉时 id 为空）
