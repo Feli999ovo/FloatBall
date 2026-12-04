@@ -205,13 +205,18 @@ async def test_orb_drag(orb_page):
     # 程序报进来就滑出，网页的 pointerenter 一直没来时程序报离开就缩回
     a = (await pg.evaluate("__mock")).get("hoverArea")
     check(a and abs(a["r"] - 36) < 1 and abs(a["cx"] - 48) < 1 and abs(a["cy"] - 48) < 1, f"收起时把小球的圆告诉程序 {a}")
-    await pg.evaluate("__emit('orb-hover', true)"); await pg.wait_for_timeout(60)
+    await pg.evaluate("__emit('orb-hover', { on: true, x: 48, y: 48 })"); await pg.wait_for_timeout(60)
     check(await pg.evaluate("orb.classList.contains('peel') && orb.classList.contains('peeling')"), "程序报指针进来：不等 pointerenter 就滑出")
     await pg.wait_for_timeout(700)
     check(abs((await pg.evaluate("__mock"))["pos"]["x"] - peek_x) < 0.01, "程序报进来：整球滑出")
-    await pg.evaluate("__emit('orb-hover', false)"); await pg.wait_for_timeout(750)
+    # 离开时光标停在小球和屏幕边之间让出来的那一条里：不缩回；离开那一条才缩回
+    r = await pg.evaluate("(() => { const r = orb.getBoundingClientRect(); return [r.right, r.top + r.height / 2]; })()")
+    await pg.evaluate(f"__emit('orb-hover', {{ on: false, x: {r[0] + 4}, y: {r[1]} }})"); await pg.wait_for_timeout(200)
+    check(await pg.evaluate("orb.classList.contains('peel')"), "程序报离开、光标在球和屏幕边之间：不缩回")
+    await pg.evaluate("__emit('orb-hover', { on: true, x: 48, y: 48 })"); await pg.wait_for_timeout(30)
+    await pg.evaluate("__emit('orb-hover', { on: false, x: 2, y: 2 })"); await pg.wait_for_timeout(750)
     m = await pg.evaluate("__mock")
-    check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"程序报离开（网页没收到 pointerenter）：缩回 x={m['pos']['x']}")
+    check(abs(m["pos"]["x"] - docked_x) < 0.01 and not await pg.evaluate("orb.classList.contains('peel')"), f"程序报离开：不等 pointerleave 就缩回 x={m['pos']['x']}")
 
     # 4d 系统拖动（拿不到光标位置时的退路）且松手事件被吞：窗口停下吸边后按下状态清掉，悬停滑出 → 离开照样缩回
     await reset(pg, (1300, 300))

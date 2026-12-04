@@ -14,7 +14,7 @@
 //! 悬停与按下（Windows，orb_hover_watch）：网页收到指针事件比光标实际移动晚 30–40ms（WebView2 的输入延迟），
 //! 贴边的球滑出就晚 1–2 帧，按下事件的 timeStamp 也偏晚，越过 4px 那一步算出来的间隔只有实际的三分之一、
 //! 第一次速度偏大、松手回弹偏深。所以收起时另起一个线程直接读光标（GetCursorPos，不经主线程）：
-//! 光标离小球远时约 40 次/秒，靠近时约 300 次/秒；进出小球的圆时发 orb-hover（true / false），
+//! 光标离小球远时约 40 次/秒，靠近时约 300 次/秒；进出小球的圆时发 orb-hover（进 / 出和光标在窗口里的位置），
 //! 在小球上按下主键时记下时刻，越过 4px 时连同「按下到越过」的毫秒（held）一起报，网页拿它当第一步的间隔。
 
 use serde::Serialize;
@@ -68,6 +68,22 @@ pub(crate) struct DragStart {
     pub held: Option<f64>,
 }
 
+/// 悬停线程报给网页的一次进出：on 进来 / 离开，x、y 是这时光标在窗口里的位置（逻辑像素，网页据此判断
+/// 离开时是不是停在小球和屏幕边之间让出来的那一条里）
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct Hover {
+    pub on: bool,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// 光标（物理像素）在窗口里的位置（逻辑像素）。win：窗口左上角（物理像素）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn in_window(cursor: (f64, f64), win: (f64, f64), scale: f64) -> (f64, f64) {
+    let s = if scale > 0.0 { scale } else { 1.0 };
+    ((cursor.0 - win.0) / s, (cursor.1 - win.1) / s)
+}
+
 /// 光标（物理像素）离小球圆边的逻辑像素距离，在圆里为负。win：窗口左上角（物理像素），
 /// area：圆心、半径（窗口内逻辑像素）
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -77,8 +93,7 @@ pub(crate) fn hover_gap(
     scale: f64,
     area: (f64, f64, f64),
 ) -> f64 {
-    let s = if scale > 0.0 { scale } else { 1.0 };
-    let (x, y) = ((cursor.0 - win.0) / s, (cursor.1 - win.1) / s);
+    let (x, y) = in_window(cursor, win, scale);
     (x - area.0).hypot(y - area.1) - area.2
 }
 
@@ -225,7 +240,12 @@ impl OrbDrag {
             let Some((a, (pos, scale), c)) = seen else {
                 if was_in {
                     was_in = false;
-                    let _ = win.emit_to(label.as_str(), "orb-hover", false);
+                    let off = Hover {
+                        on: false,
+                        x: -1.0,
+                        y: -1.0,
+                    };
+                    let _ = win.emit_to(label.as_str(), "orb-hover", off);
                 }
                 fine = None;
                 std::thread::sleep(Duration::from_millis(50));
@@ -235,7 +255,9 @@ impl OrbDrag {
             let inside = gap <= 0.0;
             if inside != was_in {
                 was_in = inside;
-                let _ = win.emit_to(label.as_str(), "orb-hover", inside);
+                let (x, y) = in_window(c, pos, scale);
+                let h = Hover { on: inside, x, y };
+                let _ = win.emit_to(label.as_str(), "orb-hover", h);
             }
             let down = primary_down();
             if down && !was_down && gap <= 2.0 {
@@ -435,6 +457,7 @@ mod tests {
             hover_gap((188.0, 148.0), (100.0, 100.0), 1.0, (48.0, 48.0, 36.0)),
             4.0
         );
+        assert_eq!(in_window((188.0, 148.0), (100.0, 100.0), 2.0), (44.0, 24.0));
         // 150%：物理像素先减窗口位置再除缩放；窗口一部分在屏幕外（负坐标）也照算
         assert_eq!(
             hover_gap((-30.0, 72.0), (-120.0, 0.0), 1.5, (48.0, 48.0, 36.0)),

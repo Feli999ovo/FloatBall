@@ -9,7 +9,7 @@
 Windows 截帧间隔不均（约 30–48ms），原型每 1/30 秒一帧：Windows 的值按录制毫秒线性插到原型的帧时刻上。
 原型另有「计算」列：probe.csv 里玻璃 transform 的 scaleX / scaleY（每 1/60 秒一个，取同一时刻）。
 
-起步与悬停滑出：光标越过 4px（293ms）/ 移到贴边的球上（贴边段 1700ms）之后，
+起步、悬停滑出与缩回：光标越过 4px（293ms）/ 移到贴边的球上（贴边段 1700ms）/ 移开（2050ms）之后，
 Windows 看 winmoves.csv（录制脚本另一线程每 1ms 记的窗口挪动）里窗口 x 第一次变的时刻，原型看 probe.csv 里小球位置第一次变的时刻。
 依赖 numpy、Pillow。
 """
@@ -135,6 +135,8 @@ def main():
     if os.path.isdir(d):
         # 贴边段：1700ms 光标移到贴边的球上
         first_move(d, os.path.join(proto, "dock"), 1700 - 1, "悬停滑出（光标移到贴边的球上后）")
+        # 2050ms 光标移开
+        first_move(d, os.path.join(proto, "dock"), 2050 - 1, "移开缩回（光标离开滑出的球后）")
     if out:
         open(out, "w").write("\n".join(lines) + "\n")
 

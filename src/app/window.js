@@ -72,8 +72,6 @@ export function setDock(side) {
 // 指针是否在小球上（pointerenter / pointerleave 记下）。滑出来以后，指针在球和屏幕边之间让出来的那一条里也算
 // （见 overPeel）。别的短动画挡掉了一次滑出 / 缩回时，滑动结束后按它补一次，免得指针已经离开、球却一直露在外面
 let inside = false;
-// 指针移上来是程序先看到的（orb-hover，见 syncHover），网页自己的 pointerenter 还没来
-let rustHover = false;
 
 // 把小球在窗口里的圆告诉程序（收起时；展开时 r = 0 不看）。Windows 上程序据此直接读光标：
 // 指针进出小球时发 orb-hover（比网页的 pointerenter 早 1–2 帧），按下时记下时刻（越过 4px 时报 held）
@@ -114,7 +112,8 @@ let glide = null;
 async function slideTo(from, to, y, out) {
   const g = { at: from, to, y, out, busy: null };
   glide = g;
-  const t0 = performance.now(),
+  // 照浏览器的过渡：样式一改，下一次画出来时已经走了约一帧；所以第一步就挪，不先原地放一次（真机录制里滑出晚一帧）
+  const t0 = performance.now() - 1000 / 60,
     quiet = calm();
   while (glide === g) {
     const u = quiet ? 1 : Math.min((performance.now() - t0) / SLIDE_MS, 1);
@@ -428,23 +427,23 @@ export function initWindow() {
   glide = null;
   orb.addEventListener("pointerenter", () => {
     inside = true;
-    rustHover = false;
     if (docked && !orb.classList.contains("peel") && !press) peel(true);
   });
-  // 程序先看到指针进出小球（Windows，见 src-tauri/src/orb_drag.rs）：进来就照 pointerenter 滑出；
-  // 网页的 pointerenter 一直没来（指针只擦过圆边）时，程序报离开就照 pointerleave 缩回
-  listen("orb-hover", ({ payload: on }) => {
-    if (on) {
+  // 程序先看到指针进出小球（Windows，见 src-tauri/src/orb_drag.rs）：进来就照 pointerenter 滑出，离开就照 pointerleave
+  // 缩回（停在小球和屏幕边之间让出来的那一条里不算离开），都比网页自己的指针事件早 1–2 帧。{ on, x, y }：x、y 是光标在窗口里的位置
+  listen("orb-hover", ({ payload: h }) => {
+    if (!h) return;
+    if (h.on) {
       if (inside || orb.matches(":hover")) return;
       inside = true;
-      rustHover = true;
       if (docked && !orb.classList.contains("peel") && !press) peel(true);
-    } else if (rustHover) {
-      rustHover = false;
-      if (orb.matches(":hover")) return;
-      inside = false;
-      if (docked && orb.classList.contains("peel") && !press) peel(false);
+      return;
     }
+    if (!inside || press) return;
+    const peeled = docked && orb.classList.contains("peel");
+    if (peeled && overPeel({ clientX: h.x, clientY: h.y })) return;
+    inside = false;
+    if (peeled) peel(false);
   });
   addEventListener("resize", () => syncHover());
   setTimeout(syncHover, 300);
