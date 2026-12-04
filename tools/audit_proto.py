@@ -122,7 +122,13 @@ async def s15b(r): r.mark("esc"); await r.key("Escape")
 async def s16(r): r.mark("sent"); await r.js_click("#teamBtn")
 async def s16b(r): r.mark("esc"); await r.key("Escape"); await r.js_click("#btns [data-s=work]")   # 原型：工作中 4 秒 → 完成
 async def s17(r): await r.move(BX - 200, BY); await r.sleep(200); r.mark("onto"); await r.glide(BX - 200, BY, BX, BY, 300)
-async def s18(r): await r.move(300, 300); r.mark("key"); await r.js_click("#shotBtn")
+async def s18(r):   # 和 audit-windows.ps1 一样：打开选区 → 拖框（250,200）→（650,480）
+    await r.move(300, 300); await r.js_click("#shotBtn"); await r.sleep(50)
+    # 原型先弹 macOS 的屏幕录制权限说明（Windows 无需授权，程序不弹）：直接「已开启，继续」
+    await r.page.evaluate("document.querySelector('.x-grab-gate .x-pri')?.click()"); r.mark("key"); await r.sleep(1500)
+    await r.move(250, 200); await r.sleep(150); r.mark("down"); await r.page.mouse.down()
+    await r.glide(250, 200, 650, 480, 450); await r.sleep(80); await r.page.mouse.up(); r.mark("up")
+async def s18b(r): r.mark("ask"); await r.key("Enter")   # 焦点在「问问它」上：回车 = 点它
 async def s19(r):
     await r.js_click("#shareBtn"); await r.sleep(1200)
     r.mark("pick"); await r.js_click(".x-scp [data-b=screen]"); await r.move(120, 700)   # 原型模拟 macOS 系统选择器「共享整个屏幕」
@@ -145,7 +151,7 @@ SCENES = [
     ("s11_睡眠与唤醒", "orb", 1500, s11, False), ("s12_对话卡片回答", "wide", 3500, s12, False), ("s13_思考到完成", "orb", 2000, s13, False),
     ("s15_等确认_卡片", "wide", 3000, s15, False), ("s15b_等确认_小球", "orb", 3000, s15b, True),
     ("s16_多Agent卡", "wide", 4500, s16, False), ("s16b_工作与进度环", "orb", 9000, s16b, True),
-    ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 2500, s18, False), ("s19_共享屏幕弧", "orb", 3500, s19, False),
+    ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 900, s18, False), ("s18b_截屏飞行", "full", 3500, s18b, True), ("s19_共享屏幕弧", "orb", 3500, s19, False),
     ("s20_定时任务", "wide", 2500, s20, False), ("s21_交给终端", "wide", 3000, s21, False), ("s22_划词工具栏", "sel", 1800, s22, False),
     ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "wide", 2500, s24, False),
 ]

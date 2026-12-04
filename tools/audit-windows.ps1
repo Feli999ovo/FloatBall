@@ -432,8 +432,15 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   Scene 's17_悬停入口' '指针停在球上：弹出快捷小泡' 'wide' 25 2500 { MoveTo ($BX - 200) $BY; Start-Sleep -Milliseconds 200; M 'onto'; Glide ($BX - 200) $BY $BX $BY 300 }
   MoveTo 120 700; Start-Sleep -Milliseconds 1200; Ensure-Collapsed
 
-  Scene 's18_截屏提问' 'Alt+S：截屏选区' 'full' 12 2500 { MoveTo 300 300; M 'key'; TypeText '%s' }
+  # 截屏提问：Alt+S 打开选区 → 拖框（250,200）→（650,480）→ 动作栏；再按回车点「问问它」（焦点在它上面，和点一下一样）：
+  # 缩略图飞向小球、小球吞一口、打开对话。原型 audit_proto.py 的 s18 / s18b 做同样的动作
+  Scene 's18_截屏提问' 'Alt+S：截屏选区，拖框选区域，弹出动作栏' 'full' 15 900 {
+    MoveTo 300 300; M 'key'; TypeText '%s'; Start-Sleep -Milliseconds 1500
+    MoveTo 250 200; Start-Sleep -Milliseconds 150; M 'down'; LDown; Glide 250 200 650 480 450; Start-Sleep -Milliseconds 80; LUp; M 'up'
+  }
   Shot 's18_截屏提问'
+  Scene 's18b_截屏飞行' '点「问问它」：缩略图飞进小球，吞一口，打开对话' 'full' 30 3500 { M 'ask'; Key 0x0D }
+  Shot 's18b_截屏飞行后'
   Reset-App   # 截图留在输入框里，Esc 收不干净：重启，让共享弧在收起的小球上看
 
   if (Want 's19') {
