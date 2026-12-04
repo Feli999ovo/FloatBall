@@ -18,6 +18,8 @@ export const stage = {
   box: { x: 0, y: 0, w: 0, h: 0 },
   // 最近一次交给程序的收鼠标区域
   hit: "",
+  // 展开了但只有胶囊、卡片还没出来时：返回只收胶囊那一条的矩形（窗口里的逻辑坐标）；null = 整个虚拟窗口收鼠标
+  only: null,
   // 舞台建好（或确定不用）时完成；启动时等它再吸边、记位置
   ready: Promise.resolve(),
 };
@@ -60,6 +62,17 @@ function setHit(rects) {
   if (s === stage.hit) return Promise.resolve();
   stage.hit = s;
   return invoke("stage_hit", { rects: s }).catch((e) => jslog("设收鼠标区域失败：" + e));
+}
+
+// 虚拟窗口里该收鼠标的矩形
+function boxHit(b) {
+  return (stage.only && stage.only()) || [b];
+}
+
+// 卡片出来 / 收回、版面挪动后：按现在的虚拟窗口重设收鼠标区域
+export function syncHit() {
+  if (stage.on) return setHit(boxHit(stage.box));
+  return Promise.resolve();
 }
 
 // 启动：真窗口扩成舞台、小球放正中，屏幕上的位置不变（程序按上次记住的位置放的是小球那一块）
@@ -209,6 +222,7 @@ export async function reshape(w, h, x, y, hide, relayout) {
       placeBody();
       relayout();
       await frame();
+      await syncHit();
     } finally {
       body.classList.remove("resizing");
     }
@@ -224,7 +238,7 @@ export async function reshape(w, h, x, y, hide, relayout) {
   // 画完这一帧（新框里的内容已经在屏幕上）再把区域缩成新框；调用方不用等
   frame()
     .then(frame)
-    .then(() => stage.box === nb && setHit([nb]));
+    .then(() => stage.box === nb && setHit(boxHit(nb)));
   return { dx: 0, dy: 0 };
 }
 

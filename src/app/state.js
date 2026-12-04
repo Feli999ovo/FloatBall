@@ -56,6 +56,7 @@ export function initState() {
   // 留白 + 胶囊（小球高）+ 间距 + 卡片
   S = {
     open: false,
+    card: false, // 展开时对话卡片在不在（照原型：点小球只开胶囊，有内容才出卡片，见 window.js 的 showCard）
     pinned: false,
     busy: null, // 当前对话里正在生成的请求 id（别的对话在后台跑的不算）
     convId: null, // 历史里的对话 id

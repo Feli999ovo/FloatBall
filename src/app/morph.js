@@ -1,4 +1,4 @@
-import { calm, jellyWobble } from "./jelly.js";
+import { calm, jellyNow, jellyWobble } from "./jelly.js";
 import { $, body, CAP_W, orb } from "./state.js";
 
 /* ───────── 展开 / 收起的形变（照原型 design-reference/index.html 的形变时间轴 T，约 2318、2543–2570、2705–2760 行）─────────
@@ -81,6 +81,10 @@ function apply() {
     org = dir < 0 ? "100% 50%" : "0 50%";
   e.bar.style.width = f.gw + "px";
   e.cap.style.opacity = String(f.xf);
+  // 原型的展开 / 收起那一下弹簧形变作用在整块玻璃上：球由 jelly.js 压，看得见的胶囊在这里跟着压（以不动的那一端为支点）
+  const st = f.xf > 0 ? jellyNow() : 0;
+  e.cap.style.transform = Math.abs(st) > 1e-4 ? `scale(${1 + st},${1 - st * 0.6})` : "";
+  e.cap.style.transformOrigin = org;
   if (f.capW != null) {
     e.cap.style.width = f.capW + "px";
     e.cap.style.left = dir < 0 ? "auto" : "0";
@@ -102,7 +106,7 @@ function apply() {
 function clear() {
   const e = parts();
   e.bar.style.width = "";
-  for (const k of ["opacity", "width", "left", "right"]) e.cap.style[k] = "";
+  for (const k of ["opacity", "width", "left", "right", "transform", "transformOrigin"]) e.cap.style[k] = "";
   for (const el of e.shape) el.style.opacity = el.style.transform = el.style.transformOrigin = "";
   e.breath.style.transform = "";
   for (const k of ["--fx", "--fy", "--fdx"]) orb.style.removeProperty(k);
@@ -118,11 +122,12 @@ function wobble(open) {
   if (!open) return;
   wob = performance.now();
   const cap = parts().cap;
+  cap.style.transformOrigin = M.dir < 0 ? "100% 50%" : "0 50%"; // 原型展开后的晃动以不动的那一端为支点
   cancelAnimationFrame(wobRaf);
   const step = (now) => {
     const u = (now - wob) / 650;
     if (u >= 1 || !wob) {
-      cap.style.transform = "";
+      cap.style.transform = cap.style.transformOrigin = "";
       wobRaf = 0;
       return;
     }
@@ -137,7 +142,7 @@ function stopWobble() {
   wob = 0;
   cancelAnimationFrame(wobRaf);
   wobRaf = 0;
-  parts().cap.style.transform = "";
+  parts().cap.style.transform = parts().cap.style.transformOrigin = "";
 }
 
 /* 朝展开（open = true）或收起走。dir：往哪边长（-1 往左）。

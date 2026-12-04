@@ -1,4 +1,4 @@
-import { jslog, mutable, orb, S } from "./state.js";
+import { jslog, mutable, orb, PAD, S } from "./state.js";
 
 // 临时诊断（录制后删）
 const DBG = { t0: 0, back: 0, tr: 0, s: [] };
@@ -100,6 +100,18 @@ export function jellyWobble() {
   kick();
 }
 
+// 展开 / 收起的那一下（原型 expand() 里 sv += 0.06、collapse() 里 sv += 0.07，ang = 0）：
+// 弹簧被横向踢一下，和形变时间轴的压扁叠在一起 —— 约 50–80ms 到峰值（宽 +9%），250ms 内弹回
+export function jellyKick(dv) {
+  if (calm()) return;
+  ang = 0;
+  sv += dv;
+  kick();
+}
+
+// 这一刻弹簧的形变量（胶囊收起时跟着压扁，见 morph.js）
+export const jellyNow = () => st;
+
 export function jellyState() {
   return { st, sv, ang, hx, hy, wob, drag: !!drag };
 }
@@ -150,7 +162,8 @@ function step(now) {
 
 // 窗口四周只有 PAD 宽的透明边：过冲的峰值超出时柔和地压一下，不让玻璃被窗口边裁掉
 function fit(v) {
-  const size = orb.offsetWidth || 72,
+  // 小球边长 = 窗口边长 − 两边留白（不读 offsetWidth：展开那一帧样式刚改过，读它会多排一次版）
+  const size = mutable.SMALL - PAD * 2,
     half = mutable.SMALL / 2 - 0.5;
   const lim = half / (size * R_VIS * BREATH) - 1,
     knee = lim - 0.05;

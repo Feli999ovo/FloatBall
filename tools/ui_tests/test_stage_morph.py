@@ -106,14 +106,20 @@ async def test_stage_expand_collapse(stage_page):
         if abs(f["barW"] - g["gw"]) > 0.6 or abs(f["glass"] - (1 - g["xf"])) > 0.02 or abs(f["cap"] - g["xf"]) > 0.02:
             off.append((round(f["T"]), round(f["barW"], 1), round(g["gw"], 1), f["glass"], f["cap"]))
     check(not off, f"每帧胶囊宽、球与胶囊的交叉淡入照原型时间轴 {off[:3]}")
-    card_on = [i for i, f in enumerate(rec) if f["card"] > 0.01]
-    check(card_on and all(rec[i]["card"] > 0.01 for i in range(card_on[0], len(rec))), "卡片出现后每一帧都在（不闪）")
+    check(all(f["card"] < 0.01 for f in rec), "点小球只拉成胶囊：卡片一帧都不出来（照原型，没有内容不开卡片）")
     sq = [f for f in mv if f["T"] < 400]
     check(sq and all(f["arc"] > 0.5 for f in sq[len(sq) // 2:]), "形变前半段眼睛眯成 ^^（原型 squint）")
-    end = await pg.evaluate("({ hit: __mock.hit, box: { ...stage.box }, cls: document.body.className, barW: document.querySelector('#bar').getBoundingClientRect().width, fx: getComputedStyle(document.querySelector('#orb')).getPropertyValue('--fx').trim() })")
-    check(end["hit"] == f"{end['box']['x']},{end['box']['y']},364,364" and end["box"]["w"] == 364, f"展开后收鼠标的区域 = 展开的版面 {end['hit']}")
-    check(end["barW"] == 288 and "morph" not in end["cls"], f"走完交给 CSS 终态（胶囊 288） {end}")
+    end = await pg.evaluate("({ hit: __mock.hit, box: { ...stage.box }, cls: document.body.className, bar: (() => { const r = document.querySelector('#bar').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })(), barW: document.querySelector('#bar').getBoundingClientRect().width, fx: getComputedStyle(document.querySelector('#orb')).getPropertyValue('--fx').trim() })")
+    h = hit_rect(end["hit"])
+    check(end["box"]["w"] == 364 and ";" not in end["hit"] and inside(end["bar"], h) and h[3] - h[1] <= 72 + 12.5 and h[2] - h[0] <= 288 * 1.12 + 12.5,
+          f"只有胶囊时只收胶囊那一条（卡片那块透明处点到后面的窗口） {end['hit']} bar={end['bar']}")
+    check(end["barW"] == 288 and "morph" not in end["cls"] and "card" not in end["cls"].split(), f"走完交给 CSS 终态（胶囊 288） {end}")
     check(end["fx"] == "0.865", f"胶囊里眼睛缩到原型的比例（CSS 终态和时间轴终点一致） {end['fx']}")
+    await shot("stage_open_capsule")
+    # 有内容（这里：从菜单打开对话）时卡片从胶囊那一侧长出来，收鼠标的区域扩到整个展开的版面
+    await pg.evaluate("expand('chat')"); await pg.wait_for_timeout(500)
+    c = await pg.evaluate("({ hit: __mock.hit, box: { ...stage.box }, card: +getComputedStyle(document.querySelector('#card')).opacity, cls: document.body.className })")
+    check(c["card"] > 0.99 and c["hit"] == f"{c['box']['x']},{c['box']['y']},364,364", f"打开卡片后收鼠标的区域 = 展开的版面 {c}")
     await shot("stage_open")
 
     # 收起：逐帧（1.5 倍速倒放）
@@ -164,17 +170,23 @@ async def test_stage_backdrop_late(stage_page):
     t_start = next((f["t"] for f in rec if f["T"] > 0), None)
     lag = None if t_start is None else round(t_start - up)
     check(lag is not None and lag <= 40, f"点下去不等底图，下一两帧就开始形变（底图要 300ms） 起步 {lag}ms")
+    check(early["card"] < 0.01, f"点小球只开胶囊，卡片不出来（照原型） {early}")
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(900)
+    # 从菜单打开对话（卡片和展开同时出来）：底图没到时先用不透明的底
+    await pg.evaluate("expand('chat')"); await pg.wait_for_timeout(150)
+    early = await pg.evaluate("({ glassy: document.querySelector('#card').classList.contains('glassy'), card: +getComputedStyle(document.querySelector('#card')).opacity })")
     check(not early["glassy"] and early["card"] > 0.5, f"底图没到时卡片照常长出来、用不透明的底 {early}")
+    await pg.wait_for_timeout(1250)
     check(await pg.evaluate("document.querySelector('#card').classList.contains('glassy')"), "底图到了换成毛玻璃")
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(900)
     # 形变走完还没到：不用（免得卡片已经展开好了底突然变）
     await pg.evaluate("__bdMs = 1300")
-    await pg.click("#orb"); await pg.wait_for_timeout(1600)
+    await pg.evaluate("expand('chat')"); await pg.wait_for_timeout(1600)
     check(not await pg.evaluate("document.querySelector('#card').classList.contains('glassy')"), "形变走完（900ms）还没到的底图不用")
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(900)
     # 收起后才到：不用
     await pg.evaluate("__bdMs = 400")
-    await pg.click("#orb"); await pg.wait_for_timeout(100)
+    await pg.evaluate("expand('chat')"); await pg.wait_for_timeout(100)
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(900)
     check(not await pg.evaluate("document.querySelector('#card').classList.contains('glassy')"), "收起后才到的底图不用")
     await pg.evaluate("__mock.backdrop = null")
