@@ -14,7 +14,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [Parameter(Mandatory = $true)][string]$Out,
   [string]$Wallpaper,
-  [string]$Only = ''
+  [string]$Only = ''   # 只录这些场景（前缀，逗号分隔），如 s01,s02,s11,s12,cpu；cpu = 量眼睛跟随全局光标的 CPU 占用
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
@@ -74,6 +74,13 @@ public static class W {
       return true;
     }, IntPtr.Zero);
     return string.Join(" | ", names);
+  }
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  // 屏幕上这一点的鼠标落到哪个进程的窗口（看 SetWindowRgn 让出来的透明区是不是真的穿透到后面）
+  public static uint PidAt(int x, int y) {
+    var h = GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
+    uint pid = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid); return pid;
   }
   public static IntPtr MainWindowOf(uint pid) {
     var l = WindowsOf(pid);
@@ -149,6 +156,7 @@ $Root = Split-Path $PSScriptRoot
 $rec = New-Object Audit.Rec
 $script:appPid = 0
 $script:notes = @()   # 每个场景的备注（没做成、退回的办法……），写进 summary.json
+$script:cpu = @()     # CPU 占用（-Only 里有 cpu 时量），写进 cpu.json
 
 # 小球中心（和原型 1024×768 视口里一致）；窗口左上角 = 中心 − 48（小球 72 + 两边各 12 留白）
 $BX = 922; $BY = 370
@@ -272,6 +280,62 @@ function Ensure-Collapsed {
   for ($k = 0; $k -lt 3 -and -not (Ball); $k++) { Esc; Start-Sleep -Milliseconds 700 }
 }
 
+# ── CPU：程序进程 + 它的 WebView2 子进程（整棵进程树）在一段时间里用掉的 CPU 时间 ÷ 墙钟时间 = 占一个核的百分之几 ──
+function TreePids([int]$root) {
+  $all = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+  $ids = New-Object 'System.Collections.Generic.List[int]'; $ids.Add($root)
+  for ($i = 0; $i -lt $ids.Count; $i++) {
+    foreach ($p in $all) { if ([int]$p.ParentProcessId -eq $ids[$i] -and -not $ids.Contains([int]$p.ProcessId)) { $ids.Add([int]$p.ProcessId) } }
+  }
+  return , $ids
+}
+function CpuMs($ids) {
+  $t = 0.0
+  foreach ($id in $ids) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { $t += $p.TotalProcessorTime.TotalMilliseconds } catch { } } }
+  return $t
+}
+# 每个进程一个短名：floatball（Rust 主进程）/ 浏览器主进程 / renderer（网页）/ gpu-process（合成）/ utility……，分开看 CPU 花在哪
+function ProcKind([int]$id) {
+  if ($id -eq $script:appPid) { return 'floatball' }
+  $c = (Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine
+  if ($c -match '--type=([\w-]+)') { return $Matches[1] } else { return 'webview-main' }
+}
+function CpuOne([int]$id) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { return $p.TotalProcessorTime.TotalMilliseconds } catch { } }; return 0.0 }
+function CpuPhase([string]$name, [int]$ms, [scriptblock]$act) {
+  $ids = TreePids $script:appPid   # 先取好进程树，量的时候不再查（查进程树本身也费 CPU，但算在 PowerShell 头上）
+  $kinds = @{}; foreach ($id in $ids) { $kinds[$id] = ProcKind $id }
+  # 计时器不能叫 $sw：PowerShell 变量名不分大小写，会盖住屏幕宽 $SW（MoveTo 里要用）
+  $per0 = @{}; foreach ($id in $ids) { $per0[$id] = CpuOne $id }
+  $c0 = CpuMs $ids; $clock = [Diagnostics.Stopwatch]::StartNew()
+  & $act
+  while ($clock.ElapsedMilliseconds -lt $ms) { Start-Sleep -Milliseconds 50 }
+  $c1 = CpuMs $ids; $wall = $clock.ElapsedMilliseconds
+  $by = [ordered]@{}; foreach ($id in $ids) { $k = $kinds[$id]; $v = [Math]::Round(100.0 * ((CpuOne $id) - $per0[$id]) / [Math]::Max(1, $wall), 2); if ($by.Contains($k)) { $by[$k] += $v } else { $by[$k] = $v } }
+  $pct = 100.0 * ($c1 - $c0) / [Math]::Max(1, $wall)
+  $parts = ($by.Keys | ForEach-Object { '{0} {1:n2}%' -f $_, $by[$_] }) -join '，'
+  Log ("CPU {0}：{1:n2}% 单核（{2:n0} ms CPU / {3} ms，进程树 {4} 个进程：{5}）" -f $name, $pct, ($c1 - $c0), $wall, $ids.Count, $parts)
+  $script:cpu += [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $ids.Count; by_process = $by }
+}
+# 指针绕 (cx,cy) 半径 r 转圈，持续 ms 毫秒（每 30ms 一步，像手在动）
+function Circle([int]$cx, [int]$cy, [int]$r, [int]$ms) {
+  $clock = [Diagnostics.Stopwatch]::StartNew(); $i = 0
+  while ($clock.ElapsedMilliseconds -lt $ms) { $a = $i * 0.08; MoveTo ([int]($cx + $r * [Math]::Cos($a))) ([int]($cy + $r * [Math]::Sin($a))); $i++; Start-Sleep -Milliseconds 30 }
+}
+# 资源：程序和它的 WebView2 子进程，$sec 秒内的 CPU（占一个核的百分比）和结束时的工作集
+function AppProcs {
+  $all = @(Get-CimInstance Win32_Process)
+  $ids = @([uint32]$script:appPid); $more = $true
+  while ($more) { $more = $false; foreach ($p in $all) { if (($ids -contains $p.ParentProcessId) -and -not ($ids -contains $p.ProcessId)) { $ids += $p.ProcessId; $more = $true } } }
+  return @($ids | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+}
+function Res([string]$label, [int]$sec) {
+  $ps = AppProcs; $c0 = 0; foreach ($p in $ps) { $c0 += $p.TotalProcessorTime.TotalMilliseconds }
+  $t0 = Get-Date; Start-Sleep -Seconds $sec
+  $c1 = 0; $ws = 0; foreach ($p in $ps) { try { $p.Refresh(); $c1 += $p.TotalProcessorTime.TotalMilliseconds; $ws += $p.WorkingSet64 } catch {} }
+  $ms = ((Get-Date) - $t0).TotalMilliseconds
+  Note 'res' ("{0}：{1} 个进程，{2} 秒内 CPU {3:n2}%（一个核），工作集 {4:n0} MB" -f $label, $ps.Count, $sec, (100 * ($c1 - $c0) / $ms), ($ws / 1MB))
+}
+
 # ── 一个场景：开始录 → 动作 → 收尾等待 → 停 → 存帧 ──
 function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$tail, [scriptblock]$act) {
   # 注意：PowerShell 变量名不分大小写，参数不能叫 $reg（会盖住 $REG）
@@ -322,15 +386,46 @@ $delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
 $mock = Start-Process -FilePath $py -ArgumentList @((Join-Path $PSScriptRoot 'audit_mock_llm.py'), '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
-Start-Sleep -Seconds 2
-try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; Log '假模型已启动' } catch { Note 'setup' "假模型没起来：$($_.Exception.Message)" }
+# Python 冷启动有时超过 2 秒：最多等 15 秒
+$mockErr = ''
+for ($k = 0; $k -lt 15; $k++) {
+  Start-Sleep -Seconds 1
+  try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; $mockErr = ''; Log "假模型已启动（等了 $($k + 1) 秒）"; break } catch { $mockErr = $_.Exception.Message }
+}
+if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
 
 $script:starts = 0
+# 小球透镜底图：第一次截图时探测「窗口不进截图」要等多久才生效，写进 floatball.log（见 commands/capture.rs lens::probe_wait）
+$env:FLOATBALL_LENS_PROBE = '1'
 try {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
 
   Scene 's01_待机呼吸' '待机：呼吸、漂浮、眨眼' 'orb' 30 3000 { MoveTo 120 700 }
+  if (Want 's01') { Shot '01b_小球透镜'; Res '待机（收起、桌面不变：每 3 秒按指纹查一次）' 30 }
+  # 小球左下角放一个走秒的小钟（26×16，在截图区域里、窗口外面）：只变零星几个像素，不该触发重截（日志「不重截」）
+  if (Want 's01') {
+    $cf = New-Object System.Windows.Forms.Form
+    $cf.FormBorderStyle = 'None'; $cf.TopMost = $true; $cf.ShowInTaskbar = $false; $cf.StartPosition = 'Manual'
+    $cf.Location = New-Object System.Drawing.Point(($BX - 79), ($BY + 40)); $cf.Size = New-Object System.Drawing.Size(26, 16)
+    $cf.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 40)
+    $cl = New-Object System.Windows.Forms.Label; $cl.Dock = 'Fill'; $cl.ForeColor = [System.Drawing.Color]::White
+    $cl.Font = New-Object System.Drawing.Font('Consolas', 9); $cl.TextAlign = 'MiddleCenter'
+    $cf.Controls.Add($cl); $cl.Text = (Get-Date).ToString('ss'); $cf.Show()
+    # WinForms 第一次 Show 会把窗口撑到最小 136×39：Show 之后再设一次大小
+    $cf.MinimumSize = New-Object System.Drawing.Size(1, 1); $cf.Size = New-Object System.Drawing.Size(26, 16)
+    $cf.Location = New-Object System.Drawing.Point(($BX - 79), ($BY + 40))
+    Log "走秒小钟出现 $($cf.Bounds)"
+    # 小钟刚出现那一下是一块新窗口，该重截一次；等 12 秒（至少三次检查）让它截完，之后只变秒数
+    $ct = Get-Date
+    while (((Get-Date) - $ct).TotalSeconds -lt 12) { $cl.Text = (Get-Date).ToString('ss'); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200 }
+    Log '走秒小钟开始'
+    $ct = Get-Date
+    while (((Get-Date) - $ct).TotalSeconds -lt 21) { $cl.Text = (Get-Date).ToString('ss'); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 200 }
+    Shot '01c_走秒小钟'
+    $cf.Close(); $cf.Dispose()
+    Log '走秒小钟结束'
+  }
 
   Scene 's02_悬停眼睛跟随' '指针绕球一圈再移到球上：眼睛跟随、高光视差、好奇' 'orb' 30 1200 {
     MoveTo ($BX - 150) $BY; M 'circle'
@@ -338,6 +433,35 @@ try {
     M 'onto'; Glide ($BX - 140) $BY $BX $BY 400
   }
   MoveTo 120 700; Start-Sleep -Milliseconds 800
+
+  if (Want 'cpu') {
+    # 小球收起、醒着。每段 10 秒：远处不动（4Hz 读光标、不发事件）/ 远处一直动（4Hz）/ 球附近一直动（30Hz + 眼睛动画）
+    Ensure-Collapsed; MoveTo 120 700; Start-Sleep -Seconds 2
+    CpuPhase '待机·光标在远处不动' 10000 { MoveTo 120 700 }
+    CpuPhase '待机·光标在远处一直动' 10000 { Circle 260 600 100 10000 }
+    CpuPhase '待机·光标在球附近一直动' 10000 { Circle $BX $BY 140 10000 }
+    MoveTo 120 700; Start-Sleep -Seconds 1
+    CpuPhase '待机·光标在远处不动（第二次）' 10000 { MoveTo 120 700 }
+    # 睡着：Rust 端 16ms 读一次光标（只看动没动，不发事件），网页里只剩睡眠呼吸；光标静止量 10 秒（对比醒着不动的那一段）
+    RClick $BX $BY; Start-Sleep -Milliseconds 900
+    for ($k = 0; $k -lt 10; $k++) { Key 0x28 }   # ↓ 10 次 = 第 10 项「睡眠」（同 s11）
+    Key 0x0D; MoveTo 120 700; Start-Sleep -Seconds 3   # 过了入睡后 1.2 秒的宽限再量
+    CpuPhase '睡眠·光标静止' 10000 { }
+    CpuPhase '睡眠·光标静止（第二次）' 10000 { }
+    # 唤醒延迟：光标一动起算，多久球上不再是睡觉（用截图里眼睛的亮度判断太绕，这里看 Rust 发「动了」到网页醒的整条链：每 20ms 截一小块球心，亮度跳上去的那一帧）
+    $wk = [Diagnostics.Stopwatch]::StartNew(); MoveTo 200 700; $woke = -1
+    $r0 = $null
+    while ($wk.ElapsedMilliseconds -lt 1500) {
+      $bm = New-Object System.Drawing.Bitmap 24, 12; $g = [System.Drawing.Graphics]::FromImage($bm); $g.CopyFromScreen($BX - 12, $BY - 10, 0, 0, $bm.Size); $g.Dispose()
+      $sum = 0; for ($x = 0; $x -lt 24; $x += 2) { for ($y = 0; $y -lt 12; $y += 2) { $c = $bm.GetPixel($x, $y); $sum += $c.R + $c.G + $c.B } }; $bm.Dispose()
+      if ($null -eq $r0) { $r0 = $sum } elseif ($sum -gt $r0 * 1.35) { $woke = $wk.ElapsedMilliseconds; break }
+      Start-Sleep -Milliseconds 20
+    }
+    Log ("唤醒：光标一动到球心眼睛亮起 {0} ms（-1 = 1.5 秒内没看到）" -f $woke)
+    $script:cpu += [pscustomobject]@{ phase = '唤醒延迟（光标一动到眼睛亮起）'; ms = $woke }
+    Start-Sleep -Milliseconds 800; MoveTo 120 700; Start-Sleep -Seconds 1
+    $script:cpu | ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')
+  }
 
   Scene 's03_点击展开' '点击：poke 压扁 + 球拉成胶囊 + 卡片' 'wide' 25 1800 { MoveTo $BX $BY; Start-Sleep -Milliseconds 100; M 'click'; LDown; Start-Sleep -Milliseconds 90; LUp }
   Scene 's04_收起倒放' 'Esc 收起：胶囊倒放回球' 'wide' 25 1400 { M 'esc'; Esc }
@@ -427,6 +551,17 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   # ── 需要后端的状态：假模型按关键词回 ──
   function AskQ([string]$q) { Click $BX $BY; Start-Sleep -Milliseconds 1400; TypeText $q; Start-Sleep -Milliseconds 300; Key 0x0D }
   Scene 's12_对话卡片回答' '展开后提问：卡片里流式回答' 'wide' 25 3500 { AskQ 'hello'; M 'sent' }
+  if (Want 's12') {
+    # 卡片随内容长高、窗口按最高留好：卡片上面透明的那一截要让给桌面（SetWindowRgn），卡片和胶囊照旧接鼠标
+    $hw = [Audit.W]::MainWindowOf([uint32]$script:appPid); $wr = New-Object Audit.W+RECT
+    if ($hw -ne [IntPtr]::Zero -and [Audit.W]::GetWindowRect($hw, [ref]$wr)) {
+      $mx = [int](($wr.Left + $wr.Right) / 2)
+      $hits = foreach ($dy in 6, 40, 80) { $y = $wr.Top + $dy; "窗口顶 +$dy → " + $(if ([Audit.W]::PidAt($mx, $y) -eq $script:appPid) { '小球' } else { '桌面/后面的窗口' }) }
+      $hits += foreach ($dy in 30, 120) { $y = $wr.Bottom - $dy; "窗口底 -$dy → " + $(if ([Audit.W]::PidAt($mx, $y) -eq $script:appPid) { '小球' } else { '桌面/后面的窗口' }) }
+      Note 's12' ("点击落点（窗口 {0},{1} {2}×{3}）：{4}" -f $wr.Left, $wr.Top, ($wr.Right - $wr.Left), ($wr.Bottom - $wr.Top), ($hits -join '；'))
+      Shot 's12_停住'
+    } else { Note 's12' '没找到小球窗口，量不了点击落点' }
+  }
   Ensure-Collapsed; Start-Sleep -Milliseconds 800
 
   # 收起用 Alt+Space（唤起/收起快捷键）：程序里 Esc 在生成中是「停止」，不是收起（window-glass.js keydown）

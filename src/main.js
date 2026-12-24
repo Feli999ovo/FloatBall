@@ -8,6 +8,7 @@ import { initHandoff } from "./app/handoff.js";
 import { initHistory } from "./app/history.js";
 import { hv, initHover } from "./app/hover.js";
 import { initInput } from "./app/input.js";
+import { initLens, refreshLens } from "./app/lens.js";
 import { initMonitors } from "./app/monitors.js";
 import { initOrb, mood } from "./app/orb.js";
 import { hidePeek, initPeek, showPeek } from "./app/peek.js";
@@ -29,6 +30,7 @@ import { initWindowGlass } from "./app/window-glass.js";
 
 initState();
 initOrb();
+initLens();
 initWindow();
 initWindowGlass();
 initViews();
@@ -73,6 +75,7 @@ if (window.__mock) {
     newTmpChat,
     orb,
     pendingCards,
+    refreshLens,
     saveMsg,
     setTmp,
     showPeek,

@@ -1,9 +1,8 @@
 import { stop } from "./agents.js";
 import { openSettings } from "./appearance.js";
 import { askHistory } from "./conversation.js";
-import { mood } from "./orb.js";
 import { send } from "./send.js";
-import { $, ask, mutable, orb, S } from "./state.js";
+import { $, ask, mutable, S } from "./state.js";
 
 export function autosize() {
   ask.style.height = "auto";
@@ -40,12 +39,6 @@ export function initInput() {
     mutable.historyIndex = -1;
     autosize();
     S.lastActive = Date.now();
-  });
-  ask.addEventListener("focus", () => {
-    if (!S.busy) mood("listen");
-  });
-  ask.addEventListener("blur", () => {
-    if (!S.busy && orb.className.includes("s-listen")) mood("idle");
   });
   $("#setupBtn").onclick = openSettings;
   document.querySelectorAll("#empty .chips button").forEach(
