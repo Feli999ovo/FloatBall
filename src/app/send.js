@@ -38,7 +38,7 @@ export function renderQueue(conv) {
   }
 }
 
-export function submitPrompt(conv, { text, attach, shared, plan, temporary }) {
+export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDone }) {
   const shown = shared ? [...attach, shared] : attach;
   addUserBubble(text, shown, conv);
   conv.msgs.push({ role: "user", content: buildContent(text, attach) });
@@ -55,7 +55,7 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary }) {
     conv.title = text.slice(0, 24) || "截图提问";
     if (conv === S.conv) $("#title").textContent = conv.title;
   }
-  run(shared ? buildContent(text, shown) : undefined, conv, plan);
+  run(shared ? buildContent(text, shown) : undefined, conv, plan, [], null, onDone);
 }
 
 export async function send(textArg) {
@@ -68,7 +68,8 @@ export async function send(textArg) {
     toast("最多排队 3 条消息");
     return;
   }
-  const share = c.busy ? null : activeShare(c);
+  let share = c.busy ? null : activeShare(c);
+  if (share?.paused) share = null; // 暂停共享：这次不截图，照常回答
   const draft = ask.value;
   let shared;
   if (share) {
