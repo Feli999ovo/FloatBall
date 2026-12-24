@@ -72,6 +72,17 @@ export async function placeBackdrop(pos) {
   st.setProperty("--sbh", sbd.h / s + "px");
 }
 
+// 窗口建好时不显示（程序那边 visible(false)）：第一页和玻璃底图画好再露出来，
+// 免得先闪一下没有玻璃、列表还空着的窗口（原型打开就是画好的）。程序 1.5 秒后还没显示会自己露出来
+let revealed = false;
+async function reveal() {
+  if (revealed) return;
+  revealed = true;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await Promise.resolve(win.show && win.show()).catch(() => {});
+  Promise.resolve(win.setFocus && win.setFocus()).catch(() => {});
+}
+
 export async function initBackdrop() {
   try {
     sbd = await invoke("settings_backdrop");
@@ -79,6 +90,9 @@ export async function initBackdrop() {
     sbd = null;
   }
   if (!sbd) return;
+  const im = new Image();
+  im.src = sbd.url;
+  await im.decode().catch(() => {});
   document.documentElement.style.setProperty("--sbd", 'url("' + sbd.url + '")');
   await placeBackdrop();
   Promise.resolve(win.onMoved((e) => placeBackdrop(e.payload))).catch(() => {});
@@ -119,7 +133,7 @@ export function initStartup() {
       await reload();
       document.body.classList.toggle("fx", mutable.cfg.fx === true); // 系统毛玻璃可用（Windows 透明效果没关、或 macOS）
       document.body.classList.toggle("win", mutable.cfg.platform === "windows");
-      if (!mutable.cfg.fx) initBackdrop();
+      const bd = mutable.cfg.fx ? null : initBackdrop();
       // 卡片的透明度只在 Windows 上起作用（别的系统没有卡片毛玻璃），别处不显示这一项
       $("lkGlassF").hidden = mutable.cfg.platform !== "windows";
       // 原型：首次引导「先设置一个模型吧 → 去设置」直接打开添加模型，保存后关掉设置
@@ -130,6 +144,8 @@ export function initStartup() {
       // 对话里 Agent 弹卡点「更换」：直接打开那个 Agent 的编辑页
       const goto = await invoke("settings_goto").catch(() => null);
       if (goto && models().length) gotoAgent(goto);
+      await bd;
+      reveal();
       Promise.resolve(
         T.event.listen("settings:goto", async (e) => {
           await reload();
@@ -138,6 +154,7 @@ export function initStartup() {
         }),
       ).catch(() => {});
     } catch (e) {
+      reveal();
       toast(String(e));
       jslog(e);
     }

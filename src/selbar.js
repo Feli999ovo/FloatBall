@@ -21,6 +21,7 @@ const bar = $("selBar"),
   dd = $("selDd"),
   hint = $("selHint");
 let sel = null,
+  skills = [],
   text = "",
   hintT = 0,
   hinted = false;
@@ -55,7 +56,7 @@ function render() {
   o.innerHTML = '<span aria-hidden="true"><i></i><i></i></span>';
   bar.appendChild(o);
   barActs().forEach((id) => bar.appendChild(btn(id)));
-  if (ddActs().length) {
+  if (ddActs().length || skills.length) {
     bar.appendChild(mk("span", "x-selsep"));
     const m = mk("button", "x-selmore", "⋯");
     m.type = "button";
@@ -109,21 +110,42 @@ function ddToggle(open) {
   const m = bar.querySelector(".x-selmore");
   if (!m) return;
   dd.innerHTML = "";
-  if (open)
+  if (open) {
     ddActs().forEach((id) => {
       const b = btn(id);
       b.setAttribute("role", "menuitem");
       dd.appendChild(b);
     });
+    // 原型：其余动作下面一条分隔线，再列主控会的技能（✦ 名字）
+    if (skills.length && dd.children.length) dd.appendChild(document.createElement("hr"));
+    skills.forEach((k) => {
+      const b = mk("button", "", "✦ " + k.name);
+      b.type = "button";
+      b.setAttribute("role", "menuitem");
+      b.dataset.a = "skill:" + k.id;
+      dd.appendChild(b);
+    });
+  }
   dd.hidden = !open;
   m.setAttribute("aria-expanded", String(open));
   invoke("sel_resize", size());
   glassPlace();
 }
+// 配置先取好放着（设置改了程序发 config 再取）：选中文字后不用再等一次 get_config，工具栏早约 100ms 出来
+let cfg = null;
+const loadCfg = () =>
+  invoke("get_config")
+    .then((c) => (cfg = c))
+    .catch(() => cfg);
+loadCfg();
+listen("config", loadCfg);
 listen("sel:show", async ({ payload }) => {
   try {
-    const c = await invoke("get_config");
+    const c = cfg || (await loadCfg());
     sel = c.sel;
+    // 主控会的技能（和对话里一样：只有分给主控的技能它才读得到步骤）
+    const lead = (c.agents || []).find((g) => g.id === "lead");
+    skills = (c.skills || []).filter((k) => k.name && lead && (lead.skills || []).includes(k.id));
     applyTint(c);
   } catch (_) {
     return;

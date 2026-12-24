@@ -19,7 +19,7 @@ pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
             title: "悬浮球设置",
             size: (480.0, 600.0),
             min: (440.0, 480.0),
-            wait_ready: false,
+            wait_ready: true,
         },
     );
 }
@@ -93,7 +93,13 @@ fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
             Some((x, y)) => b.position(x, y),
             None => b.center(),
         };
-        #[cfg(any(windows, target_os = "macos"))]
+        // Windows 设置窗口不要系统阴影：有阴影时系统给无边框窗口画方角外框，盖不住页面 20px 圆角；技能库仍是直角，保留系统阴影
+        #[cfg(windows)]
+        let b = b
+            .decorations(false)
+            .transparent(true)
+            .shadow(spec.label == "skills");
+        #[cfg(target_os = "macos")]
         let b = b.decorations(false).transparent(true).shadow(true);
         #[cfg(target_os = "macos")]
         let b = if system_glass() {

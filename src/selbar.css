@@ -1,12 +1,15 @@
 /* 划词工具栏窗口：样式照原型 .x-selbar / .x-seldd / .x-selhint。
    窗口本身透明、不抢焦点。 */
-:root{--r-pill:999px;--type-caption:400 12px/1.4 var(--font);--type-small:400 13px/1.45 var(--font);--ease-out:cubic-bezier(.22,1,.36,1);
-  --font:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif}
+/* 字号令牌照原型 hark.css：caption 12/1.3、small 14/1.3、胶囊圆角 100px；字体和设置窗口同一串 */
+:root{--r-pill:100px;--type-caption:400 12px/1.3 var(--font);--type-small:400 14px/1.3 var(--font);--ease-out:cubic-bezier(.23,1,.32,1);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif}
 html,body{margin:0;background:transparent;overflow:hidden;font-family:var(--font)}
 #wrap{display:inline-flex;flex-direction:column;align-items:flex-start;gap:6px;width:max-content;padding:6px}
 /* 和对话卡片（style.css 的 #card）同一种玻璃：拿到桌面底图时 ::before 垫模糊底图 + 同一层墨色，--tint 跟设置·外观的透明度；拿不到时用卡片同款不透明底 */
-.x-glassy{position:relative;isolation:isolate;border:1px solid rgba(255,255,255,.12);background:linear-gradient(180deg,rgba(34,30,58,.94),rgba(23,20,42,.95));box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 3px 9px rgba(8,6,20,.3);color:#fff}
-.x-glassy::before{content:"";position:absolute;inset:-1px;z-index:-1;border-radius:inherit;opacity:0;transition:opacity .2s;
+/* 边：原型 .x-glassy 的 1px 内描边（.25 白），不用 border（会把内容往里挤 1px）；外投影原型是 0 18px 44px，窗口只留 6px 边，按比例收小 */
+.x-glassy{position:relative;isolation:isolate;background:linear-gradient(180deg,rgba(34,30,58,.94),rgba(23,20,42,.95));box-shadow:0 3px 9px rgba(8,6,20,.3);color:#fff}
+.x-glassy::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(255,255,255,.25);pointer-events:none}
+.x-glassy::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;opacity:0;transition:opacity .2s;
   background:linear-gradient(rgba(14,12,40,var(--tint,.58)),rgba(14,12,40,var(--tint,.58))),var(--bd,none) var(--bd-pos,0 0)/var(--bd-size,auto) no-repeat}
 .x-glassy.glassy::before{opacity:1}
 .x-selbar{display:flex;align-items:center;gap:1px;height:32px;padding:0 3px;box-sizing:border-box;border-radius:var(--r-pill);white-space:nowrap;user-select:none;-webkit-user-select:none;
@@ -22,10 +25,11 @@ html,body{margin:0;background:transparent;overflow:hidden;font-family:var(--font
 .x-selorb span{position:relative;display:flex;align-items:center;justify-content:center;gap:3px;width:18px;height:18px;border-radius:50%;
   background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.55),rgba(120,110,220,.55) 60%,rgba(40,30,110,.8));box-shadow:inset 0 0 0 1px rgba(255,255,255,.45)}
 .x-selorb i{width:2.5px;height:5px;border-radius:2px;background:#FFF1DC}
-.x-seldd{align-self:flex-end;width:max-content;min-width:132px;max-width:220px;padding:6px;border-radius:14px;box-sizing:border-box}
+.x-seldd{align-self:flex-end;margin-top:-3px;width:max-content;min-width:132px;max-width:220px;padding:6px;border-radius:14px;box-sizing:border-box}
 .x-seldd[hidden],.x-selhint[hidden]{display:none}
 .x-seldd button{display:block;width:100%;min-height:30px;padding:0 10px;border:0;border-radius:8px;background:none;color:#fff;font:var(--type-small);text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .x-seldd button:hover{background:rgba(255,255,255,.14)}
+.x-seldd hr{margin:5px 6px;border:0;border-top:1px solid rgba(255,255,255,.14)}
 .x-selhint{margin:0;padding:5px 10px;border-radius:var(--r-pill);font:var(--type-caption);color:rgba(255,255,255,.85);white-space:nowrap}
 .x-selhint button{padding:0;border:0;background:none;color:#FFF1DC;font:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
 body.hint .x-selbar{display:none}
