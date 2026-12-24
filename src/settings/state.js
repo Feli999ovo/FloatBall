@@ -7,7 +7,7 @@ export function toast(t) {
   el.textContent = t;
   el.classList.add("on");
   clearTimeout(toastT);
-  toastT = setTimeout(() => el.classList.remove("on"), 1800);
+  toastT = setTimeout(() => el.classList.remove("on"), Math.max(1800, String(t).length * 120));
 }
 
 export function initState() {

@@ -158,6 +158,7 @@ export function initStartup() {
       toast(String(e));
       jslog(e);
     }
+    if (mutable.cfg && mutable.cfg.config_notice) toast(mutable.cfg.config_notice);
     invoke("catalog_refresh").catch(() => {});
   })();
 }
