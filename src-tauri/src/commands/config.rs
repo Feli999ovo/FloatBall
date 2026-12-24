@@ -88,6 +88,7 @@ pub(crate) fn commit(app: &AppHandle, state: &AppState, next: Config) -> Result<
     *state.cfg.lock().unwrap() = next;
     selection::wake();
     let _ = app.emit_to("main", "config", ());
+    let _ = app.emit_to("selbar", "config", ()); // 划词工具栏缓存着配置（弹出时不再现取，省一次往返）
     Ok(())
 }
 
@@ -398,6 +399,7 @@ pub fn save_agent(
     drop(cfg);
     selection::wake();
     let _ = app.emit_to("main", "config", ());
+    let _ = app.emit_to("selbar", "config", ()); // 划词工具栏缓存着配置（弹出时不再现取，省一次往返）
     Ok(id)
 }
 
@@ -569,6 +571,7 @@ pub fn delete_agent(app: AppHandle, state: State<'_, AppState>, id: String) -> R
     drop(cfg);
     selection::wake();
     let _ = app.emit_to("main", "config", ());
+    let _ = app.emit_to("selbar", "config", ()); // 划词工具栏缓存着配置（弹出时不再现取，省一次往返）
     let _ = app.emit("memory:changed", id);
     Ok(())
 }

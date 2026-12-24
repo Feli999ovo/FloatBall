@@ -1,4 +1,4 @@
-from ui_support import check
+from ui_support import check, OUT
 
 
 async def test_chat(orb_page):
@@ -260,9 +260,36 @@ async def test_chat(orb_page):
     check(r2[0] == "已停止" and r2[1] == [["done", "✓"], ["stop", "已停止"], ["wait", "等待"]] and "已停止" in r2[2] and r2[3] is False and not r2[4], f"停止：这一步「已停止」不显示成出错，回复说明原因，「!」去掉 {r2}")
     await shot("06h_budget_stop")
 
-    # 7 截屏提问：附件 + 发送带图片
-    await pg.evaluate("__emit('menu','capture')"); await pg.wait_for_timeout(300)  # 胶囊里不再有截屏按钮（照原型），走菜单/快捷键
-    check(await pg.locator("#attach .chip").count() == 1, "截图出现在输入框")
+    # 7 截屏提问：菜单 / 快捷键先收成小球、交给选区窗口（grab_start，不再直接整屏 capture_screen）；
+    #   选好「问问它」后截图小卡摆在对话里等你写问题，发出时带上图片
+    await pg.evaluate("__emit('menu','capture')"); await pg.wait_for_timeout(700)  # 胶囊里不再有截屏按钮（照原型），走菜单/快捷键
+    m = await pg.evaluate("__mock")
+    check(m.get("grabStarted") == 1 and "capture_screen" not in m["calls"], f"截屏提问打开选区窗口，不直接截整屏 {m.get('grabStarted')}")
+    check(not await pg.evaluate("S.open"), "截屏前先收成小球（原型 grabPrep），球留在遮罩下面")
+    await pg.evaluate("__emit('grab:feed')")
+    check("s-feed" in await pg.get_attribute("#orb", "class"), "缩略图飞过来时小球变大睁圆眼等着（原型 startFeed）")
+    await pg.wait_for_timeout(500)
+    ew = await pg.evaluate("getComputedStyle(document.querySelector('#orb .eye')).width")
+    check(abs(float(ew[:-2]) - 14.4) < 0.1, f"睁圆眼（原型 .feed .x-e 16×16，脸 ×0.9）{ew}")
+    await pg.evaluate("__emit('grab:look', {dx: -300, dy: -200})"); await pg.wait_for_timeout(600)
+    lx = await pg.evaluate("[parseFloat(document.querySelector('#orb').style.getPropertyValue('--lx')), parseFloat(document.querySelector('#orb').style.getPropertyValue('--ly'))]")
+    check(lx[0] < -3.5 and lx[1] < -2, f"眼睛跟着飞来的缩略图（左上）{lx}")
+    await pg.evaluate("__emit('grab:swallow')"); await pg.wait_for_timeout(600)
+    cl = await pg.get_attribute("#orb", "class")
+    check("gulp" in cl and "eat" in cl and not await pg.evaluate("document.querySelector('#orb').style.getPropertyValue('--lx')"), f"卡片进球心后大口吞（.gulp .eat），眼睛回正 {cl}")
+    await pg.screenshot(path=f"{OUT}/07_grab_gulp.png", omit_background=True)
+    await pg.evaluate("__emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w: 320, h: 200, title: '', fly: true })")
+    await pg.wait_for_timeout(700)
+    cl = await pg.get_attribute("#orb", "class")
+    check("digest" in cl and "happy" in cl and "gulp" not in cl and not await pg.evaluate("S.open"), f"再消化、眯眼笑、打嗝（.digest .happy），还没打开对话 {cl}")
+    await pg.screenshot(path=f"{OUT}/07_grab_happy.png", omit_background=True)
+    await pg.wait_for_timeout(1500)
+    cl = await pg.get_attribute("#orb", "class")
+    check(not any(c in cl.split() for c in ["gulp", "eat", "digest", "happy"]), f"表情放完收干净 {cl}")
+    check(await pg.evaluate("S.open") and await pg.locator(".m.user.stage .x-grab-q").count() == 1, "截图小卡摆在对话里等你写问题")
+    check(await pg.locator("#attach .chip").count() == 0, "截屏提问的截图不占输入框的胶囊")
+    check(await pg.text_content(".m.user.stage .x-grab-q > span:not(.x-grab-qi)") == "截图 320×200", "小卡标签「截图 宽×高」")
+    check(await pg.get_attribute("#ask", "placeholder") == "问点什么…关于这张截图", "输入框提示换成原型的「关于这张截图」")
     await shot("07_screenshot_attached")
     await pg.fill("#ask", "这张图里是什么")
     await pg.press("#ask", "Enter")
@@ -270,14 +297,23 @@ async def test_chat(orb_page):
     lm = await pg.evaluate("__mock.lastMessages")
     c = lm[-1]["content"]
     check(isinstance(c, list) and c[1]["type"] == "image_url", "截图以 image_url 发给模型")
-    check(await pg.locator(".m.user img").count() == 1, "对话里显示截图")
+    check(await pg.locator(".m.user img").count() == 1 and await pg.locator(".m.user.stage").count() == 0, "对话里显示截图（小卡换成带问题的消息）")
+    check("这张图里是什么" in await pg.inner_text(".m.user:has(.x-grab-q) .x-grab-qt"), "问题写在截图小卡下面")
+    check(await pg.get_attribute("#ask", "placeholder") == "问点什么", "发出后提示恢复默认")
     await pg.wait_for_timeout(1500)
 
     # 8 拖文件
     await pg.evaluate("__mock.drop({payload:{type:'enter'}})")
     check("s-feed" in await pg.get_attribute("#orb", "class"), "拖文件进来小球张嘴")
-    await pg.evaluate("__mock.drop({payload:{type:'drop', paths:['/Users/j/notes.md']}})")
-    await pg.wait_for_timeout(200)
+    # 位置是窗口里的物理像素：放在球心正下方 100 个 CSS 像素
+    await pg.evaluate("(() => { const r = document.querySelector('#orb').getBoundingClientRect(), k = devicePixelRatio; __mock.drop({payload:{type:'over', position:{x:(r.left + r.width / 2) * k, y:(r.top + r.height / 2 + 100) * k}}}); })()"); await pg.wait_for_timeout(500)
+    lx = await pg.evaluate("[parseFloat(document.querySelector('#orb').style.getPropertyValue('--lx')) || 0, parseFloat(document.querySelector('#orb').style.getPropertyValue('--ly')) || 0]")
+    check(lx[1] > 1 and abs(lx[0]) < 0.5, f"眼睛盯着拖进来的文件（在球下方）{lx}")
+    await pg.evaluate("(() => { __mock.drop({payload:{type:'drop', paths:['/Users/j/notes.md']}}); })()")  # 不等它放完
+    await pg.wait_for_timeout(700)
+    cl = await pg.get_attribute("#orb", "class"); at = await pg.inner_text("#attach")
+    check("gulp" in cl and "notes.md" not in at, f"放下：先吞一口（.gulp），吞完才放进附件 {cl} {at!r}")
+    await pg.wait_for_timeout(1500)
     check("notes.md" in await pg.inner_text("#attach"), "文件出现在附件")
     await pg.click("#attach .chip button")
     check(await pg.locator("#attach .chip").count() == 0, "移除附件")
