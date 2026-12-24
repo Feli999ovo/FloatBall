@@ -112,5 +112,41 @@ async def test_grab(b, base_url):
     check(st.get("grabFly") == {"x": 100, "y": 100, "w": 320, "h": 230} and await pg.query_selector(".x-grab-fly"), f"截图到了接着飞 {st.get('grabFly')}")
     await pg.wait_for_timeout(1200)
     check((await m()).get("grabDone", {}).get("act") == "ask", "飞完交给小球")
+
+    # B3：grab:shot 报告编码失败时，立刻取消选区、调 grab_cancel 并通知主窗口
+    await pg.evaluate("delete __mock.grabDone; delete __mock.grabFly; __mock.grabCancel = 0; __mock.emitted = []")
+    await pg.evaluate("([w, o]) => __emit('grab:show', {url: null, live: true, windows: w, orb: o})", [WINS, {"x": 1180, "y": 700}])
+    await pg.wait_for_timeout(120)
+    await pg.mouse.move(100, 100); await pg.mouse.down(); await pg.mouse.move(420, 330, steps=6); await pg.mouse.up(); await pg.wait_for_timeout(80)
+    await pg.click("#bar [data-g=ask]"); await pg.wait_for_timeout(80)
+    await pg.evaluate("__emit('grab:shot', {url: null, error: 'PNG 编码失败'})")
+    await pg.wait_for_function("__mock.grabCancel === 1", timeout=2000)
+    st = await m()
+    gerr = [e for e in st.get("emitted", []) if e[0] == "main" and e[1] == "grab:error"]
+    check(st.get("grabCancel") == 1 and not st.get("grabFly") and gerr and "PNG 编码失败" in gerr[-1][2]["message"],
+          f"截图编码失败时取消选区并通知主窗口 {st.get('grabCancel')} {gerr}")
+
+    # B3：等待截图期间按 Esc 仍能立即取消（不会出现 on=false 遮罩卡死）
+    await pg.evaluate("__mock.grabCancel = 0; __mock.emitted = []")
+    await pg.evaluate("([w, o]) => __emit('grab:show', {url: null, live: true, windows: w, orb: o})", [WINS, {"x": 1180, "y": 700}])
+    await pg.wait_for_timeout(120)
+    await pg.mouse.move(100, 100); await pg.mouse.down(); await pg.mouse.move(420, 330, steps=6); await pg.mouse.up(); await pg.wait_for_timeout(80)
+    await pg.click("#bar [data-g=ask]"); await pg.wait_for_timeout(120)
+    await pg.keyboard.press("Escape")
+    await pg.wait_for_function("__mock.grabCancel === 1", timeout=1000)
+    check((await m()).get("grabCancel") == 1, "等待截图期间按 Esc 立刻取消，不卡死")
+
+    # B3：grab:shot 一直不来时，3 秒超时自动取消选区并提示
+    await pg.evaluate("__mock.grabCancel = 0; __mock.emitted = []")
+    await pg.evaluate("([w, o]) => __emit('grab:show', {url: null, live: true, windows: w, orb: o})", [WINS, {"x": 1180, "y": 700}])
+    await pg.wait_for_timeout(120)
+    await pg.mouse.move(100, 100); await pg.mouse.down(); await pg.mouse.move(420, 330, steps=6); await pg.mouse.up(); await pg.wait_for_timeout(80)
+    await pg.click("#bar [data-g=ask]")
+    await pg.wait_for_function("__mock.grabCancel === 1", timeout=5000)
+    st = await m()
+    gerr = [e for e in st.get("emitted", []) if e[0] == "main" and e[1] == "grab:error"]
+    check(st.get("grabCancel") == 1 and not st.get("grabFly") and gerr and "超时" in gerr[-1][2]["message"],
+          f"grab:shot 一直不来时 3 秒超时自动取消并提示 {st.get('grabCancel')} {gerr}")
+
     check(not errs, "选区页面无 JS 错误 " + "; ".join(errs))
     await ctx.close()

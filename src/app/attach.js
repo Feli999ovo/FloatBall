@@ -302,6 +302,11 @@ export async function toggleShare() {
 
 export function initAttach() {
   listen("grab:done", ({ payload }) => grabDone(payload));
+  listen("grab:error", ({ payload }) => {
+    const msg = payload?.message || "截屏失败，请重试";
+    if (S.open) toast(msg);
+    else showPeek(msg, true);
+  });
   // 缩略图正飞过来：变大睁圆眼等着（原型 startFeed），眼睛跟着缩略图（选区窗口每帧发它离球心多远）；
   // 换成小卡片往球心飞时开始吞（原型 swallow）
   listen("grab:feed", () => mood("feed"));

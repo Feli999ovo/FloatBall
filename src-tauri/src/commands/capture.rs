@@ -388,13 +388,24 @@ async fn grab_start_live(
         serde_json::json!({ "url": null, "live": true, "windows": windows, "orb": orb }),
     );
     log::info!("截屏提问：截好 {} ms", t0.elapsed().as_millis());
-    let url = tauri::async_runtime::spawn_blocking(move || capture::encode_full(&img))
+    let encoded = tauri::async_runtime::spawn_blocking(move || capture::encode_full(&img))
         .await
-        .map_err(|e| e.to_string())?;
-    if let Ok(url) = url {
-        let _ = app.emit_to("grab", "grab:shot", serde_json::json!({ "url": url }));
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    match encoded {
+        Ok(url) => {
+            let _ = app.emit_to("grab", "grab:shot", serde_json::json!({ "url": url }));
+            log::info!("截屏提问：截图送到页面 {} ms", t0.elapsed().as_millis());
+        }
+        Err(e) => {
+            log::warn!("截屏提问：整屏截图编码失败：{e}");
+            let _ = app.emit_to(
+                "grab",
+                "grab:shot",
+                serde_json::json!({ "url": null, "error": e }),
+            );
+        }
     }
-    log::info!("截屏提问：截图送到页面 {} ms", t0.elapsed().as_millis());
     Ok(())
 }
 

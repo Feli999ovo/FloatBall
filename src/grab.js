@@ -15,11 +15,15 @@ const L = $("grab"),
   bar = $("bar");
 const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const sizeTxt = (r) => `${Math.round(r.w)}×${Math.round(r.h)}`;
+const SHOT_TIMEOUT_MS = 3000;
 let wins = [],
   shot = "",
   // 截图到了没有（Windows 上窗口先露出来、截图随后才到）
-  shotReady = Promise.resolve(),
+  shotReady = Promise.resolve(true),
   gotShot = () => {},
+  shotErr = "",
+  grabSeq = 0,
+  waitingShot = false,
   orb = null,
   p0 = null,
   sel = null,
@@ -57,18 +61,54 @@ function reset() {
   L.style.cursor = "";
   clear();
 }
-async function done(act) {
-  if (!on) return;
+function failGrab(message) {
+  grabSeq++;
   on = false;
-  const r = sel,
+  waitingShot = false;
+  reset();
+  invoke("grab_cancel");
+  tell("grab:error", { message });
+}
+async function done(act) {
+  if (!on && !waitingShot) return;
+  const cancel = !act || act === "no" || !sel;
+  if (cancel) {
+    grabSeq++;
+    on = false;
+    waitingShot = false;
+    reset();
+    return invoke("grab_cancel");
+  }
+  if (waitingShot) return;
+  const seq = grabSeq,
+    r = sel,
     win = isWin,
     title = isWin ? winTitle : "";
-  reset();
-  if (!act || act === "no" || !r) return invoke("grab_cancel");
   const fin = () => invoke("grab_finish", { x: r.l, y: r.t, w: r.w, h: r.h, act, title });
   // 小球原本藏着（或系统要求少动画）就不飞，直接交给小球
-  if (!orb || matchMedia("(prefers-reduced-motion: reduce)").matches) return fin();
-  await shotReady; // 缩略图从截图里裁：截图还在路上（选得飞快）就等它
+  if (!orb || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    on = false;
+    reset();
+    return fin();
+  }
+  waitingShot = true;
+  bar.hidden = true;
+  let timer = 0;
+  const ok = await Promise.race([
+    shotReady,
+    new Promise((res) => {
+      timer = setTimeout(() => res("timeout"), SHOT_TIMEOUT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (seq !== grabSeq) return; // 等待期间已被 Esc / 失焦 / 新选区取消
+  waitingShot = false;
+  if (ok !== true) {
+    failGrab(ok === "timeout" ? "截屏失败：等待截图超时，已取消" : shotErr || "截屏失败，已取消");
+    return;
+  }
+  on = false;
+  reset();
   shoot(r, win).then(fin, fin);
 }
 
@@ -209,7 +249,7 @@ L.addEventListener("contextmenu", (e) => {
   done();
 });
 L.addEventListener("pointerdown", (e) => {
-  if (e.button !== 0 || bar.contains(e.target)) return;
+  if (waitingShot || e.button !== 0 || bar.contains(e.target)) return;
   e.preventDefault();
   bar.hidden = true;
   hint.hidden = false;
@@ -219,7 +259,7 @@ L.addEventListener("pointerdown", (e) => {
   L.setPointerCapture(e.pointerId);
 });
 L.addEventListener("pointermove", (e) => {
-  if (sel) return;
+  if (waitingShot || sel) return;
   if (!p0) {
     const m = overWin(e);
     if (m) show(m, true);
@@ -233,7 +273,7 @@ L.addEventListener("pointermove", (e) => {
   show({ l: Math.min(p0.x, e.clientX), t: Math.min(p0.y, e.clientY), w: Math.abs(dx), h: Math.abs(dy) }, false);
 });
 L.addEventListener("pointerup", (e) => {
-  if (!p0 || e.button !== 0) return;
+  if (waitingShot || !p0 || e.button !== 0) return;
   const q = p0;
   p0 = null;
   const r = {
@@ -267,7 +307,7 @@ addEventListener(
   true,
 );
 // 失去焦点（切到别的程序）就当取消，免得一块冻住的截图挡在屏幕上
-addEventListener("blur", () => setTimeout(() => on && !document.hasFocus() && done(), 150));
+addEventListener("blur", () => setTimeout(() => (on || waitingShot) && !document.hasFocus() && done(), 150));
 
 // 垫上截图（解码好再换，免得闪一下空白）
 async function setShot(url) {
@@ -283,6 +323,9 @@ async function setShot(url) {
 // url 有值：截图已经在里面（macOS 等：先截再露出窗口）；live：Windows 上先露出窗口压暗真桌面，截图随后用 grab:shot 送来，
 // 那张截图里没有小球，球那一圈挖空透出真小球（原型里球留在遮罩下面一起变暗）
 listen("grab:show", async ({ payload }) => {
+  const seq = ++grabSeq;
+  waitingShot = false;
+  shotErr = "";
   reset();
   wins = (payload.windows || []).filter((m) => m.w > 0 && m.h > 0);
   orb = payload.orb || null;
@@ -291,15 +334,25 @@ listen("grab:show", async ({ payload }) => {
   const hole = payload.live && orb ? `radial-gradient(circle at ${orb.x}px ${orb.y}px,transparent 47px,#000 49px)` : "";
   shotEl.style.webkitMask = shotEl.style.mask = hole;
   if (payload.url) {
-    shotReady = Promise.resolve();
+    shotReady = Promise.resolve(true);
     await setShot(payload.url);
   } else shotReady = new Promise((f) => (gotShot = f));
+  if (seq !== grabSeq) return;
   // 等画好再露出窗口，免得闪一下上一次的截图
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  if (seq !== grabSeq) return;
   on = true;
   invoke("grab_shown");
 });
 listen("grab:shot", async ({ payload }) => {
-  await setShot(payload.url);
-  gotShot();
+  const seq = grabSeq;
+  const url = payload?.url;
+  if (!url || payload?.error) {
+    shotErr = payload?.error ? `截屏失败：${payload.error}` : "截屏失败，已取消";
+    gotShot(false);
+    if (on && !waitingShot) failGrab(shotErr);
+    return;
+  }
+  await setShot(url);
+  if (seq === grabSeq) gotShot(true);
 });
