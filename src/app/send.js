@@ -38,7 +38,7 @@ export function renderQueue(conv) {
   }
 }
 
-export function submitPrompt(conv, { text, attach, shared, plan, temporary }) {
+export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDone }) {
   const shown = shared ? [...attach, shared] : attach;
   addUserBubble(text, shown, conv);
   conv.msgs.push({ role: "user", content: buildContent(text, attach) });
@@ -55,7 +55,7 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary }) {
     conv.title = text.slice(0, 24) || "截图提问";
     if (conv === S.conv) $("#title").textContent = conv.title;
   }
-  run(shared ? buildContent(text, shown) : undefined, conv, plan);
+  run(shared ? buildContent(text, shown) : undefined, conv, plan, [], null, onDone);
 }
 
 export async function send(textArg) {

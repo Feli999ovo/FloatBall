@@ -17,7 +17,7 @@ import { vcSpeak } from "./voice-finish.js";
 
 export let chatSeq;
 
-export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = [], reviewAgent = null) {
+export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = [], reviewAgent = null, onDone = null) {
   const id = "c" + Date.now() + "-" + ++chatSeq;
   const userMessage = conv.msgs.at(-1);
   const prompt = currentContent ?? userMessage.content;
@@ -201,6 +201,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
       meta.appendChild(skill);
       mood("done", 1500);
       if (here()) vcSpeak(el, out);
+      if (onDone) onDone({ tokens: used || 0, cost: Number.isFinite(usage?.cost) ? usage.cost : null });
       // 在后台做完的：球角上记一个数，点开回到那条对话（照原型：完成时小球开心 + 角标）
       if (!S.open || !here()) {
         if (!here()) doneMark(conv);
@@ -229,6 +230,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
         settings: noKey,
       });
       receipt();
+      if (onDone) onDone(null);
       mood("error", 4000);
       if (!here()) doneMark(conv);
     }
@@ -276,6 +278,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
     } else txt.textContent = "（已停止）";
     setMeta(el, tools.size ? "" : "已停止", out ? { copy: out } : {});
     receipt();
+    if (onDone) onDone(null);
     if (here() || !convs.size) mood("idle");
   };
   conv.stop = el._stop;

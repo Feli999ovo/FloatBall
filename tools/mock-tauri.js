@@ -1113,7 +1113,9 @@
               ch.onmessage({ type: "delta", text: parts[i++] });
               setTimeout(tick, st.slow ? 200 : 15);
             } else {
-              ch.onmessage({ type: "usage", prompt: 120, completion: 64 });
+              const u = st.mockUsage || { prompt: 120, completion: 64 };
+              ch.onmessage({ type: "usage", prompt: u.prompt ?? 120, completion: u.completion ?? 64 });
+              if ("mockCost" in st) ch.onmessage({ type: "cost", amount: st.mockCost });
               ch.onmessage({ type: "done" });
             }
           },

@@ -18,6 +18,12 @@ import { monitorArea, winPos } from "./window.js";
 
 const LABEL = "sharecap";
 const DEF_INSTR = "画面变了，看看有没有要提醒我的";
+// 单次共享的自动提问硬上限（只累计自动提问触发的回答，不计用户手动提问）
+export const AUTO_LIMIT = {
+  asks: 20, // 最多自动提问次数
+  cny: 1, // 累计预估花费上限（人民币元，复用后端 cost 事件的 CNY 估算）
+  tokens: 100_000, // 当前模型无价格资料、算不出花费时的累计 Token 上限
+};
 const M = 36, // 窗口比胶囊大出的一圈，放得下 0 18px 44px 的影子
   NEAR = 8; // 朝小球那一边只留 8px，窗口的透明边不能盖到球上（会挡住点击和拖动）
 // hark.css --ease-out: cubic-bezier(.23, 1, .32, 1)
@@ -94,9 +100,45 @@ function stateOf(share) {
   };
 }
 
-function say(t) {
+function say(t, err = false) {
   if (S.open) toast(t);
-  else showPeek(t, false);
+  else showPeek(t, err);
+}
+
+function autoLimitReason(share) {
+  if ((share.autoCny || 0) >= AUTO_LIMIT.cny - 1e-9) {
+    return `自动提问已停：预估花费已到 ¥${AUTO_LIMIT.cny.toFixed(2)} 上限`;
+  }
+  if ((!share.autoHasCost || share.autoUnpriced) && (share.autoTokens || 0) >= AUTO_LIMIT.tokens) {
+    return `自动提问已停：累计 Token 已到 ${AUTO_LIMIT.tokens / 1000}k 上限`;
+  }
+  if ((share.autoAsks || 0) >= AUTO_LIMIT.asks) {
+    return `自动提问已停：这次共享已自动提问 ${AUTO_LIMIT.asks} 次（上限）`;
+  }
+  return "";
+}
+
+function stopAutoForLimit(share, reason) {
+  share.mode = "ask";
+  cap.sent = "";
+  syncCap();
+  say(reason, true);
+}
+
+function recordAutoUsage(conv, share, info) {
+  if (sharingConvs.get(conv) !== share) return;
+  if (info) {
+    if (Number.isFinite(info.tokens) && info.tokens > 0) share.autoTokens = (share.autoTokens || 0) + info.tokens;
+    if (Number.isFinite(info.cost)) {
+      share.autoCny = (share.autoCny || 0) + info.cost;
+      share.autoHasCost = true;
+    } else {
+      share.autoUnpriced = true;
+    }
+  }
+  if (share.mode !== "auto") return;
+  const reason = autoLimitReason(share);
+  if (reason) stopAutoForLimit(share, reason);
 }
 
 export function syncCap() {
@@ -415,12 +457,22 @@ async function probe() {
   // 画面和上次比已经停稳（不在滚动、动画中途），又和上次自动提问时不一样：问一次
   if (differ(prev, got.sig) >= CHANGED || differ(share.base, got.sig) < CHANGED) return;
   if (Date.now() - (share.lastAuto || 0) < 5000 || conv.busy || S.sending) return;
+  const limited = autoLimitReason(share);
+  if (limited) {
+    stopAutoForLimit(share, limited);
+    return;
+  }
   share.base = got.sig;
   share.lastAuto = Date.now();
   autoAsk(conv, share);
 }
 
 export async function autoAsk(conv, share) {
+  const limited = autoLimitReason(share);
+  if (limited) {
+    stopAutoForLimit(share, limited);
+    return;
+  }
   if (conv === S.conv) mood("think");
   let url = null;
   try {
@@ -428,10 +480,11 @@ export async function autoAsk(conv, share) {
   } catch (_) {
     url = null;
   }
-  if (!url || activeShare(conv) !== share || share.paused || conv.busy) {
+  if (!url || activeShare(conv) !== share || share.paused || share.mode !== "auto" || conv.busy) {
     if (conv === S.conv && !conv.busy) mood("idle");
     return;
   }
+  share.autoAsks = (share.autoAsks || 0) + 1;
   const tag = document.createElement("p");
   tag.className = "shauto";
   tag.textContent = "自动 · 画面变化";
@@ -442,6 +495,7 @@ export async function autoAsk(conv, share) {
     shared: { kind: "image", url },
     plan: conv.plan,
     temporary: conv.tmp || conv.tmpChanging,
+    onDone: (info) => recordAutoUsage(conv, share, info),
   });
 }
 
@@ -453,6 +507,11 @@ function setMode(mode, instr) {
       say("当前模型不支持图片，用不了自动提问");
       cap.sent = "";
       syncCap();
+      return;
+    }
+    const limited = autoLimitReason(share);
+    if (limited) {
+      stopAutoForLimit(share, limited);
       return;
     }
     share.mode = "auto";

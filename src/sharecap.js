@@ -53,7 +53,8 @@ T.event.listen("cap:show", (e) => {
     el.style.setProperty("--bd", bd ? `url("${bd.url}")` : "none");
     el.style.setProperty("--bd-size", bd ? `${bd.w}px ${bd.h}px` : "auto");
   }
-  // 重新开始共享：上一次缩进球里的样子清掉
+  // 重新开始共享：上一次缩进球里的样子和模式状态清掉（自动提问每次默认关）
+  st.mode = "ask";
   bye = null;
   pill.getAnimations().forEach((a) => a.cancel());
   pill.style.pointerEvents = "";

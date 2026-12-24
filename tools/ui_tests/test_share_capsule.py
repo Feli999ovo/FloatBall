@@ -163,3 +163,89 @@ async def test_share_capsule_page(b, base_url):
         check(not errs, "页面无 JS 错误 " + "; ".join(errs))
     finally:
         await ctx.close()
+
+
+async def _run_auto_once(pg):
+    await pg.evaluate(
+        "async () => { const sc = await import('./app/sharecap.js'), at = await import('./app/attach.js'); await sc.autoAsk(S.conv, at.activeShare(S.conv)); }"
+    )
+    await pg.wait_for_function("!S.busy", timeout=8000)
+
+
+async def _restart_share(pg):
+    await pg.evaluate("__emit('cap:act', {a: 'stop'}); __emit('cap:gone', {})")
+    await pg.wait_for_function("!orb.classList.contains('sharing')")
+    await pg.evaluate("__emit('menu', 'share')")
+    await pg.wait_for_selector("#shareList button:nth-child(2)")
+    await pg.click("#shareList button:nth-child(2)")
+    await pg.wait_for_function("orb.classList.contains('sharing')")
+
+
+async def test_share_auto_default_and_limits(orb_page):
+    """自动提问默认关闭（不记住上次开启状态），并受单次共享硬上限约束：20 次 / ¥1.00 / 无价格资料时 100k Token，且不计手动提问。"""
+    pg, shot, errs = orb_page
+    await _start_share(pg)
+    await pg.evaluate("expand('chat')")
+    await pg.wait_for_function("S.open")
+    await pg.evaluate("__mock.replyText = '好'")
+
+    # 1. 开始共享默认关闭；开启自动提问 → 停止 → 再开始共享，仍默认关闭
+    st = await pg.evaluate(f"{_sent('cap:state')}.at(-1)")
+    check(st and st["mode"] == "ask", f"开始共享时默认我问才看（关闭自动提问） {st}")
+    await pg.evaluate("__mock.sig = new Array(576).fill(100); __emit('cap:act', {a: 'auto', instr: '盯着变化'})")
+    check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "auto", "手动开启自动提问")
+    await _restart_share(pg)
+    st = await pg.evaluate(f"{_sent('cap:state')}.at(-1)")
+    check(st and st["mode"] == "ask", f"停止后重新开始共享：不记住上次的自动提问，仍为 ask {st}")
+
+    # 2. 次数上限：20 次（先手动问 2 次，不计入自动提问次数）
+    await pg.evaluate("__mock.mockCost = 0.01; __mock.mockUsage = { prompt: 100, completion: 50 }")
+    await pg.evaluate("__emit('cap:act', {a: 'auto', instr: '自动次数测试'})")
+    for k in range(2):
+        await pg.fill("#ask", f"手动提问 {k}")
+        await pg.press("#ask", "Enter")
+        await pg.wait_for_function("!S.busy", timeout=8000)
+    for _ in range(19):
+        await _run_auto_once(pg)
+    check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "auto", "第 19 次自动提问后仍保持开启")
+    await _run_auto_once(pg)
+    st = await pg.evaluate(f"{_sent('cap:state')}.at(-1)")
+    tt = await pg.text_content("#toast")
+    check(st["mode"] == "ask" and "20 次" in tt, f"第 20 次自动提问后自动切回 ask 并提示次数上限 {st} {tt!r}")
+    # 同一次共享里达到上限后，再次尝试开启仍保持 ask
+    await pg.evaluate("__emit('cap:act', {a: 'auto', instr: '再开一次'})")
+    check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "ask", "达上限后同一次共享不能再绕过开启")
+
+    # 3. 预估花费上限：¥1.00（复用后端 cost 事件的 CNY 估算；手动提问的花费不计入）
+    await _restart_share(pg)
+    await pg.evaluate("__mock.mockCost = 0.4; __mock.mockUsage = { prompt: 200, completion: 100 }")
+    await pg.evaluate("__emit('cap:act', {a: 'auto', instr: '自动花费测试'})")
+    for k in range(3):
+        await pg.fill("#ask", f"手动高花费 {k}")
+        await pg.press("#ask", "Enter")
+        await pg.wait_for_function("!S.busy", timeout=8000)
+    check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "auto", "手动提问累计超过 ¥1.00 不触发自动提问上限")
+    await _run_auto_once(pg)
+    await _run_auto_once(pg)
+    check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "auto", "自动提问累计 ¥0.80 未到上限")
+    await _run_auto_once(pg)
+    st = await pg.evaluate(f"{_sent('cap:state')}.at(-1)")
+    tt = await pg.text_content("#toast")
+    check(st["mode"] == "ask" and "¥1.00" in tt, f"自动提问预估花费到 ¥1.00 自动停并提示 {st} {tt!r}")
+
+    # 4. 无价格资料（cost 为 null）：按累计 Token 100k 停（手动提问的 Token 不计入）
+    await _restart_share(pg)
+    await pg.evaluate("__mock.mockCost = null; __mock.mockUsage = { prompt: 30000, completion: 10000 }")
+    await pg.evaluate("__emit('cap:act', {a: 'auto', instr: '自动 Token 测试'})")
+    await pg.fill("#ask", "手动大 Token")
+    await pg.press("#ask", "Enter")
+    await pg.wait_for_function("!S.busy", timeout=8000)
+    await _run_auto_once(pg)
+    await _run_auto_once(pg)
+    check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "auto", "无价格资料时自动提问累计 80k 未到 100k 上限")
+    await _run_auto_once(pg)
+    st = await pg.evaluate(f"{_sent('cap:state')}.at(-1)")
+    tt = await pg.text_content("#toast")
+    check(st["mode"] == "ask" and "100k" in tt, f"无价格资料时自动提问累计到 100k Token 自动停并提示 {st} {tt!r}")
+    await pg.evaluate("delete __mock.mockCost; delete __mock.mockUsage; __mock.replyText = ''")
+    check(not errs, "自动提问上限测试无 JS 错误 " + "; ".join(errs))

@@ -100,6 +100,7 @@ export function pauseShare(conv) {
 }
 
 export function startSharing(conv, source) {
+  clearTimeout(sharingConvs.get(conv)?.timer);
   const timer = setTimeout(() => stopSharing(conv, true), SHARE_MS);
   sharingConvs.set(conv, {
     target: source.target,
@@ -108,8 +109,13 @@ export function startSharing(conv, source) {
     timer,
     paused: false,
     left: 0,
-    mode: "ask", // ask = 我问才看；auto = 自动提问（画面变了就按 instr 自动问一次）
+    mode: "ask", // 每次开始共享默认关闭自动提问（ask = 我问才看；不记住上一次开启状态）
     instr: "",
+    autoAsks: 0,
+    autoCny: 0,
+    autoTokens: 0,
+    autoHasCost: false,
+    autoUnpriced: false,
   });
   syncShare();
 }
@@ -166,7 +172,9 @@ export async function toggleShare() {
   try {
     const sources = await invoke("share_sources");
     if (!visible()) return;
-    shareStatus.textContent = sources.length ? "每次提问时截取一张，10 分钟后自动停止。" : "没有找到可共享的窗口或屏幕";
+    shareStatus.textContent = sources.length
+      ? "默认我问才看（提问时截一张），可在胶囊里开启自动提问；10 分钟后自动停止。"
+      : "没有找到可共享的窗口或屏幕";
     for (const source of sources) {
       const b = document.createElement("button");
       b.type = "button";
