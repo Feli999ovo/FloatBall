@@ -1,5 +1,6 @@
 import { closeShareView } from "./attach.js";
 import { closeSkillDraft } from "./handoff.js";
+import { glanceAt } from "./orb.js";
 import { closeFeedPermission } from "./selection.js";
 import { $, appWin, ask, S, T } from "./state.js";
 import { showView } from "./views.js";
@@ -13,7 +14,9 @@ export function initWindowGlass() {
   // 右键菜单是另一个小窗口，打开时焦点在它那里：这时别把卡片收起来
   T.event.listen("ctx", (e) => {
     S.ctx = !!e.payload;
+    if (!S.ctx) glanceAt(null);
   });
+  T.event.listen("ctx:glance", (e) => glanceAt(e.payload));
   appWin.onFocusChanged(({ payload: focused }) => {
     if (focused || !S.open || S.pinned || S.busy || S.ctx || S.sending) return;
     if (ask.value.trim() || S.attach.length) return;

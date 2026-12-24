@@ -1,12 +1,11 @@
 import { applyLook } from "./appearance.js";
 import { captureAsk, toggleShare } from "./attach.js";
 import { newChat, newTmpChat, updateEmpty } from "./conversation.js";
-import { hoOpen } from "./handoff.js";
 import { hv } from "./hover.js";
 import { mood } from "./orb.js";
 import { peekBox } from "./peek.js";
 import { rtRefresh } from "./routines.js";
-import { $, appWin, invoke, jslog, listen, mutable, orb, PhysicalPosition, S } from "./state.js";
+import { $, appWin, ask, invoke, jslog, listen, mutable, orb, PhysicalPosition, S } from "./state.js";
 import { renderTasks } from "./tasks.js";
 import { collapse, expand, press, setDock, settle, toggle } from "./window.js";
 
@@ -98,6 +97,15 @@ export function initMonitors() {
     if (was !== S.cfg.auto_dock + "|" + S.cfg.orb_size && !S.open) setTimeout(settle, 60);
     if (S.cfg.screen === "main") setTimeout(() => screenCheck(), 120);
   });
+  // 技能库「在对话里试试」：展开对话，输入框里带上这个技能（程序没有原型的「/」调用，改成写明用哪个技能，由你补完再发）
+  listen("skill:try", async ({ payload }) => {
+    newChat();
+    await expand("chat");
+    ask.value = `用技能「${payload}」：`;
+    ask.dispatchEvent(new Event("input", { bubbles: true }));
+    ask.focus();
+    ask.setSelectionRange(ask.value.length, ask.value.length);
+  });
   listen("menu", async ({ payload }) => {
     switch (payload) {
       case "toggle":
@@ -127,10 +135,6 @@ export function initMonitors() {
         break;
       case "tasks":
         expand("task");
-        break;
-      case "handoff":
-        await expand("chat");
-        hoOpen();
         break;
       case "routines":
         await expand("task");
