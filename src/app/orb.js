@@ -66,6 +66,13 @@ let raf = 0;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const calm = () =>
   document.documentElement.classList.contains("calm") || matchMedia("(prefers-reduced-motion: reduce)").matches;
+// 喂食 / 吞入 / 消化 / 打嗝期间眼睛由喂食动画接管并保持回正，不让常规光标跟随覆盖 --lx/--ly
+export const eating = () =>
+  orb.classList.contains("s-feed") ||
+  orb.classList.contains("gulp") ||
+  orb.classList.contains("eat") ||
+  orb.classList.contains("digest") ||
+  orb.classList.contains("happy");
 
 // 现在该偏多少（屏幕像素）
 export function followTarget() {
@@ -106,7 +113,7 @@ function paint() {
 
 function step() {
   raf = 0;
-  if (glance || orb.classList.contains("s-feed")) return;
+  if (glance || eating()) return;
   const t = followTarget();
   let moving = false;
   for (const k of ["ex", "ey", "hx", "hy", "lean"]) {
@@ -132,7 +139,7 @@ export function pointer(x, y, moved) {
     // 睡着时指针在屏幕上一动就醒（照原型）
     if (orb.className.includes("s-sleep") && Date.now() - sleptAt > 1200) mood("idle");
   }
-  if (glance || orb.classList.contains("s-feed")) return;
+  if (glance || eating()) return;
   P.x = x;
   P.y = y;
   P.have = true;
@@ -154,7 +161,7 @@ function syncWatch() {
 function blink() {
   setTimeout(
     () => {
-      if (/\bs-(idle|curious|confirm)\b/.test(orb.className)) {
+      if (/\bs-(idle|curious|confirm)\b/.test(orb.className) && !eating()) {
         const face = document.getElementById("face");
         if (!face.classList.contains("blink")) {
           face.classList.add("blink");
@@ -218,7 +225,7 @@ export function initOrb() {
   new MutationObserver(follow).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   syncWatch();
   orb.addEventListener("mouseenter", () => {
-    if (!S.open && !S.busy && /s-(idle|sleep)/.test(orb.className)) mood("curious");
+    if (!S.open && !S.busy && !eating() && /s-(idle|sleep)/.test(orb.className)) mood("curious");
   });
   orb.addEventListener("mouseleave", () => {
     if (!S.open && orb.className.includes("s-curious")) mood("idle");
@@ -260,6 +267,11 @@ export function feedLook(v) {
     cancelAnimationFrame(fraf);
     fraf = 0;
     fex = fey = 0;
+    if (raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+    cur.ex = cur.ey = 0;
     orb.style.removeProperty("--lx");
     orb.style.removeProperty("--ly");
     return;
