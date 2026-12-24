@@ -84,6 +84,7 @@ pub fn chat(
         let _ = ch.send(ev);
     });
     let app2 = app.clone();
+    let app3 = app.clone();
     let memory = if temporary == Some(false) {
         Some(Box::new(AppMemory(app.clone())) as Box<dyn agent::MemoryStore>)
     } else {
@@ -100,6 +101,21 @@ pub fn chat(
                 let _ = app2.emit_to("settings", "config", ());
             }
         }),
+        skill_used: Box::new(move |id: &str| {
+            let st = app3.state::<AppState>();
+            let mut cfg = st.cfg.lock().unwrap();
+            let mut next = cfg.clone();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            if next.skill_used(id, now) && next.save(&st.cfg_dir).is_ok() {
+                *cfg = next;
+                drop(cfg);
+                let _ = app3.emit("skills:changed", ());
+            }
+        }),
+        skill_files: crate::commands::config::skill_files_dir(&state.data_dir),
     });
     let trash = state.data_dir.join("回收站");
     let mcp = state.mcp.clone();

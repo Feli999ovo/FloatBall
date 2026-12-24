@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>技能库</title>
+<link rel="stylesheet" href="skills.css" />
+</head>
+<body>
+<!-- 结构照搬原型的技能库窗口（#lbScrim .x-win.x-lbw）。原型里它浮在页面上，这里是一个独立的系统窗口，所以铺满整个窗口 -->
+<div class="x-win x-glassy x-lbw" role="dialog" aria-labelledby="lbTitle">
+  <div class="x-wh" data-tauri-drag-region><h2 id="lbTitle" data-tauri-drag-region>技能库<small id="lbCount"></small></h2>
+    <div class="x-lbhb"><button type="button" class="x-sb" id="lbNew">+ 新建技能</button><button type="button" class="x-sb" id="lbImp">导入</button></div>
+    <button class="x-x" id="lbClose" aria-label="关闭">×</button></div>
+  <div class="x-lbb">
+    <div class="x-lbl">
+      <input class="x-in" id="lbSearch" type="search" placeholder="搜索技能" aria-label="搜索技能" spellcheck="false" />
+      <ul class="x-lbs" id="lbList" aria-label="技能列表"></ul>
+    </div>
+    <div class="x-lbr" id="lbRight" aria-live="polite"></div>
+  </div>
+</div>
+<!-- 导入：选一个 SKILL.md（可连同它的附带文件一起选）；+ 添加文件：选附带文件 -->
+<input type="file" class="x-lbpick" id="lbImpPick" multiple tabindex="-1" aria-hidden="true" />
+<input type="file" class="x-lbpick" id="lbFilePick" multiple tabindex="-1" aria-hidden="true" />
+<div class="x-toast x-glassy" id="toast" role="status"></div>
+<script type="module" src="skills-main.js"></script>
+</body>
+</html>

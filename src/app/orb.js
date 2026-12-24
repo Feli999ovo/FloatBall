@@ -1,6 +1,35 @@
 import { body, invoke, listen, orb, S } from "./state.js";
 
 export let doneTimer;
+let glance = null;
+
+/* 原型 loop 里的 glance：右键菜单开着时，眼睛朝菜单中心偏 3px（睡着时不看） */
+export function glanceAt(p) {
+  const was = glance;
+  glance = p;
+  if (raf) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  }
+  if (!p) {
+    if (was) {
+      cur.ex = 0;
+      cur.ey = 0;
+      orb.style.setProperty("--lx", "0px");
+      orb.style.setProperty("--ly", "0px");
+    }
+    return;
+  }
+  if (orb.className.includes("s-sleep")) return;
+  const r = orb.getBoundingClientRect();
+  const gx = p.x - (r.left + r.width / 2),
+    gy = p.y - (r.top + r.height / 2),
+    gd = Math.hypot(gx, gy) || 1;
+  cur.ex = (gx / gd) * 3;
+  cur.ey = (gy / gd) * 3;
+  orb.style.setProperty("--lx", cur.ex.toFixed(1) + "px");
+  orb.style.setProperty("--ly", cur.ey.toFixed(1) + "px");
+}
 
 // 什么时候睡着的：刚睡下的 1.2 秒里指针动了不算（照原型 sleptAt），免得右键「睡眠」后挪开鼠标就醒
 let sleptAt = 0;
@@ -77,6 +106,7 @@ function paint() {
 
 function step() {
   raf = 0;
+  if (glance) return;
   const t = followTarget();
   let moving = false;
   for (const k of ["ex", "ey", "hx", "hy", "lean"]) {
@@ -97,14 +127,15 @@ export function follow() {
 
 // 指针位置（窗口内的 mousemove 或 Rust 发来的全局光标）。moved = 真的动了（Rust 刚开始读时的第一下不算）
 export function pointer(x, y, moved) {
-  P.x = x;
-  P.y = y;
-  P.have = true;
   if (moved) {
     S.lastActive = Date.now();
     // 睡着时指针在屏幕上一动就醒（照原型）
     if (orb.className.includes("s-sleep") && Date.now() - sleptAt > 1200) mood("idle");
   }
+  if (glance) return;
+  P.x = x;
+  P.y = y;
+  P.have = true;
   follow();
 }
 

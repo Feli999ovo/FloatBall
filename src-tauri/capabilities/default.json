@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "悬浮球小球窗口和设置窗口的权限",
+  "description": "悬浮球小球窗口、设置窗口和技能库窗口的权限",
   "windows": [
     "main",
     "settings",
+    "skills",
     "selbar",
     "ctxmenu"
   ],

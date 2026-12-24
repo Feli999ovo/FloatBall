@@ -201,6 +201,7 @@ fn skill_limit_assignment_and_deletion() {
         name: "核对出处".into(),
         when: "查资料时".into(),
         steps: "先找原文".into(),
+        ..Default::default()
     };
     for _ in 0..MAX_SKILLS {
         c.save_skill(skill.clone()).unwrap();
@@ -216,10 +217,87 @@ fn skill_limit_assignment_and_deletion() {
         prompt.ends_with("你会的技能（需要时调用 read_skill 读完整步骤）：\n- 核对出处：查资料时")
     );
     assert!(!prompt.contains("先找原文"));
+    // 新建的技能默认所有 Agent 都会
+    assert!(c.lead().skills.contains(&id));
+    c.agents[0].skills.clear();
     assert_eq!(c.agent_prompt(c.lead()), c.lead().prompt);
     c.remove_skill(&id);
     assert!(c.agents[1].skills.is_empty());
     assert_eq!(c.agent_prompt(&c.agents[1]), c.agents[1].prompt);
+}
+
+#[test]
+fn skill_library_fields_agents_and_usage() {
+    // 旧配置里的技能（只有名字、说明、步骤）读进来默认启用
+    let c: Config = serde_json::from_str(
+        r#"{"agents":[{"id":"lead","name":"主控"}],"skills":[{"id":"sk1","name":"a","when":"","steps":"b"}]}"#,
+    )
+    .unwrap();
+    assert!(c.skills[0].on);
+    let mut c = Config::default();
+    let id = c
+        .save_skill(Skill {
+            name: "周报写法".into(),
+            steps: "## 流程".into(),
+            src: "imp".into(),
+            tools: vec![
+                "读文件".into(),
+                "运行脚本".into(),
+                "读文件".into(),
+                "乱写".into(),
+            ],
+            files: vec![
+                SkillFile {
+                    key: "f1/模板.md".into(),
+                    name: "模板.md".into(),
+                    kind: "tpl".into(),
+                    size: 3,
+                },
+                SkillFile {
+                    key: "../x".into(),
+                    name: "x".into(),
+                    kind: "ex".into(),
+                    size: 1,
+                },
+                SkillFile {
+                    key: "f2/a/b".into(),
+                    name: "b".into(),
+                    kind: "ex".into(),
+                    size: 1,
+                },
+            ],
+            uses: 9,
+            ..Default::default()
+        })
+        .unwrap();
+    let s = c.skills.iter().find(|s| s.id == id).unwrap().clone();
+    assert_eq!(s.tools, ["读文件", "运行脚本"]);
+    assert_eq!(s.files.len(), 1);
+    assert_eq!((s.uses, s.src.as_str()), (0, "imp"));
+    assert!(c.agents.iter().all(|a| a.skills.contains(&id)));
+    // 谁能用：只留研究员；一个都不留不行
+    let res = c.agents[1].id.clone();
+    c.set_skill_agents(&id, std::slice::from_ref(&res)).unwrap();
+    assert!(!c.lead().skills.contains(&id) && c.agents[1].skills.contains(&id));
+    assert!(c.set_skill_agents(&id, &[]).is_err());
+    // 用过一次；保存不会把次数、来源改回界面传来的
+    assert!(c.skill_used(&id, 1000));
+    c.save_skill(Skill {
+        uses: 0,
+        src: "mine".into(),
+        on: false,
+        ..s.clone()
+    })
+    .unwrap();
+    let s2 = c.skills.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(
+        (s2.uses, s2.last, s2.src.as_str(), s2.on),
+        (1, Some(1000), "imp", false)
+    );
+    // 停用的技能不出现在 Agent 的提示词里
+    assert!(c.assigned_skills(&c.agents[1]).next().is_none());
+    assert!(!skill_file_key_ok("a/.."));
+    assert!(skill_file_key_ok("3f2a/周报模板.md"));
 }
 
 #[test]
