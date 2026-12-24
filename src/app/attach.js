@@ -51,7 +51,7 @@ export async function captureAsk(command = "capture_screen") {
     renderAttach();
     await expand("chat");
     if (S.cfg?.lead_vision === false) toast("当前模型设置为不支持图片，截图不会发给它（设置里可改）");
-    mood("listen");
+    mood("idle");
     ask.focus();
   } catch (e) {
     if (conv !== S.conv) return;

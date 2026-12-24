@@ -7,6 +7,11 @@ name: 交互审计（Windows 真机录制 vs 原型）
 #          再拼成「原型 | Windows 真机」并排的关键帧图和动画（tools/audit_compose.py）→「审计-对比」。
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: 只录这些场景（前缀，逗号分隔，如 s01,s02,s11,s12,cpu；cpu = 量 CPU 占用）；空 = 全部
+        required: false
+        default: ""
   push:
     branches: [audit-windows]
     paths:   # 只改文档（docs/ 差距表）时不重录
@@ -44,9 +49,11 @@ jobs:
       - name: 在真实桌面上录交互
         continue-on-error: true   # 录到多少算多少，产物照样上传
         shell: powershell
+        env:
+          AUDIT_ONLY: ${{ inputs.only }}
         run: |
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
-          ./tools/audit-windows.ps1 -Exe src-tauri/target/release/floatball.exe -Out audit-win -Wallpaper design-reference/wallpaper.jpg
+          ./tools/audit-windows.ps1 -Exe src-tauri/target/release/floatball.exe -Out audit-win -Wallpaper design-reference/wallpaper.jpg -Only "$env:AUDIT_ONLY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -76,9 +83,13 @@ jobs:
         continue-on-error: true
       - name: 原型录同样的动作
         timeout-minutes: 15
-        run: python -u tools/audit_proto.py audit-proto
+        env:
+          AUDIT_ONLY: ${{ inputs.only }}
+        run: python -u tools/audit_proto.py audit-proto "$AUDIT_ONLY"
       - name: 拼并排对比图
         timeout-minutes: 10
+        env:
+          AUDIT_ONLY: ${{ inputs.only }}   # audit_compose.py 自己读这个环境变量
         run: python tools/audit_compose.py audit-proto audit-win audit-cmp
       - uses: actions/upload-artifact@v7
         if: always()
