@@ -67,6 +67,7 @@ macro_rules! floatball_commands {
             commands::capture::capture_shared,
             commands::capture::open_screen_privacy,
             commands::capture::backdrop,
+            commands::capture::lens_backdrop,
             commands::capture::read_text_file,
             commands::window::show_context_menu,
             commands::window::ctx_act,
@@ -82,6 +83,8 @@ macro_rules! floatball_commands {
             commands::mcp::save_mcp_server,
             commands::mcp::delete_mcp_server,
             commands::mcp::test_mcp_server,
+            commands::window::cursor_watch,
+            commands::window::hit_region,
         ]
     };
 }
@@ -93,6 +96,7 @@ mod catalog;
 mod changes;
 mod commands;
 mod config;
+mod cursor;
 mod diag;
 mod error;
 mod filedrop;
@@ -132,6 +136,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 pub struct AppState {
     cfg: Mutex<Config>,
     cfg_dir: PathBuf,
+    /// 启动时读取 config.json 失败后的提示，界面取配置时展示给用户
+    config_notice: Option<String>,
     /// models.dev 的模型资料（查能力用）；联网时每天更新一次，存在 data_dir
     catalog: Mutex<Catalog>,
     catalog_busy: Mutex<bool>,
@@ -283,6 +289,30 @@ fn place_initial<R: Runtime>(w: &WebviewWindow<R>, saved: Option<(f64, f64)>) {
     }
 }
 
+/// 收起时窗口的边长：小球直径 + 两边各 12 的留白（和前端 state.js 的 SMALL 一致）
+fn small_side(orb_size: u32) -> f64 {
+    orb_size as f64 + 24.0
+}
+
+/// Windows 给普通顶层窗口的最小跟踪宽度约 136px，tauri.conf.json 里 96×96 的初始尺寸建窗口时会被抬成 136×96，
+/// 小球右边多出 40px 透明却挡点击的条。显示之后再按小球大小设一次尺寸（这时不再受最小跟踪尺寸限制），
+/// 并显式设一个最小尺寸，免得之后被系统再抬高。
+fn fit_small<R: Runtime>(w: &WebviewWindow<R>, orb_size: u32) {
+    let s = small_side(orb_size);
+    // 最小尺寸取设置里能选的最小的球（56），换小球时窗口还能缩
+    let m = small_side(56);
+    let _ = w.set_min_size(Some(tauri::LogicalSize::new(m, m)));
+    let _ = w.set_size(tauri::LogicalSize::new(s, s));
+    match (w.outer_size(), w.scale_factor()) {
+        (Ok(z), Ok(k)) => log::info!(
+            "启动窗口 {:.0}×{:.0}（应为 {s:.0}×{s:.0}）",
+            z.width as f64 / k,
+            z.height as f64 / k
+        ),
+        _ => log::warn!("启动窗口：读不到尺寸"),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     use tauri::generate_handler;
@@ -358,7 +388,12 @@ pub fn run() {
             let cfg_dir = app.path().app_config_dir()?;
             let data_dir = app.path().app_data_dir()?;
             log::info!("数据目录 {}", data_dir.display());
-            let cfg = Config::load(&cfg_dir);
+            let loaded = Config::load_report(&cfg_dir);
+            let cfg = loaded.config;
+            let config_notice = loaded.issue.as_ref().map(|issue| {
+                issue.log_error();
+                issue.notice()
+            });
             log::info!("配置目录 {}，划词 {}", cfg_dir.display(), cfg.sel.on);
             let mcp = mcp::Manager::new(mcp::Timeouts::default());
             {
@@ -379,6 +414,7 @@ pub fn run() {
             app.manage(AppState {
                 cfg: Mutex::new(cfg.clone()),
                 cfg_dir,
+                config_notice,
                 catalog: Mutex::new(Catalog::load(&data_dir)),
                 catalog_busy: Mutex::new(false),
                 data_dir: data_dir.clone(),
@@ -428,10 +464,12 @@ pub fn run() {
             if let Some(w) = app.get_webview_window("main") {
                 place_initial(&w, cfg.position);
                 w.show()?;
+                fit_small(&w, cfg.orb_size);
                 // Windows：拖文件到小球上要自己挂 OLE 拖放（见 filedrop.rs）
                 #[cfg(windows)]
                 filedrop::watch(&w);
             }
+            cursor::spawn(handle.clone());
             // 命令行带 --settings：启动后直接打开设置窗口
             if std::env::args().any(|a| a == "--settings") {
                 open_settings_window(&handle);

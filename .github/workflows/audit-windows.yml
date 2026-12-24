@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 只录这几个场景（逗号分隔的编号前缀，如 s10 或 s03,s05；留空录全部）
+        description: 只录这些场景（前缀，逗号分隔，如 s01,s02,s11,s12,cpu；cpu = 量 CPU 占用）；空 = 全部
         required: false
         default: ""
   push:
@@ -89,7 +89,7 @@ jobs:
       - name: 拼并排对比图
         timeout-minutes: 10
         env:
-          AUDIT_ONLY: ${{ inputs.only }}
+          AUDIT_ONLY: ${{ inputs.only }}   # audit_compose.py 自己读这个环境变量
         run: python tools/audit_compose.py audit-proto audit-win audit-cmp
       - uses: actions/upload-artifact@v7
         if: always()

@@ -16,6 +16,8 @@ export let T,
   PAD,
   CARD_W,
   CARD_H,
+  CARD_MIN,
+  CARD_MAX,
   CAP_W,
   OVER,
   BIG_W,
@@ -46,13 +48,16 @@ export function initState() {
   PAD = 12;
   mutable.SMALL = 72 + PAD * 2;
   // 收起时的窗口边长 = 小球直径 + 两边留白；小球大小在设置里能改（见 applyLook）
-  // 展开后照原型：卡片 340×260，胶囊 288 长；卡片在胶囊上居中，所以小球那一侧多出 OVER
+  // 展开后照原型：卡片 340 宽，胶囊 288 长；卡片在胶囊上居中，所以小球那一侧多出 OVER。
+  // 卡片高度照原型 placeChat 随内容长：最矮 160，最高 min(480, 这一侧放得下的)；选上下方向时按 260 算放不放得下
   CARD_W = 340;
   CARD_H = 260;
+  CARD_MIN = 160;
+  CARD_MAX = 480;
   CAP_W = 288;
   OVER = (CARD_W - CAP_W) / 2;
   BIG_W = CARD_W + PAD * 2;
-  bigH = () => PAD * 2 + (mutable.SMALL - PAD * 2) + 8 + CARD_H;
+  bigH = (c = CARD_H) => PAD * 2 + (mutable.SMALL - PAD * 2) + 8 + c;
   // 留白 + 胶囊（小球高）+ 间距 + 卡片
   S = {
     open: false,

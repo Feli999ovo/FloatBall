@@ -18,8 +18,22 @@ export function updateEmpty() {
   msgsEl.hidden = msgsEl.children.length === 0;
 }
 
+// 跟着底部：在底部（或刚被 scrollEnd 拉到底）时，之后内容或可视高度再变（回答完成后用量行露出、「停止生成」那行收起、
+// 回执展开、图片加载完）都重新贴底，最后一行不会落在卡片圆角外。用户自己往上翻了就不再拉回去，直到下一次 scrollEnd。
+let stick = true,
+  stickRaf = 0;
+
 export function scrollEnd() {
+  stick = true;
   msgsEl.scrollTop = msgsEl.scrollHeight;
+}
+
+function keepEnd() {
+  if (stickRaf) return;
+  stickRaf = requestAnimationFrame(() => {
+    stickRaf = 0;
+    if (stick) msgsEl.scrollTop = msgsEl.scrollHeight;
+  });
 }
 
 export function Conv(id, title) {
@@ -310,4 +324,16 @@ export function initConversation() {
   });
   // 在后台做完、还没看的对话：球角上的数字（照原型），点开那条对话就清掉
   unseen = new Set();
+  msgsEl.addEventListener("scroll", () => {
+    stick = msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 24;
+  });
+  new ResizeObserver(keepEnd).observe(msgsEl);
+  new MutationObserver(keepEnd).observe(msgsEl, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["hidden", "class", "open"],
+  });
+  msgsEl.addEventListener("load", keepEnd, true);
 }
