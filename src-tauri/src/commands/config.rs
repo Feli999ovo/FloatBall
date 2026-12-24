@@ -33,6 +33,9 @@ pub fn get_config(app: AppHandle, state: State<'_, AppState>) -> Value {
         .iter()
         .map(config::McpServer::masked)
         .collect::<Vec<_>>());
+    if let Some(notice) = &state.config_notice {
+        v["config_notice"] = json!(notice);
+    }
     v
 }
 
