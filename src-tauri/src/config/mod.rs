@@ -188,7 +188,10 @@ impl ConfigLoadIssue {
                 let msg = format!("读取设置文件失败（{reason}），已备份到 {path}");
                 log::error!("{msg}，改用默认设置");
             }
-            Self::BackupFailed { reason, backup_error } => {
+            Self::BackupFailed {
+                reason,
+                backup_error,
+            } => {
                 let msg = format!("读取设置文件失败（{reason}），且备份失败（{backup_error}）");
                 log::error!("{msg}，改用默认设置并禁止保存");
             }

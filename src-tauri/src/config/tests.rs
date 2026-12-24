@@ -1053,7 +1053,10 @@ fn backup_failure_blocks_save_and_preserves_original() {
     let d2 = tempfile::tempdir().unwrap();
     fs::create_dir(Config::path(d2.path())).unwrap();
     let r2 = Config::load_report(d2.path());
-    assert!(matches!(r2.issue, Some(ConfigLoadIssue::BackupFailed { .. })));
+    assert!(matches!(
+        r2.issue,
+        Some(ConfigLoadIssue::BackupFailed { .. })
+    ));
     assert!(r2.config.save(d2.path()).is_err());
     assert!(Config::path(d2.path()).is_dir());
 }
