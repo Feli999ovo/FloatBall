@@ -8,7 +8,8 @@
     "skills",
     "selbar",
     "ctxmenu",
-    "grab"
+    "grab",
+    "sharecap"
   ],
   "permissions": [
     "core:default",

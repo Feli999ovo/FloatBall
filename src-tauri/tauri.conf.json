@@ -47,6 +47,23 @@
         "acceptFirstMouse": true
       },
       {
+        "label": "sharecap",
+        "title": "共享控制",
+        "url": "sharecap.html",
+        "width": 420,
+        "height": 120,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false,
+        "visible": false,
+        "visibleOnAllWorkspaces": true,
+        "acceptFirstMouse": true
+      },
+      {
         "label": "selbar",
         "title": "划词工具栏",
         "url": "selbar.html",
