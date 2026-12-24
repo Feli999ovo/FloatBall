@@ -1,5 +1,6 @@
 import { captureAsk } from "./attach.js";
 import { newChat } from "./conversation.js";
+import { eating } from "./orb.js";
 import { peekBox } from "./peek.js";
 import { $, body, mutable, orb, PAD, S } from "./state.js";
 import { vcBox } from "./voice.js";
@@ -64,6 +65,7 @@ export async function hvShow() {
         b.style.setProperty("--dy", pts[i].y.toFixed(1) + "px");
         b.style.setProperty("--dl", i * 40 + "ms");
         b.addEventListener("click", async () => {
+          hv.block = true;
           await hvHide();
           run();
         });
@@ -146,7 +148,7 @@ export function initHover() {
       () => expand("task"),
     ],
   };
-  hv = { shown: false, t: 0, hideT: 0, box: null };
+  hv = { shown: false, block: false, t: 0, hideT: 0, box: null };
   hvQ = $("#hvq");
   hvTip = $("#hvTip");
   hvIds = () => {
@@ -160,12 +162,14 @@ export function initHover() {
   };
   hvOk = () =>
     hvIds().length &&
+    !hv.block &&
     !mutable.vc &&
     !vcBox &&
     !S.open &&
     !mutable.morphing &&
     !peekBox &&
     !press &&
+    !eating() &&
     !orb.className.includes("s-sleep");
   orb.addEventListener("pointerenter", () => {
     clearTimeout(hv.hideT);
@@ -185,14 +189,20 @@ export function initHover() {
   orb.addEventListener(
     "pointerdown",
     () => {
+      hv.block = true;
       clearTimeout(hv.t);
       hv.t = 0;
       if (hv.shown) hvHide();
     },
     true,
   );
+  // 照原型 hvBlock：按下小球或点完小泡后，指针移出小球（再移回来）才允许再次弹出
+  window.addEventListener("pointermove", (e) => {
+    if (!press && !(e.target instanceof Node && orb.contains(e.target))) hv.block = false;
+  });
   // 指针离开窗口（小球和小泡以外的地方都在窗口外）就收起
   document.documentElement.addEventListener("pointerleave", () => {
+    if (!mutable.morphing && !press) hv.block = false;
     if (hv.shown) {
       clearTimeout(hv.hideT);
       hv.hideT = setTimeout(hvHide, 400);
