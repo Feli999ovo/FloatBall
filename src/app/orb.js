@@ -106,7 +106,7 @@ function paint() {
 
 function step() {
   raf = 0;
-  if (glance) return;
+  if (glance || orb.classList.contains("s-feed")) return;
   const t = followTarget();
   let moving = false;
   for (const k of ["ex", "ey", "hx", "hy", "lean"]) {
@@ -132,7 +132,7 @@ export function pointer(x, y, moved) {
     // 睡着时指针在屏幕上一动就醒（照原型）
     if (orb.className.includes("s-sleep") && Date.now() - sleptAt > 1200) mood("idle");
   }
-  if (glance) return;
+  if (glance || orb.classList.contains("s-feed")) return;
   P.x = x;
   P.y = y;
   P.have = true;
