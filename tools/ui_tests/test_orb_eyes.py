@@ -354,10 +354,14 @@ async def test_states_match_prototype(orb_page):
     await shot("state_done")
     g = await to(pg, "wait")
     check(g["eyeL"] == "matrix(1, 0, 0, 1, 0, -2.7)" and g["eyeAnim"] == "slowblink", f"等你：眼睛上抬、慢眨 {g}")
-    # 眨眼：.face.blink → 眼睛 scaleY(.12)
+    # 眨眼：.face.blink → 眼睛 scaleY(.12)（原型 design-reference/index.html:183）
     await to(pg, "idle")
-    await pg.evaluate("document.querySelector('#face').classList.add('blink')")
+    # 等掉可能正在进行的随机眨眼（120ms），并在同一事件循环里加上 .blink，避免和 orb.js 的随机 blink() 定时清掉撞车
+    await pg.wait_for_function(
+        "(() => { const f = document.querySelector('#face'); if (f.classList.contains('blink')) return false; f.classList.add('blink'); return true; })()"
+    )
     await pg.wait_for_timeout(250)
-    check((await pg.evaluate(STATE))["scale"] == "1 0.12", "眨眼：眼睛压成 .12")
+    g = await pg.evaluate(STATE)
+    check(g["scale"] == "1 0.12", f"眨眼：眼睛压成 .12 {g}")
     await pg.evaluate("document.querySelector('#face').classList.remove('blink')")
     check(not errs, f"没有前端报错 {errs}")

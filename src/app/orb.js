@@ -125,8 +125,10 @@ function blink() {
     () => {
       if (/\bs-(idle|curious|confirm)\b/.test(orb.className)) {
         const face = document.getElementById("face");
-        face.classList.add("blink");
-        setTimeout(() => face.classList.remove("blink"), 120);
+        if (!face.classList.contains("blink")) {
+          face.classList.add("blink");
+          setTimeout(() => face.classList.remove("blink"), 120);
+        }
       }
       blink();
     },
