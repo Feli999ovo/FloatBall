@@ -1,0 +1,235 @@
+"""交互审计：在原型（design-reference/index.html）里做和 tools/audit-windows.ps1 一样的动作，录成帧序列。
+
+用法：python3 tools/audit_proto.py <输出目录> [只录的场景前缀,逗号分隔]
+- 视口 1024×768、1 倍像素（和 GitHub windows-latest 的桌面一样大），小球中心在 (922,370)，和 Windows 那边对齐。
+- 用 Chrome 的 screencast 拿每一帧（带时间戳），再按 30 帧/秒重采样、裁出和 Windows 同一块区域。
+- 页面里加一个假指针（截图里没有系统指针），跟着 pointermove 走。
+- 状态预览面板先收起成底部药丸，免得挡住；要演示的状态（审批、多 Agent、共享……）用面板按钮的 click() 触发。
+输出：<out>/<场景>/f_0000.jpg… + frames.tsv + marks.tsv + meta.json，格式同 Windows。
+"""
+import asyncio, base64, io, json, os, sys, time
+from PIL import Image
+from playwright.async_api import async_playwright
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VW, VH = 1024, 768
+BX, BY = 922, 370
+REG = {"orb": (704, 210, 320, 320), "drag": (544, 210, 480, 320), "wide": (384, 40, 640, 640), "full": (0, 0, VW, VH), "sel": (100, 100, 640, 360)}
+
+CURSOR = """
+addEventListener('DOMContentLoaded', () => {
+  const c = document.createElement('div');
+  c.id = '__cur';
+  c.style.cssText = 'position:fixed;left:0;top:0;width:14px;height:21px;z-index:2147483647;pointer-events:none;transform:translate(-100px,-100px)';
+  c.innerHTML = '<svg width="14" height="21" viewBox="0 0 14 21"><path d="M1 1v16l4-4 3 7 2.5-1-3-6.5h5.5z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+  document.documentElement.appendChild(c);
+  const mv = (e) => { c.style.transform = `translate(${e.clientX}px,${e.clientY}px)`; };
+  addEventListener('pointermove', mv, true); addEventListener('mousemove', mv, true); addEventListener('dragover', mv, true);
+});
+"""
+
+
+class Run:
+    def __init__(self, page, cdp):
+        self.page, self.cdp, self.frames, self.marks, self.t0 = page, cdp, [], [], None
+        self.mx, self.my = 0, 0
+
+    def now(self):
+        return time.time()
+
+    def mark(self, s):
+        self.marks.append((self.now(), s))
+
+    async def on_frame(self, p):
+        self.frames.append((p["metadata"]["timestamp"], p["data"]))
+        try:
+            await self.cdp.send("Page.screencastFrameAck", {"sessionId": p["sessionId"]})
+        except Exception:
+            pass
+
+    async def move(self, x, y):
+        self.mx, self.my = x, y
+        await self.page.mouse.move(x, y)
+
+    async def glide(self, x0, y0, x1, y1, ms):
+        n = max(1, ms // 15)
+        for i in range(1, n + 1):
+            k = i / n; e = 1 - (1 - k) ** 2
+            await self.move(x0 + (x1 - x0) * e, y0 + (y1 - y0) * e)
+            await asyncio.sleep(0.015)
+
+    async def click(self, x, y, button="left"):
+        await self.move(x, y); await asyncio.sleep(0.12)
+        await self.page.mouse.down(button=button); await asyncio.sleep(0.09); await self.page.mouse.up(button=button)
+
+    async def key(self, k):
+        await self.page.keyboard.press(k)
+
+    async def js_click(self, sel):
+        await self.page.evaluate("(s) => document.querySelector(s).click()", sel)
+
+    async def sleep(self, ms):
+        await asyncio.sleep(ms / 1000)
+
+
+async def ask(r, q):
+    await r.click(BX, BY); await r.sleep(1400)
+    await r.page.keyboard.type(q, delay=30); await r.sleep(300); await r.key("Enter")
+
+
+# 场景：id, 标题, 区域, 收尾毫秒, 动作（async）。和 audit-windows.ps1 一一对应
+async def s01(r): await r.move(120, 700)
+async def s02(r):
+    import math
+    await r.move(BX - 150, BY); r.mark("circle")
+    for i in range(61):
+        a = math.pi * 2 * i / 60 + math.pi
+        await r.move(BX + 140 * math.cos(a), BY + 140 * math.sin(a)); await r.sleep(30)
+    r.mark("onto"); await r.glide(BX - 140, BY, BX, BY, 400)
+async def s03(r):
+    await r.move(BX, BY); await r.sleep(100); r.mark("click")
+    await r.page.mouse.down(); await r.sleep(90); await r.page.mouse.up()
+async def s04(r): r.mark("esc"); await r.key("Escape")
+async def s05(r):
+    await r.move(BX, BY); await r.sleep(150); r.mark("down"); await r.page.mouse.down(); await r.sleep(60)
+    await r.glide(BX, BY, 700, 400, 300); r.mark("fling")
+    await r.glide(700, 400, 780, 330, 150); await r.glide(780, 330, 720, 380, 150)
+    await r.sleep(120); r.mark("release"); await r.page.mouse.up()
+async def ball(r):
+    b = await r.page.evaluate("(() => { const q = document.querySelector('#orb').getBoundingClientRect(); return [q.left + q.width / 2, q.top + q.height / 2]; })()")
+    return b
+async def s06(r):
+    bx, by = await ball(r)
+    await r.move(bx, by); await r.sleep(150); r.mark("down"); await r.page.mouse.down(); await r.sleep(60)
+    await r.glide(bx, by, VW - 8, by, 450); await r.sleep(100); r.mark("release"); await r.page.mouse.up()
+async def s07(r):
+    bx, by = await ball(r)
+    await r.move(VW - 200, by); await r.sleep(300); r.mark("onto"); await r.glide(VW - 200, by, VW - 12, by, 300)
+    await r.sleep(1500); r.mark("leave"); await r.glide(VW - 12, by, VW - 220, by, 300)
+async def s08(r): r.mark("rclick"); await r.click(BX, BY, "right")
+async def s09(r):
+    await r.move(BX, BY); await r.sleep(150); r.mark("down"); await r.page.mouse.down(); await r.sleep(2500); r.mark("up"); await r.page.mouse.up()
+async def s10(r): r.mark("down"); await r.js_click("#feedBtn")   # 原型的演示：文件卡从左下飞来（网页里没法真的拖系统文件）
+async def s11(r):
+    await r.click(BX, BY, "right"); await r.sleep(900)
+    r.mark("sleep"); await r.js_click("#menu [data-act=sleep]"); await r.move(120, 700); await r.sleep(3000)
+    r.mark("wake"); await r.glide(120, 700, BX, BY, 600)
+async def s12(r): await ask(r, "hello"); r.mark("sent")
+async def s13(r):   # 原型收起状态下的「思考 → 完成」用状态预览按钮（和程序的时间线对齐：收起后约 4.7 秒吐完）
+    r.mark("collapsed"); await r.js_click("#btns [data-s=think]"); await r.sleep(4700); await r.js_click("#btns [data-s=done]")
+async def s15(r): r.mark("sent"); await r.js_click("#apprBtn")
+async def s15b(r): r.mark("esc"); await r.key("Escape")
+async def s16(r): r.mark("sent"); await r.js_click("#teamBtn")
+async def s16b(r): r.mark("esc"); await r.key("Escape"); await r.js_click("#btns [data-s=work]")   # 原型：工作中 4 秒 → 完成
+async def s17(r): await r.move(BX - 200, BY); await r.sleep(200); r.mark("onto"); await r.glide(BX - 200, BY, BX, BY, 300)
+async def s18(r): await r.move(300, 300); r.mark("key"); await r.js_click("#shotBtn")
+async def s19(r):
+    await r.js_click("#shareBtn"); await r.sleep(1200)
+    r.mark("pick"); await r.js_click(".x-scp [data-b=screen]"); await r.move(120, 700)   # 原型模拟 macOS 系统选择器「共享整个屏幕」
+    await r.sleep(600); r.mark("fold")
+async def s20(r): await r.click(BX, BY, "right"); await r.sleep(900); r.mark("enter"); await r.js_click("#menu [data-act=routines]")
+async def s21(r):
+    await r.js_click("#chatBtn"); await r.sleep(1200); await r.js_click("#chatMore"); await r.sleep(400)
+    r.mark("enter"); await r.js_click("#chatMoreDd [data-cm=ho]")
+async def s22(r):
+    p = await r.page.evaluate("(() => { const li = document.querySelector('#appWin li'); const q = li.getBoundingClientRect(); return [q.left + 30, q.top + q.height / 2]; })()")
+    await r.move(*p); await r.sleep(200); r.mark("dbl"); await r.page.mouse.dblclick(*p)
+async def s23(r): r.mark("open"); await r.js_click("#setBtn")
+async def s24(r): await r.click(BX, BY, "right"); await r.sleep(900); r.mark("enter"); await r.js_click("#menu [data-act=skills]")
+
+SCENES = [
+    ("s01_待机呼吸", "orb", 3000, s01, False), ("s02_悬停眼睛跟随", "orb", 1200, s02, False),
+    ("s03_点击展开", "wide", 1800, s03, False), ("s04_收起倒放", "wide", 1400, s04, True),
+    ("s05_拖动拉伸落定", "drag", 1500, s05, False), ("s06_贴边吸附", "drag", 1500, s06, True), ("s07_悬停剥离", "orb", 1300, s07, True),
+    ("s08_右键菜单", "wide", 1600, s08, False), ("s09_长按说话", "wide", 1500, s09, False), ("s10_拖文件吞一口", "full", 2500, s10, False),
+    ("s11_睡眠与唤醒", "orb", 1500, s11, False), ("s12_对话卡片回答", "wide", 3500, s12, False), ("s13_思考到完成", "orb", 2000, s13, False),
+    ("s15_等确认_卡片", "wide", 3000, s15, False), ("s15b_等确认_小球", "orb", 3000, s15b, True),
+    ("s16_多Agent卡", "wide", 4500, s16, False), ("s16b_工作与进度环", "orb", 9000, s16b, True),
+    ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 2500, s18, False), ("s19_共享屏幕弧", "orb", 3500, s19, False),
+    ("s20_定时任务", "wide", 2500, s20, False), ("s21_交给终端", "wide", 3000, s21, False), ("s22_划词工具栏", "sel", 1800, s22, False),
+    ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "wide", 2500, s24, False),
+]
+
+
+async def main():
+    out = sys.argv[1]; only = [s for s in (sys.argv[2] if len(sys.argv) > 2 else "").split(",") if s]
+    os.makedirs(out, exist_ok=True)
+    # 用本地 http 服务打开原型：file:// 下壁纸画进 canvas 会污染画布，折射读不到像素，玻璃退回纯色深蓝，和 J 看的托管版不一样
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from local_http import serve
+    with serve(os.path.join(ROOT, "design-reference")) as base:
+        await record(out, only, base + "/index.html")
+
+
+async def record(out, only, url):
+    async with async_playwright() as p:
+        b = await p.chromium.launch(args=["--disable-gpu-vsync"])
+        page = cdp = run = None
+        for sid, reg, tail, act, cont in SCENES:
+            if only and not any(sid.startswith(o) for o in only):
+                continue
+            if not cont or page is None:
+                if page: await page.context.close()
+                ctx = await b.new_context(viewport={"width": VW, "height": VH}, device_scale_factor=1)
+                await ctx.add_init_script(CURSOR)
+                page = await ctx.new_page()
+                await page.goto(url); await page.wait_for_timeout(1800)
+                await page.evaluate("document.getElementById('pnlTog').click()")   # 收起状态预览
+                await page.mouse.move(120, 700); await page.wait_for_timeout(800)
+                cdp = await ctx.new_cdp_session(page)
+            run = Run(page, cdp)
+            cdp.on("Page.screencastFrame", run.on_frame)
+            await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 92, "maxWidth": VW, "maxHeight": VH, "everyNthFrame": 1})
+            await asyncio.sleep(0.3); run.mark("start")
+            err = None
+            print("…", sid, flush=True)
+            try:
+                await asyncio.wait_for(act(run), 30)
+            except Exception as e:  # 原型里没有这个入口、超时等
+                err = str(e)[:300]; print("  动作出错", sid, err)
+            await asyncio.sleep(tail / 1000); run.mark("end")
+            await cdp.send("Page.stopScreencast")
+            await asyncio.sleep(0.2)
+            cdp.remove_listener("Page.screencastFrame", run.on_frame)
+            n = save(run, os.path.join(out, sid), sid, REG[reg], err)
+            if sid.startswith("s23") and not err:   # 设置各页的静止截图
+                tabs = await page.evaluate("[...document.querySelectorAll('.x-tabs [data-tab]')].map(b => b.dataset.tab)")
+                os.makedirs(os.path.join(out, "shots"), exist_ok=True)
+                await page.screenshot(path=os.path.join(out, "shots", "s23_设置_0.png"))
+                for i, t in enumerate(tabs):
+                    await page.evaluate("(t) => document.querySelector(`.x-tabs [data-tab=${t}]`).click()", t); await page.wait_for_timeout(700)
+                    await page.screenshot(path=os.path.join(out, "shots", f"s23_设置_{i + 1}_{t}.png"))
+            print("ok", sid, n, "帧", err or "", flush=True)
+        await b.close()
+
+
+def save(run, d, sid, reg, err):
+    """按 30 帧/秒重采样：每个时间点取那一刻最新的 screencast 帧，裁出区域。"""
+    os.makedirs(d, exist_ok=True)
+    t0 = run.marks[0][0]; t1 = run.marks[-1][0]
+    fr = sorted(run.frames, key=lambda f: f[0])
+    x, y, w, h = reg
+    rows, i, j, cache = [], 0, -1, {}
+    k = 0
+    t = t0
+    while t <= t1 + 1e-6:
+        while j + 1 < len(fr) and fr[j + 1][0] <= t: j += 1
+        src = max(j, 0) if fr else None
+        if src is None: break
+        if src not in cache:
+            cache = {src: Image.open(io.BytesIO(base64.b64decode(fr[src][1]))).convert("RGB")}
+        im = cache[src]
+        if im.size != (VW, VH): im = im.resize((VW, VH))
+        im.crop((x, y, x + w, y + h)).save(os.path.join(d, f"f_{k:04d}.jpg"), quality=92)
+        rows.append(f"{k}\t{round((t - t0) * 1000)}\t0\t0")
+        k += 1; t += 1 / 30
+    open(os.path.join(d, "frames.tsv"), "w").write("\n".join(rows) + "\n")
+    open(os.path.join(d, "marks.tsv"), "w", encoding="utf-8").write("".join(f"{round((tm - t0) * 1000)}\t{s}\n" for tm, s in run.marks))
+    real = [f[0] for f in fr if t0 <= f[0] <= t1]
+    json.dump({"id": sid, "region": list(reg), "frames": k, "ms": round((t1 - t0) * 1000), "screencast_frames": len(real),
+               "screencast_fps": round(len(real) / max(t1 - t0, 1e-3), 1), "error": err}, open(os.path.join(d, "meta.json"), "w"), ensure_ascii=False)
+    return k
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
