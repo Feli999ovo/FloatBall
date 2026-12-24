@@ -837,6 +837,10 @@ export type Sel_Serialize = {
 	apps: string[],
 };
 
+/**
+ *  自动提问用：看一眼共享的内容，缩成 PEEK_W×PEEK_H 的灰度（不编码、不保存、不外传），
+ *  前端拿两次的差别判断画面变没变。x、y、w、h 是被看的窗口 / 屏幕在桌面上的位置（物理像素），眼睛瞥向它。
+ */
 export type SharePeek = {
 	sig: number[],
 	x: number,
