@@ -158,9 +158,16 @@
   "shortcut": "Alt+Space",
   "skills": [
     {
+      "files": [],
+      "icon": "",
       "id": "sk1",
+      "last": null,
       "name": "周报",
+      "on": true,
+      "src": "",
       "steps": "1. 汇总本周提交\n2. 写成三段",
+      "tools": [],
+      "uses": 0,
       "when": "周五"
     }
   ],

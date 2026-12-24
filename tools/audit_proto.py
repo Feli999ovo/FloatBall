@@ -147,7 +147,7 @@ SCENES = [
     ("s16_多Agent卡", "wide", 4500, s16, False), ("s16b_工作与进度环", "orb", 9000, s16b, True),
     ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 2500, s18, False), ("s19_共享屏幕弧", "orb", 3500, s19, False),
     ("s20_定时任务", "wide", 2500, s20, False), ("s21_交给终端", "wide", 3000, s21, False), ("s22_划词工具栏", "sel", 1800, s22, False),
-    ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "wide", 2500, s24, False),
+    ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "full", 2500, s24, False),
 ]
 
 
@@ -199,6 +199,11 @@ async def record(out, only, url):
                 for i, t in enumerate(tabs):
                     await page.evaluate("(t) => document.querySelector(`.x-tabs [data-tab=${t}]`).click()", t); await page.wait_for_timeout(700)
                     await page.screenshot(path=os.path.join(out, "shots", f"s23_设置_{i + 1}_{t}.png"))
+            if sid.startswith("s24") and not err:   # 技能库：和 Windows 的 shots/ 一样，留列表和「+ 新建技能」两张静止截图
+                os.makedirs(os.path.join(out, "shots"), exist_ok=True)
+                await page.screenshot(path=os.path.join(out, "shots", "s24_技能库.png"))
+                await page.evaluate("document.getElementById('lbNew').click()"); await page.wait_for_timeout(700)
+                await page.screenshot(path=os.path.join(out, "shots", "s24_技能库_新建.png"))
             print("ok", sid, n, "帧", err or "", flush=True)
         await b.close()
 

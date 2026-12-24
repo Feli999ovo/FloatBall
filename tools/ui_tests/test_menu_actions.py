@@ -5,8 +5,16 @@ async def test_menu_actions(orb_page):
     pg, shot, errs = orb_page
     await enable_model(pg)
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(300)
-    await pg.evaluate("__emit('menu', 'handoff')"); await pg.wait_for_timeout(1000)
-    check(await pg.is_visible("#vHo") and not await pg.is_visible("#vChat"), "右键「交给终端」：从收起状态展开后显示交接面板")
+    # 「交给终端」照原型不在右键菜单里，在对话卡片标题栏的「⋯」里
+    await pg.evaluate("__emit('menu', 'new_chat')"); await pg.wait_for_timeout(1000)
+    await pg.click("#moreBtn"); await pg.wait_for_timeout(200)
+    await pg.click("#moreDd [data-cm=ho]"); await pg.wait_for_timeout(300)
+    check(await pg.is_visible("#vHo") and not await pg.is_visible("#vChat"), "「⋯」→ 交给终端：显示交接面板")
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(300)
+    # 技能库「在对话里试试」：展开对话，输入框里写好用哪个技能
+    await pg.evaluate("__emit('skill:try', '周报写法')"); await pg.wait_for_timeout(1000)
+    check(await pg.is_visible("#vChat") and await pg.input_value("#ask") == "用技能「周报写法」：" and await pg.evaluate("document.activeElement.id") == "ask", "技能库「在对话里试试」：展开对话，输入框带上技能")
+    await pg.fill("#ask", "")
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(300)
     await pg.evaluate("__emit('menu', 'routines')"); await pg.wait_for_timeout(1000)
     g = await pg.evaluate("(() => { const h = document.querySelector('#routineHead').getBoundingClientRect(), t = document.querySelector('#tasks').getBoundingClientRect(); return [h.top, h.bottom, t.top, t.bottom]; })()")
