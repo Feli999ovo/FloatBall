@@ -12,14 +12,24 @@ pub const CONFIG_VERSION: u32 = 3;
 /// deserializes through the existing defaults and repair rules so old files
 /// keep their fields, references, and fallback behavior.
 pub(super) fn migrate(mut raw: Value) -> Value {
-    let version = raw
-        .get("version")
-        .and_then(Value::as_u64)
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(0);
+    if !raw.is_object() {
+        return raw;
+    }
+    let version = match raw.get("version") {
+        None => 0,
+        Some(v) => {
+            let Some(version) = v.as_u64().and_then(|n| u32::try_from(n).ok()) else {
+                return raw;
+            };
+            version
+        }
+    };
     for version in version..CONFIG_VERSION {
         raw = match version {
-            0 => migrate_v0_to_v1(raw),
+            0 => match migrate_v0_to_v1(raw) {
+                Ok(next) => next,
+                Err(orig) => return orig,
+            },
             1 => migrate_v1_to_v2(raw),
             2 => migrate_v2_to_v3(raw),
             _ => unreachable!("missing configuration migration for v{version}"),
@@ -28,8 +38,10 @@ pub(super) fn migrate(mut raw: Value) -> Value {
     raw
 }
 
-fn migrate_v0_to_v1(raw: Value) -> Value {
-    let mut c: Config = serde_json::from_value(raw.clone()).unwrap_or_default();
+fn migrate_v0_to_v1(raw: Value) -> Result<Value, Value> {
+    let Ok(mut c) = serde_json::from_value::<Config>(raw.clone()) else {
+        return Err(raw);
+    };
     // 早期版本只有一个模型，字段直接放在最外层
     if raw.get("models").is_none() {
         if let Some(model) = raw.get("model").and_then(Value::as_str) {
@@ -62,7 +74,7 @@ fn migrate_v0_to_v1(raw: Value) -> Value {
     c.version = 1;
 
     let normalized = serde_json::to_value(c).unwrap_or(Value::Null);
-    match (raw, normalized) {
+    Ok(match (raw, normalized) {
         (Value::Object(mut raw), Value::Object(normalized)) => {
             // Overlay the normalized known fields while retaining unknown fields for
             // forward compatibility. system_prompt is consumed by the Agent migration.
@@ -71,7 +83,7 @@ fn migrate_v0_to_v1(raw: Value) -> Value {
             Value::Object(raw)
         }
         (_, normalized) => normalized,
-    }
+    })
 }
 
 /// v2 加了「自动检查更新」。旧文件里没有这个字段，按默认打开；已经有的（手改过的文件）原样保留。

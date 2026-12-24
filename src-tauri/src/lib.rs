@@ -138,6 +138,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 pub struct AppState {
     cfg: Mutex<Config>,
     cfg_dir: PathBuf,
+    /// 启动时读取 config.json 失败后的提示，界面取配置时展示给用户
+    config_notice: Option<String>,
     /// models.dev 的模型资料（查能力用）；联网时每天更新一次，存在 data_dir
     catalog: Mutex<Catalog>,
     catalog_busy: Mutex<bool>,
@@ -367,7 +369,12 @@ pub fn run() {
             let cfg_dir = app.path().app_config_dir()?;
             let data_dir = app.path().app_data_dir()?;
             log::info!("数据目录 {}", data_dir.display());
-            let cfg = Config::load(&cfg_dir);
+            let loaded = Config::load_report(&cfg_dir);
+            let cfg = loaded.config;
+            let config_notice = loaded.issue.as_ref().map(|issue| {
+                issue.log_error();
+                issue.notice()
+            });
             log::info!("配置目录 {}，划词 {}", cfg_dir.display(), cfg.sel.on);
             let mcp = mcp::Manager::new(mcp::Timeouts::default());
             {
@@ -388,6 +395,7 @@ pub fn run() {
             app.manage(AppState {
                 cfg: Mutex::new(cfg.clone()),
                 cfg_dir,
+                config_notice,
                 catalog: Mutex::new(Catalog::load(&data_dir)),
                 catalog_busy: Mutex::new(false),
                 data_dir: data_dir.clone(),

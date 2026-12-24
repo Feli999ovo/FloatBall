@@ -1,0 +1,70 @@
+"""启动时设置文件损坏已备份：小球收起时冒泡提示，点气泡或展开卡片、打开设置窗口都能看到完整说明。"""
+import asyncio
+import json
+import os
+
+from ui_support import check, ROOT
+
+NOTICE = "设置文件读不出来，已备份到 C:\\cfg\\config.json.bad-20261224-120000，现在用的是默认设置"
+
+
+async def _open_orb_with_notice(b, base_url):
+    ctx = await b.new_context(viewport={"width": 96, "height": 96}, device_scale_factor=2)
+    pg = await ctx.new_page()
+    errs = []
+    pg.on("pageerror", lambda e: errs.append(str(e)))
+    pg.on("console", lambda m: m.type == "error" and errs.append(m.text))
+    await pg.expose_function(
+        "__resize",
+        lambda w, h: asyncio.ensure_future(pg.set_viewport_size({"width": int(w), "height": int(h)})),
+    )
+    await pg.add_init_script(path=os.path.join(ROOT, "tools", "mock-tauri.js"))
+    await pg.add_init_script(f"window.__mock.cfg.config_notice = {json.dumps(NOTICE)};")
+    await pg.goto(base_url + "/index.html")
+    return ctx, pg, errs
+
+
+async def test_config_notice_peek_and_expand(b, base_url):
+    ctx, pg, errs = await _open_orb_with_notice(b, base_url)
+    try:
+        await pg.wait_for_selector("#peek.on", timeout=3000)
+        pk = await pg.inner_text("#peek")
+        check("设置文件读不出来" in pk, f"启动时小球旁冒泡提示配置损坏 {pk!r}")
+        await pg.click("#peek")
+        await pg.wait_for_function("!document.body.classList.contains('collapsed') && document.querySelector('#toast').classList.contains('on')")
+        tt = await pg.inner_text("#toast")
+        check(tt == NOTICE, f"点开气泡后完整展示备份路径提示 {tt!r}")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()
+
+    ctx, pg, errs = await _open_orb_with_notice(b, base_url)
+    try:
+        await pg.wait_for_selector("#peek.on", timeout=3000)
+        await pg.evaluate("hidePeek()")
+        await pg.wait_for_function("!document.body.classList.contains('peeking') && !morphing")
+        await pg.click("#orb")
+        await pg.wait_for_function("!document.body.classList.contains('collapsed') && document.querySelector('#toast').classList.contains('on')")
+        tt = await pg.inner_text("#toast")
+        check(tt == NOTICE, f"气泡消失后再展开卡片仍展示完整提示 {tt!r}")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()
+
+
+async def test_config_notice_in_settings(b, base_url):
+    ctx = await b.new_context(viewport={"width": 480, "height": 600}, device_scale_factor=2)
+    try:
+        sp = await ctx.new_page()
+        errs = []
+        sp.on("pageerror", lambda e: errs.append(str(e)))
+        sp.on("console", lambda m: m.type == "error" and errs.append(m.text))
+        await sp.add_init_script(path=os.path.join(ROOT, "tools", "mock-tauri.js"))
+        await sp.add_init_script(f"window.__mock.cfg.config_notice = {json.dumps(NOTICE)};")
+        await sp.goto(base_url + "/settings.html")
+        await sp.wait_for_selector("#toast.on", timeout=3000)
+        tt = await sp.inner_text("#toast")
+        check(tt == NOTICE, f"设置窗口启动时也展示配置备份提示 {tt!r}")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()
