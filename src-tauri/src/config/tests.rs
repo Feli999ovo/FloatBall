@@ -947,3 +947,113 @@ fn migration_snapshots() {
         );
     }
 }
+
+#[test]
+fn corrupt_json_creates_byte_exact_backup_and_uses_defaults() {
+    let d = tempfile::tempdir().unwrap();
+    let raw: &[u8] = b"{\"orb_size\": 80,\r\n  \"broken\": [1, 2\r\n";
+    fs::write(Config::path(d.path()), raw).unwrap();
+
+    let report = Config::load_report(d.path());
+    assert_eq!(report.config, Config::default());
+    let issue = report.issue.expect("损坏的配置应返回异常信息");
+    let notice = issue.notice();
+    let ConfigLoadIssue::BackedUp { backup, .. } = &issue else {
+        panic!("应备份损坏配置，实际：{issue:?}");
+    };
+    let name = backup.file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with("config.json.bad-"), "{name}");
+    assert_eq!(backup.parent(), Some(d.path()));
+    assert_eq!(fs::read(backup).unwrap(), raw);
+    assert!(notice.contains("设置文件读不出来"), "{notice}");
+    assert!(notice.contains(&backup.display().to_string()), "{notice}");
+    assert!(notice.contains("默认设置"), "{notice}");
+
+    // 备份完成后，后续保存应恢复正常，且备份文件保持原样
+    report.config.save(d.path()).unwrap();
+    assert_eq!(fs::read(backup).unwrap(), raw);
+}
+
+#[test]
+fn invalid_utf8_and_schema_errors_create_byte_exact_backups() {
+    let cases: &[&[u8]] = &[
+        b"\xff\xfe\x00broken",
+        br#"{"version":3,"orb_size":"big"}"#,
+        br#"{"orb_size":"big"}"#,
+        br#"{"version":"bad"}"#,
+        b"[]",
+        b"",
+    ];
+    for &raw in cases {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(Config::path(d.path()), raw).unwrap();
+        let report = Config::load_report(d.path());
+        assert_eq!(report.config, Config::default());
+        let Some(ConfigLoadIssue::BackedUp { backup, .. }) = &report.issue else {
+            panic!("应备份损坏配置，实际：{:?}", report.issue);
+        };
+        assert_eq!(fs::read(backup).unwrap(), raw);
+    }
+}
+
+#[test]
+fn missing_config_does_not_create_backup() {
+    let d = tempfile::tempdir().unwrap();
+    let report = Config::load_report(d.path());
+    assert_eq!(report.config, Config::default());
+    assert!(report.issue.is_none());
+    let entries: Vec<_> = fs::read_dir(d.path()).unwrap().collect();
+    assert!(entries.is_empty());
+}
+
+#[test]
+fn consecutive_failures_do_not_overwrite_previous_backup() {
+    let d = tempfile::tempdir().unwrap();
+    let first: &[u8] = b"{first-corrupt-payload\n";
+    let second: &[u8] = b"{\"version\":3,\"orb_size\":\"second-bad\"}";
+
+    fs::write(Config::path(d.path()), first).unwrap();
+    let r1 = Config::load_report(d.path());
+    let Some(ConfigLoadIssue::BackedUp { backup: b1, .. }) = &r1.issue else {
+        panic!("第一次失败应备份，实际：{:?}", r1.issue);
+    };
+
+    fs::write(Config::path(d.path()), second).unwrap();
+    let r2 = Config::load_report(d.path());
+    let Some(ConfigLoadIssue::BackedUp { backup: b2, .. }) = &r2.issue else {
+        panic!("第二次失败应备份，实际：{:?}", r2.issue);
+    };
+
+    assert_ne!(b1, b2);
+    assert_eq!(fs::read(b1).unwrap(), first);
+    assert_eq!(fs::read(b2).unwrap(), second);
+}
+
+#[test]
+fn backup_failure_blocks_save_and_preserves_original() {
+    let d = tempfile::tempdir().unwrap();
+    let raw: &[u8] = b"{keep-me-intact";
+    fs::write(Config::path(d.path()), raw).unwrap();
+    // 用普通文件占住备份目录位置，稳定复现备份创建失败（Windows / macOS 通用）
+    let blocked = d.path().join("blocked");
+    fs::write(&blocked, b"").unwrap();
+
+    let report = Config::load_with_backup_dir(d.path(), &blocked);
+    let issue = report.issue.expect("备份失败应返回异常信息");
+    assert!(matches!(issue, ConfigLoadIssue::BackupFailed { .. }));
+    let notice = issue.notice();
+    assert!(notice.contains("备份失败"), "{notice}");
+
+    // 禁止保存（包含 clone 出来的副本），原文件不被覆盖
+    assert!(report.config.save(d.path()).is_err());
+    assert!(report.config.clone().save(d.path()).is_err());
+    assert_eq!(fs::read(Config::path(d.path())).unwrap(), raw);
+
+    // 目录占住 config.json 路径（读不了也无法硬链接备份）：同样禁止保存
+    let d2 = tempfile::tempdir().unwrap();
+    fs::create_dir(Config::path(d2.path())).unwrap();
+    let r2 = Config::load_report(d2.path());
+    assert!(matches!(r2.issue, Some(ConfigLoadIssue::BackupFailed { .. })));
+    assert!(r2.config.save(d2.path()).is_err());
+    assert!(Config::path(d2.path()).is_dir());
+}

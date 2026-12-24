@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri_plugin_global_shortcut::Shortcut;
 
@@ -117,6 +118,9 @@ pub struct Config {
     pub update_check: bool,
     /// MCP 服务器（v3 加的）。环境变量和请求头的值是密钥，不给界面、诊断包里去掉
     pub mcp: Vec<McpServer>,
+    /// 读取损坏配置且备份失败时置位，防止后续保存覆盖原文件
+    #[serde(skip)]
+    save_blocked: Option<String>,
 }
 
 impl Default for Config {
@@ -159,8 +163,123 @@ impl Default for Config {
             catalog_auto: CATALOG_AUTO_DEFAULT,
             update_check: UPDATE_CHECK_DEFAULT,
             mcp: vec![],
+            save_blocked: None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigLoadIssue {
+    BackedUp {
+        backup: PathBuf,
+        reason: String,
+    },
+    BackupFailed {
+        reason: String,
+        backup_error: String,
+    },
+}
+
+impl ConfigLoadIssue {
+    pub fn log_error(&self) {
+        match self {
+            Self::BackedUp { backup, reason } => {
+                let path = backup.display();
+                let msg = format!("读取设置文件失败（{reason}），已备份到 {path}");
+                log::error!("{msg}，改用默认设置");
+            }
+            Self::BackupFailed { reason, backup_error } => {
+                let msg = format!("读取设置文件失败（{reason}），且备份失败（{backup_error}）");
+                log::error!("{msg}，改用默认设置并禁止保存");
+            }
+        }
+    }
+
+    pub fn notice(&self) -> String {
+        match self {
+            Self::BackedUp { backup, .. } => {
+                let path = backup.display();
+                format!("设置文件读不出来，已备份到 {path}，现在用的是默认设置")
+            }
+            Self::BackupFailed { backup_error, .. } => {
+                let prefix = "设置文件读不出来，备份失败";
+                let suffix = "现在用的是默认设置，已暂停自动保存以免覆盖原文件";
+                format!("{prefix}（{backup_error}），{suffix}")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadReport {
+    pub config: Config,
+    pub issue: Option<ConfigLoadIssue>,
+}
+
+fn parse_config(bytes: &[u8]) -> Result<Config, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let raw: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if !raw.is_object() {
+        return Err("设置文件顶层不是 JSON 对象".into());
+    }
+    let v = migrate(raw);
+    let mut config: Config = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    // Versioned files can still be edited by hand. Keep the lead Agent invariant on every load.
+    config.fix_agents(None);
+    Ok(config)
+}
+
+fn backup_candidate(backup_dir: &Path, stamp: &str, index: u32) -> PathBuf {
+    let name = if index == 0 {
+        format!("config.json.bad-{stamp}")
+    } else {
+        format!("config.json.bad-{stamp}-{index}")
+    };
+    backup_dir.join(name)
+}
+
+fn backup_corrupt_bytes(backup_dir: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    for index in 0u32..1000 {
+        let candidate = backup_candidate(backup_dir, &stamp, index);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                let written = file.write_all(bytes).and_then(|_| file.sync_all());
+                drop(file);
+                if let Err(e) = written {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(e.to_string());
+                }
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("同名备份文件太多，无法创建新备份".into())
+}
+
+fn backup_unreadable_file(path: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    for index in 0u32..1000 {
+        let candidate = backup_candidate(backup_dir, &stamp, index);
+        match fs::hard_link(path, &candidate) {
+            Ok(()) => {
+                if let Err(e) = fs::remove_file(path) {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(e.to_string());
+                }
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("同名备份文件太多，无法创建新备份".into())
 }
 
 impl Config {
@@ -168,20 +287,79 @@ impl Config {
         dir.join("config.json")
     }
 
+    #[cfg(test)]
     pub fn load(dir: &Path) -> Config {
-        let Some(v) = fs::read_to_string(Self::path(dir))
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        else {
-            return Config::default();
+        Self::load_report(dir).config
+    }
+
+    pub fn load_report(dir: &Path) -> LoadReport {
+        Self::load_with_backup_dir(dir, dir)
+    }
+
+    fn load_with_backup_dir(dir: &Path, backup_dir: &Path) -> LoadReport {
+        let path = Self::path(dir);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return LoadReport {
+                    config: Config::default(),
+                    issue: None,
+                };
+            }
+            Err(e) => {
+                let reason = e.to_string();
+                return match backup_unreadable_file(&path, backup_dir) {
+                    Ok(backup) => LoadReport {
+                        config: Config::default(),
+                        issue: Some(ConfigLoadIssue::BackedUp { backup, reason }),
+                    },
+                    Err(backup_error) => LoadReport {
+                        config: Config {
+                            save_blocked: Some(backup_error.clone()),
+                            ..Config::default()
+                        },
+                        issue: Some(ConfigLoadIssue::BackupFailed {
+                            reason,
+                            backup_error,
+                        }),
+                    },
+                };
+            }
         };
-        let mut config: Config = serde_json::from_value(migrate(v)).unwrap_or_default();
-        // Versioned files can still be edited by hand. Keep the lead Agent invariant on every load.
-        config.fix_agents(None);
-        config
+
+        match parse_config(&bytes) {
+            Ok(config) => LoadReport {
+                config,
+                issue: None,
+            },
+            Err(reason) => match backup_corrupt_bytes(backup_dir, &bytes) {
+                Ok(backup) => {
+                    let _ = fs::remove_file(&path);
+                    LoadReport {
+                        config: Config::default(),
+                        issue: Some(ConfigLoadIssue::BackedUp { backup, reason }),
+                    }
+                }
+                Err(backup_error) => LoadReport {
+                    config: Config {
+                        save_blocked: Some(backup_error.clone()),
+                        ..Config::default()
+                    },
+                    issue: Some(ConfigLoadIssue::BackupFailed {
+                        reason,
+                        backup_error,
+                    }),
+                },
+            },
+        }
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        if let Some(reason) = &self.save_blocked {
+            let prefix = "原设置文件读不出来且备份失败";
+            let suffix = "已禁止保存以免覆盖原文件";
+            return Err(format!("{prefix}（{reason}），{suffix}"));
+        }
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let tmp = dir.join("config.json.tmp");
         let mut saved = self.clone();
