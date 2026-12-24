@@ -6,14 +6,102 @@ pub const TOOLS: [&str; 6] = ["搜索网页", "读文件", "写文件", "删除"
 pub const MAX_AGENTS: usize = 16;
 pub(super) const MAX_SKILLS: usize = 50;
 
+/// 技能 = 一份做法说明书（照原型技能库）：名称 · 说明（Agent 靠它判断什么时候用）· 做法 · 附带文件 · 需要的工具。
+/// 谁能用不存在这里：就是各个 Agent 的 skills（Agent 编辑页「会的技能」），两边是同一份数据。
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Skill {
     #[serde(default)]
     pub id: String,
     pub name: String,
+    /// 说明：做什么、什么时候用
     pub when: String,
+    /// 做法（Markdown：流程 / 规则 / 输出格式 / 检查）
     pub steps: String,
+    /// 启用：停用后 Agent 不会再用它
+    #[serde(default = "skill_on")]
+    pub on: bool,
+    /// 图标：原型的图标名（write、pdf…）；空 = ✦
+    #[serde(default)]
+    pub icon: String,
+    /// 来源：mine 我创建的 / chat 从对话保存 / imp 导入
+    #[serde(default)]
+    pub src: String,
+    /// 需要的工具（取自 SKILL_TOOLS）
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// 附带文件：用到时才读取（read_skill 的 file 参数）
+    #[serde(default)]
+    pub files: Vec<SkillFile>,
+    /// 用过几次、上次什么时候（毫秒时间戳；Agent 读这个技能时记一次）
+    #[serde(default)]
+    pub uses: u32,
+    #[serde(default)]
+    pub last: Option<i64>,
+}
+
+fn skill_on() -> bool {
+    true
+}
+
+impl Default for Skill {
+    fn default() -> Self {
+        Skill {
+            id: String::new(),
+            name: String::new(),
+            when: String::new(),
+            steps: String::new(),
+            on: true,
+            icon: String::new(),
+            src: String::new(),
+            tools: vec![],
+            files: vec![],
+            uses: 0,
+            last: None,
+        }
+    }
+}
+
+/// 技能的附带文件：存在数据目录「技能文件」下（key = 子目录/文件名），不是用户原来那个文件
+#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SkillFile {
+    pub key: String,
+    pub name: String,
+    /// tpl 模板 / ex 示例 / script 脚本
+    pub kind: String,
+    pub size: u32,
+}
+
+/// 技能可以写「需要的工具」：Agent 的工具加上「运行脚本」（照原型 SK_TOOLS）
+pub const SKILL_TOOLS: [&str; 7] = [
+    "搜索网页",
+    "读文件",
+    "写文件",
+    "删除",
+    "发邮件",
+    "浏览器",
+    "运行脚本",
+];
+pub const MAX_SKILL_FILES: usize = 10;
+impl Skill {
+    fn kind_src(&self) -> &str {
+        if self.src.is_empty() {
+            "mine"
+        } else {
+            &self.src
+        }
+    }
+}
+
+/// 附带文件的 key：「一个子目录/文件名」，不许带 .. 或别的路径分隔，免得读到技能文件目录外面
+pub fn skill_file_key_ok(key: &str) -> bool {
+    let mut parts = key.split('/');
+    let (Some(dir), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let ok = |p: &str| !p.is_empty() && p != "." && p != ".." && !p.contains(['\\', ':', '\0']);
+    ok(dir) && ok(name)
 }
 pub const LEAD: &str = "lead";
 
@@ -179,18 +267,39 @@ impl Config {
         &self.agents[0]
     }
 
-    pub fn save_skill(&mut self, mut skill: Skill) -> Result<(), String> {
+    /// 新建（id 为空）或修改一个技能，返回它的 id。
+    /// 新建的技能默认所有 Agent 都能用（原型「谁能用」默认「全部 Agent」）；用过几次、来源由程序记，界面传来的不算数
+    pub fn save_skill(&mut self, mut skill: Skill) -> Result<String, String> {
         skill.name = skill.name.trim().to_string();
         skill.when = skill.when.trim().to_string();
         skill.steps = skill.steps.trim().to_string();
         if skill.name.is_empty() || skill.steps.is_empty() {
-            return Err("请填写技能名字和步骤".into());
+            return Err("请填写技能名字和做法".into());
         }
         if skill.name.chars().count() > 60
-            || skill.when.chars().count() > 500
+            || skill.when.chars().count() > 1024
             || skill.steps.chars().count() > 6000
         {
             return Err("技能内容超过长度限制".into());
+        }
+        if skill.files.len() > MAX_SKILL_FILES {
+            return Err(format!("附带文件最多 {MAX_SKILL_FILES} 个"));
+        }
+        let mut seen = vec![];
+        skill.tools.retain(|t| {
+            SKILL_TOOLS.contains(&t.as_str()) && !seen.contains(t) && {
+                seen.push(t.clone());
+                true
+            }
+        });
+        skill.files.retain(|f| skill_file_key_ok(&f.key));
+        for f in &mut skill.files {
+            if !matches!(f.kind.as_str(), "tpl" | "ex" | "script") {
+                f.kind = "ex".into();
+            }
+        }
+        if !matches!(skill.kind_src(), "mine" | "chat" | "imp") {
+            skill.src = "mine".into();
         }
         if skill.id.is_empty() {
             if self.skills.len() >= MAX_SKILLS {
@@ -200,16 +309,59 @@ impl Config {
                 .map(|n| format!("sk{n}"))
                 .find(|id| !self.skills.iter().any(|s| &s.id == id))
                 .unwrap();
+            skill.uses = 0;
+            skill.last = None;
+            let id = skill.id.clone();
             self.skills.push(skill);
+            for agent in &mut self.agents {
+                agent.skills.push(id.clone());
+            }
+            Ok(id)
         } else {
             let saved = self
                 .skills
                 .iter_mut()
                 .find(|s| s.id == skill.id)
                 .ok_or("这个技能已被删除")?;
+            skill.uses = saved.uses;
+            skill.last = saved.last;
+            skill.src = saved.src.clone();
+            let id = skill.id.clone();
             *saved = skill;
+            Ok(id)
+        }
+    }
+
+    /// 技能库「谁能用」：改的是各个 Agent 的 skills。至少留一个
+    pub fn set_skill_agents(&mut self, id: &str, agents: &[String]) -> Result<(), String> {
+        if !self.skills.iter().any(|s| s.id == id) {
+            return Err("这个技能已被删除".into());
+        }
+        if !self.agents.iter().any(|a| agents.contains(&a.id)) {
+            return Err("至少留一个 Agent".into());
+        }
+        for agent in &mut self.agents {
+            let has = agent.skills.iter().any(|s| s == id);
+            let want = agents.contains(&agent.id);
+            if want && !has {
+                agent.skills.push(id.to_string());
+            } else if !want && has {
+                agent.skills.retain(|s| s != id);
+            }
         }
         Ok(())
+    }
+
+    /// Agent 读了一次这个技能：用过次数 +1，记下时间
+    pub fn skill_used(&mut self, id: &str, now: i64) -> bool {
+        match self.skills.iter_mut().find(|s| s.id == id) {
+            Some(s) => {
+                s.uses = s.uses.saturating_add(1);
+                s.last = Some(now);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn remove_skill(&mut self, id: &str) {
@@ -225,7 +377,7 @@ impl Config {
     ) -> impl Iterator<Item = &'a Skill> {
         self.skills
             .iter()
-            .filter(move |skill| agent.skills.contains(&skill.id))
+            .filter(move |skill| skill.on && agent.skills.contains(&skill.id))
     }
 
     pub fn agent_prompt(&self, agent: &Agent) -> String {
