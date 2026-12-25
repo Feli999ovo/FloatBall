@@ -616,7 +616,7 @@ async fn open(
         {
             // 不弹黑窗；放进 Job Object，悬浮球退出（包括崩溃）时连同子孙进程一起结束
             w.wrap(process_wrap::tokio::CreationFlags(
-                windows_threading::Win32::System::Threading::CREATE_NO_WINDOW,
+                windows62::Win32::System::Threading::CREATE_NO_WINDOW,
             ));
             w.wrap(process_wrap::tokio::JobObject);
         }

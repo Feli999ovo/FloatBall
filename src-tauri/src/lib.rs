@@ -112,6 +112,7 @@ mod config;
 mod cursor;
 mod diag;
 mod error;
+mod filedrop;
 mod handoff;
 mod llm;
 mod mcp;
@@ -492,6 +493,9 @@ pub fn run() {
                 place_initial(&w, cfg.position);
                 w.show()?;
                 fit_small(&w, cfg.orb_size);
+                // Windows：拖文件到小球上要自己挂 OLE 拖放（见 filedrop.rs）
+                #[cfg(windows)]
+                filedrop::watch(&w);
             }
             cursor::spawn(handle.clone());
             // 命令行带 --settings：启动后直接打开设置窗口

@@ -42,7 +42,10 @@ body.flip-x #bar { align-self: flex-end; }
 body.big #bar { width: 288px; margin-left: 26px; }
 body.big.flip-x #bar { margin: 0 26px 0 0; }
 body.big.collapsed #bar { width: var(--orb); }
-body.resizing #app { visibility: hidden; }
+/* 改窗口时藏内容用 opacity：用 visibility 的话，带 transition: all 的子元素（眼睛）会把 visible 拖到过渡结束，
+   真机上藏起来那一帧只剩两只眼睛飘着（拖文件扩窗口的录制里见过）；里面 .cmdd.on 这种自己写 visibility: visible 的也照样显示 */
+body.resizing #app { opacity: 0; }
+body.resizing #feedCard { visibility: hidden; }
 /* 裁成胶囊形：缩回小球的途中，玻璃边两头不能再缩，会比底宽出一截，不裁就露出一个空心的圈 */
 .cap { position: absolute; inset: 0; pointer-events: none; overflow: hidden; border-radius: 99px; opacity: 0; transition: opacity 0.15s 0.3s; }
 body:not(.collapsed) .cap { opacity: 1; transition: opacity 0.1s; }
@@ -292,7 +295,15 @@ body.collapsed #orb.gulp .breath { animation: feed-gulp 0.8s ease-out; }
 @keyframes feed-burp { 0% { opacity: 0; transform: translateY(6px) scale(0.3); } 60% { opacity: 1; transform: translateY(-10.5px) scale(1); } 100% { opacity: 0; transform: translateY(-15px) scale(1.8); } }
 /* 吞完眼睛直接回原位，不弹回去 */
 .face.snap > * { transition: none !important; }
-/* 本分支（截屏提问）：收起时窗口只有 96，放不下 2.4 倍的涟漪 —— 只在窗口扩成方块（#80 的 body.feeding）时画；
+/* 跟着指针的文件卡（原型 .x-card 44×56 → 33×42） */
+#feedCard { position: fixed; left: 0; top: 0; z-index: 20; width: 33px; height: 42px; padding-top: 15.75px; box-sizing: border-box; border-radius: 6px; pointer-events: none; opacity: 0; transition: opacity 0.2s;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.34));
+  box-shadow: inset 0 0 0 0.75px rgba(255, 255, 255, 0.65), 0 7.5px 16.5px rgba(0, 0, 0, 0.3); clip-path: polygon(0 0, 22.5px 0, 33px 10.5px, 33px 42px, 0 42px); }
+#feedCard::before { content: ""; position: absolute; right: 0; top: 0; width: 10.5px; height: 10.5px; border-bottom-left-radius: 2.25px; background: linear-gradient(225deg, transparent 50%, rgba(255, 255, 255, 0.9) 50%); }
+#feedCard i { display: block; height: 2.25px; margin: 0 6.75px 3.75px; border-radius: 1.5px; background: rgba(255, 255, 255, 0.9); }
+#feedCard i:last-child { margin-right: 12.75px; }
+#feedCard.on { opacity: 1; }
+/* 截屏提问：收起时窗口只有 96，放不下 2.4 倍的涟漪 —— 只在拖文件窗口扩成方块（body.feeding）时画；
    截屏提问的涟漪由铺满屏幕的选区窗口画在球的周围（grab.css .x-grab-rip） */
 body.collapsed:not(.feeding) #orb.s-feed .float::before, body.collapsed:not(.feeding) #orb.s-feed .float::after { content: none; }
 body.collapsed:not(.feeding) #orb.s-feed:not(.docked) .float { clip-path: inset(-20% -20% -20% -20% round 0); }
