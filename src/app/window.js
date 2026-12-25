@@ -711,7 +711,7 @@ export function initWindow() {
   listen("orb-drag-end", () => {
     if (press && press.dragged) release();
   });
-  window.addEventListener("pointercancel", () => {
+  function cancelPress() {
     if (press && press.voice && mutable.vc && mutable.vc.mode === "press") vcCancel();
     if (press && press.dragged) return release();
     if (press) {
@@ -720,6 +720,17 @@ export function initWindow() {
       disarm(press);
     }
     press = null;
+  }
+  window.addEventListener("pointercancel", cancelPress);
+  orb.addEventListener("lostpointercapture", cancelPress);
+  listen("orb-drag-cancel", cancelPress);
+  // 唯一采样者第一次读数失败（例如 Wayland）：仍用网页判定 + 系统拖动。
+  listen("orb-drag-unavailable", () => {
+    const p = press;
+    if (!p || p.dragged || p.voice || p.arm === "off") return;
+    p.arm = "fail";
+    p.own = false;
+    if (p.crossed) startDrag(p, null, 0, true);
   });
   window.addEventListener("pointerup", release);
   async function release() {

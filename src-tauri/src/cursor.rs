@@ -1,18 +1,13 @@
-//! 小球的眼睛跟随全局光标（照原型：指针离球 300px 以内眼睛 ±2.5px、高光 ±4px；睡着时指针在屏幕上一动就醒）。
-//! 收起时小球窗口只有 96×96，网页只收得到窗口里的 mousemove。这里开一个后台线程低频读全局光标，
-//! 换算成相对小球窗口左上角的逻辑像素（和网页的 clientX/clientY 同一个坐标系），光标动了才发 `orb:cursor` 给小球窗口。
-//!
-//! 什么时候读由前端说了算（`cursor_watch`）：收起且没在拖动时读，展开、拖动时完全不读（线程停在条件变量上）。
-//! 窗口隐藏、最小化、前台是全屏程序（Windows 看系统的「请勿打扰」状态，macOS 看最前面的普通窗口是不是盖满一块屏幕）时也不读，
-//! 每 0.5 秒看一眼状态。
-//! 频率：光标在球附近（离窗口边 360px 内）并且刚动过 30Hz；附近但停了 0.5 秒以上 10Hz；离得远 4Hz（只用来刷新空闲计时）。
-//! 睡着时 60Hz 只看动没动：原型里指针一动当帧就醒，4Hz 会晚到 250ms。这时只读位置、不发事件
-//! （入睡 1.2 秒内的移动不算，照原型 sleptAt），真动了才发一次，网页醒来后就回到上面的档位。
+//! 小球唯一的光标采样线程。一次平台读数先交拖动/贴边，再按独立节拍发给眼睛。
+//! WebView 的订阅、捕获变化和退出都能打断等待。没有消费者时完全停在条件变量上。
+//! Windows：等越过 4px 约 2ms，拖动 8ms，近球悬停 3ms，远端悬停最迟 25ms。
+//! 眼睛：近且刚动 30Hz，近但不动 10Hz，远 4Hz；睡眠检查 20Hz。
 
+use crate::orb_drag::{hover_gap, Motion};
 use serde::Serialize;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Runtime};
 
 /// 原型：指针离球边 300px 以内才有反应；再多留 60px，进入范围前就已经是高频
 pub const NEAR: f64 = 300.0 + 60.0;
@@ -40,10 +35,33 @@ static WATCH: Mutex<Watch> = Mutex::new(Watch {
     sleeping: false,
 });
 static WAKE: Condvar = Condvar::new();
+static SIGNAL: Mutex<Signal> = Mutex::new(Signal {
+    ticket: 0,
+    layout: 0,
+    stop: false,
+});
+static WORKER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+
+#[derive(Clone, Copy)]
+struct Signal {
+    ticket: u64,
+    layout: u64,
+    stop: bool,
+}
+
+pub fn wake() {
+    SIGNAL.lock().unwrap().ticket += 1;
+    WAKE.notify_one();
+}
+
+pub fn invalidate() {
+    SIGNAL.lock().unwrap().layout += 1;
+    wake();
+}
 
 pub fn set(w: Watch) {
     *WATCH.lock().unwrap() = w;
-    WAKE.notify_all();
+    wake();
 }
 
 /// 发给小球窗口的光标位置：相对窗口左上角的逻辑像素。moved = 和上一次比真的动了（刚开始读的第一下是 false）
@@ -159,51 +177,281 @@ impl Pace {
     }
 }
 
-/// 一次读数：光标、窗口左上角和大小（都是物理像素）、缩放
-struct Sample {
-    cursor: (f64, f64),
-    win: (f64, f64),
+/// 一次读数，物理像素。down=None 表示该平台使用有序的网页捕获事件。
+#[derive(Clone, Copy)]
+pub(crate) struct Sample {
+    pub seq: u64,
+    pub layout: u64,
+    pub at: Instant,
+    pub down: Option<bool>,
+    pub cursor: (f64, f64),
+    pub win: (f64, f64),
     size: (f64, f64),
-    scale: f64,
+    pub scale: f64,
 }
 
-pub fn spawn<R: Runtime>(app: AppHandle<R>) {
-    let r = std::thread::Builder::new()
-        .name("cursor".into())
-        .spawn(move || run(app));
-    if let Err(e) = r {
-        log::warn!("眼睛跟随的线程没起来：{e}");
+#[cfg(test)]
+impl Sample {
+    pub fn test(at: Instant, cursor: (f64, f64)) -> Self {
+        Self {
+            seq: 1,
+            layout: 0,
+            at,
+            down: None,
+            cursor,
+            win: (0.0, 0.0),
+            size: (96.0, 96.0),
+            scale: 1.0,
+        }
     }
 }
 
-fn run<R: Runtime>(app: AppHandle<R>) {
-    let mut pace = Pace::new();
-    // Windows、macOS 上 Source 有字段，Linux 上是空结构体：统一用 default()
-    #[allow(clippy::default_constructed_unit_structs)]
-    let mut src = Source::default();
-    loop {
-        let w = {
-            let mut g = WATCH.lock().unwrap();
-            if !g.on {
-                pace.reset();
-                while !g.on {
-                    g = WAKE.wait(g).unwrap();
-                }
+pub fn running() -> bool {
+    WORKER
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|w| !w.is_finished())
+}
+
+pub fn spawn<R: Runtime>(app: AppHandle<R>) {
+    let mut worker = WORKER.lock().unwrap();
+    if worker.is_some() {
+        return;
+    }
+    match std::thread::Builder::new()
+        .name("cursor".into())
+        .spawn(move || run(app))
+    {
+        Ok(w) => *worker = Some(w),
+        Err(e) => log::warn!("小球光标线程没起来：{e}"),
+    }
+}
+
+pub fn shutdown() {
+    SIGNAL.lock().unwrap().stop = true;
+    WAKE.notify_all();
+    if let Some(w) = WORKER.lock().unwrap().take() {
+        // 平台查询可能正在等 UI；不能在 UI 回调里 join。
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = w.join();
+        });
+    }
+}
+
+fn wait(ticket: u64, next: Option<Duration>) {
+    let g = SIGNAL.lock().unwrap();
+    let idle = |g: &mut Signal| !g.stop && g.ticket == ticket;
+    if let Some(delay) = next {
+        drop(WAKE.wait_timeout_while(g, delay, idle).unwrap());
+    } else {
+        drop(WAKE.wait_while(g, idle).unwrap());
+    }
+}
+
+#[derive(Default)]
+struct Eyes {
+    pace: Pace,
+    due: Option<Instant>,
+    last: u64,
+    sleeping: bool,
+    near: bool,
+}
+
+impl Eyes {
+    fn step(&mut self, s: &Sample, near: bool, sleeping: bool) -> (Option<Pos>, Duration) {
+        if let Some(due) = self.due {
+            if s.seq <= self.last
+                || (s.at < due && sleeping == self.sleeping && (!near || self.near))
+            {
+                return (None, due.saturating_duration_since(s.at));
             }
-            *g
+        }
+        self.last = s.seq;
+        self.sleeping = sleeping;
+        self.near = near;
+        let (out, delay) = self
+            .pace
+            .step(s.at, relative(s.cursor, s.win, s.scale), near, sleeping);
+        self.due = Some(s.at + delay);
+        (out, delay)
+    }
+
+    fn pause(&mut self) {
+        self.pace.reset();
+        self.due = None;
+    }
+}
+
+fn interval(m: &Motion, gap: Option<f64>, sleeping: bool) -> Option<Duration> {
+    if m.active() {
+        return Some(Duration::from_millis(if m.dragging() { 8 } else { 2 }));
+    }
+    gap.map(|g| {
+        if sleeping {
+            SLEEP_POLL
+        } else {
+            Duration::from_millis(if g < 120.0 { 3 } else { 25 })
+        }
+    })
+}
+
+fn run<R: Runtime>(app: AppHandle<R>) {
+    let drag = app.state::<crate::AppState>().orb_drag.clone();
+    let mut eyes = Eyes {
+        pace: Pace::new(),
+        ..Eyes::default()
+    };
+    let mut motion = Motion::default();
+    let mut src = Source::default();
+    let mut seq = 0;
+    let mut layout = 0;
+    #[cfg(windows)]
+    let mut fine = None;
+    loop {
+        let signal = *SIGNAL.lock().unwrap();
+        if signal.stop {
+            break;
+        }
+        if layout != signal.layout {
+            layout = signal.layout;
+            src = Source::default();
+            eyes.pause();
+        }
+        let b = drag.poll(&mut motion);
+        if b.cancelled {
+            let _ = app.emit_to("main", "orb-drag-cancel", ());
+        }
+        let w = *WATCH.lock().unwrap();
+        let hover = b.area.filter(|_| cfg!(windows));
+        let needed = w.on || motion.active() || hover.is_some();
+        seq += 1;
+        let sample = if needed {
+            src.sample(&app, seq, layout)
+        } else {
+            None
         };
-        let Some(s) = src.sample(&app) else {
-            pace.reset();
-            std::thread::sleep(PAUSED);
+        let Some(s) = sample else {
+            #[cfg(windows)]
+            {
+                fine = None;
+            }
+            if motion.active() {
+                let event = if motion.dragging() {
+                    "orb-drag-cancel"
+                } else {
+                    "orb-drag-unavailable"
+                };
+                let _ = app.emit_to("main", event, ());
+            }
+            if let Some(h) = motion.reset() {
+                let _ = app.emit_to("main", "orb-hover", h);
+            }
+            eyes.pause();
+            b.finish();
+            wait(signal.ticket, needed.then_some(PAUSED));
             continue;
         };
-        let p = relative(s.cursor, s.win, s.scale);
-        let (lw, lh) = (s.size.0 / s.scale.max(0.1), s.size.1 / s.scale.max(0.1));
-        let (out, next) = pace.step(Instant::now(), p, edge(p, lw, lh) <= NEAR, w.sleeping);
-        if let Some(pos) = out {
-            let _ = app.emit_to("main", "orb:cursor", pos);
+        if s.layout != SIGNAL.lock().unwrap().layout || !drag.current(&b) {
+            b.finish();
+            continue;
         }
-        std::thread::sleep(next);
+        let out = motion.step(&s, hover);
+        if let Some(start) = out.start {
+            let _ = app.emit_to("main", "orb-drag-start", start);
+        }
+        if let Some((x, y)) = out.target {
+            if !app
+                .get_webview_window("main")
+                .is_some_and(|win| win.set_position(PhysicalPosition::new(x, y)).is_ok())
+            {
+                motion.reset();
+                let _ = app.emit_to("main", "orb-drag-cancel", ());
+                b.finish();
+                #[cfg(windows)]
+                {
+                    fine = None;
+                }
+                continue;
+            }
+        }
+        if let Some(step) = out.step {
+            let _ = app.emit_to("main", "orb-drag", step);
+        }
+        if out.released {
+            let _ = app.emit_to("main", "orb-drag-end", ());
+        }
+        if let Some(h) = out.hover {
+            let _ = app.emit_to("main", "orb-hover", h);
+        }
+        let gap = b.area.map(|a| hover_gap(s.cursor, s.win, s.scale, a));
+        let mut next = interval(&motion, gap.filter(|_| hover.is_some()), w.sleeping);
+        if w.on && !motion.active() {
+            let near = gap.map_or_else(
+                || {
+                    let p = relative(s.cursor, s.win, s.scale);
+                    edge(p, s.size.0 / s.scale, s.size.1 / s.scale) <= NEAR
+                },
+                |g| g <= NEAR,
+            );
+            let (out, delay) = eyes.step(&s, near, w.sleeping);
+            if let Some(p) = out {
+                let _ = app.emit_to("main", "orb:cursor", p);
+            }
+            next = Some(next.map_or(delay, |d| d.min(delay)));
+        } else {
+            eyes.pause();
+        }
+        b.finish();
+        #[cfg(windows)]
+        {
+            if next.is_some_and(|d| d <= Duration::from_millis(8)) {
+                if fine.is_none() {
+                    fine = FineTimer::start();
+                }
+            } else {
+                fine = None;
+            }
+        }
+        wait(
+            signal.ticket,
+            next.map(|d| d.saturating_sub(s.at.elapsed())),
+        );
+    }
+}
+
+#[cfg(windows)]
+struct FineTimer;
+#[cfg(windows)]
+impl FineTimer {
+    fn start() -> Option<Self> {
+        if unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) } == 0 {
+            Some(Self)
+        } else {
+            None
+        }
+    }
+}
+#[cfg(windows)]
+impl Drop for FineTimer {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
+    }
+}
+
+#[cfg(windows)]
+fn primary_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    unsafe {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        GetAsyncKeyState(vk as i32) < 0
     }
 }
 
@@ -226,12 +474,12 @@ struct Source {
 
 #[cfg(windows)]
 impl Source {
-    fn sample<R: Runtime>(&mut self, app: &AppHandle<R>) -> Option<Sample> {
-        use tauri::Manager;
+    fn sample<R: Runtime>(&mut self, app: &AppHandle<R>, seq: u64, layout: u64) -> Option<Sample> {
         use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
         use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetCursorPos, GetWindowRect, IsIconic, IsWindowVisible,
+            GetClientRect, GetCursorPos, IsIconic, IsWindowVisible,
         };
         if self.hwnd.is_none() {
             let w = app.get_webview_window("main")?;
@@ -253,15 +501,23 @@ impl Source {
             bottom: 0,
         };
         let mut p = POINT { x: 0, y: 0 };
+        let mut origin = POINT { x: 0, y: 0 };
         let dpi = unsafe {
-            if GetWindowRect(hwnd, &mut r) == 0 || GetCursorPos(&mut p) == 0 {
+            if GetClientRect(hwnd, &mut r) == 0
+                || ClientToScreen(hwnd, &mut origin) == 0
+                || GetCursorPos(&mut p) == 0
+            {
                 return None;
             }
             GetDpiForWindow(hwnd)
         };
         Some(Sample {
+            seq,
+            layout,
+            at: Instant::now(),
+            down: Some(primary_down()),
             cursor: (p.x as f64, p.y as f64),
-            win: (r.left as f64, r.top as f64),
+            win: (origin.x as f64, origin.y as f64),
             size: ((r.right - r.left) as f64, (r.bottom - r.top) as f64),
             scale: if dpi > 0 { dpi as f64 / 96.0 } else { 1.0 },
         })
@@ -292,8 +548,7 @@ struct Source {
 
 #[cfg(not(windows))]
 impl Source {
-    fn sample<R: Runtime>(&mut self, app: &AppHandle<R>) -> Option<Sample> {
-        use tauri::Manager;
+    fn sample<R: Runtime>(&mut self, app: &AppHandle<R>, seq: u64, layout: u64) -> Option<Sample> {
         let w = app.get_webview_window("main")?;
         if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
             return None;
@@ -314,9 +569,13 @@ impl Source {
             }
         }
         let c = app.cursor_position().ok()?;
-        let p = w.outer_position().ok()?;
-        let z = w.outer_size().ok()?;
+        let p = w.inner_position().ok()?;
+        let z = w.inner_size().ok()?;
         Some(Sample {
+            seq,
+            layout,
+            at: Instant::now(),
+            down: None,
             cursor: (c.x, c.y),
             win: (p.x as f64, p.y as f64),
             size: (z.width as f64, z.height as f64),
@@ -643,6 +902,31 @@ mod tests {
         }];
         assert!(!front_fullscreen(&ghost, &disp, 7));
         assert!(!front_fullscreen(&[], &disp, 7));
+    }
+
+    #[test]
+    fn shared_ticks_do_not_flood_eyes_or_keep_sleep_fast() {
+        let mut s = Sample::test(Instant::now(), (12.0, 12.0));
+        let mut e = Eyes::default();
+        let m = Motion::default();
+        assert_eq!(interval(&m, None, false), None);
+        assert_eq!(
+            interval(&m, Some(500.0), false),
+            Some(Duration::from_millis(25))
+        );
+        assert_eq!(interval(&m, Some(0.0), true), Some(SLEEP_POLL));
+        let tick = interval(&m, Some(0.0), false).unwrap();
+        let mut n = 0;
+        for _ in 0..333 {
+            if e.step(&s, true, false).0.is_some() {
+                n += 1;
+            }
+            assert!(e.step(&s, true, false).0.is_none());
+            s.at += tick;
+            s.seq += 1;
+            s.cursor.0 += 1.0;
+        }
+        assert!((26..=31).contains(&n));
     }
 
     #[test]

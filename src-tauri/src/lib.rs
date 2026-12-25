@@ -181,7 +181,7 @@ pub struct AppState {
     dropped: Mutex<Vec<PathBuf>>,
     /// MCP 服务器的连接（设置里的列表变了就 sync）
     mcp: Arc<mcp::Manager>,
-    /// 拖动小球时跟着光标挪窗口的线程（见 orb_drag.rs）
+    /// 由 cursor 采样线程消费的拖动和悬停输入
     orb_drag: Arc<orb_drag::OrbDrag>,
 }
 
@@ -511,12 +511,33 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|win, event| {
+            if win.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::Destroyed | tauri::WindowEvent::Focused(false) => {
+                    let destroyed = matches!(event, tauri::WindowEvent::Destroyed);
+                    if let Some(state) = win.try_state::<AppState>() {
+                        state.orb_drag.cancel(destroyed);
+                    }
+                    if destroyed {
+                        cursor::set(cursor::Watch::default());
+                        cursor::invalidate();
+                    }
+                }
+                tauri::WindowEvent::ScaleFactorChanged { .. } => cursor::invalidate(),
+                tauri::WindowEvent::Focused(true) => cursor::wake(),
+                _ => {}
+            }
+        })
         .invoke_handler(floatball_commands!(generate_handler))
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {
             // 退出时结束 MCP 子进程（Windows 上还有 Job Object 兜底）
             if let tauri::RunEvent::Exit = ev {
+                cursor::shutdown();
                 let m = app.state::<AppState>().mcp.clone();
                 tauri::async_runtime::block_on(m.shutdown(std::time::Duration::from_secs(3)));
             }
