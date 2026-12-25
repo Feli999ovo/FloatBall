@@ -9,9 +9,12 @@ import { mutable, orb, S } from "./state.js";
    减少动态效果（设置或系统）：不拉伸、不晃动、高光不滞后。 */
 
 const STEP = 1000 / 60;
-// 玻璃球图的可见半径占小球边长的比例（orb.png 360px 里不透明部分 4–354）、呼吸动画最大放大 1.025
+// 玻璃球图的可见半径占小球边长的比例（orb.png 360px 里不透明部分 4–354）、
+// 呼吸动画最大放大 1.03（style.css @keyframes breath，#85 对齐原型 x-breath）、
+// 玻璃图横向压扁 1.02（style.css .glass scale(1.02, 0.97)，#85 对齐原型 .x-oimg）
 const R_VIS = 0.486,
-  BREATH = 1.025;
+  BREATH = 1.03,
+  GLASS_X = 1.02;
 
 let jel,
   RM,
@@ -26,6 +29,7 @@ let jel,
   hy = 0,
   hxPrev = 0,
   hyPrev = 0,
+  ownsHl = false,
   wob = 0,
   drag = null;
 
@@ -80,6 +84,11 @@ export function jellyState() {
   return { st, sv, ang, hx, hy, wob, drag: !!drag };
 }
 
+// 拖动或松手后高光滞后还没归零时由这里写 --hx/--hy，不和 orb.js 的光标视差打架
+export function jellyDrivingHl() {
+  return !!drag || Math.abs(hx) >= 0.02 || Math.abs(hy) >= 0.02;
+}
+
 function kick() {
   if (raf) return;
   last = performance.now();
@@ -123,34 +132,42 @@ function step(now) {
   st += sv;
 }
 
-// 窗口四周只有 PAD 宽的透明边：过冲的峰值超出时柔和地压一下，不让玻璃被窗口边裁掉
-function fit(v) {
+// 窗口四周只有 PAD 宽的透明边：过冲的峰值（含松手瞬间与落定晃动叠加）超出时柔和地压一下，不让玻璃被窗口边裁掉
+function fit(v, extra = 1) {
   const size = orb.offsetWidth || 72,
     half = mutable.SMALL / 2 - 0.5;
-  const lim = half / (size * R_VIS * BREATH) - 1,
+  const lim = half / (size * R_VIS * GLASS_X * BREATH * extra) - 1,
     knee = lim - 0.05;
   if (v <= knee) return v;
   return knee + (lim - knee) * Math.tanh((v - knee) / (lim - knee));
 }
 
 function render(now, k) {
-  const s = fit(stPrev + (st - stPrev) * k),
-    x = hxPrev + (hx - hxPrev) * k,
-    y = hyPrev + (hy - hyPrev) * k;
-  orb.style.setProperty("--hx", x.toFixed(2) + "px");
-  orb.style.setProperty("--hy", y.toFixed(2) + "px");
   // 落定晃动：作为最外层变换；贴边时以平边（距中心 0.4 个小球）为支点，平边不离开屏幕边
-  let w = "";
+  let a = 0,
+    w = "";
   if (wob) {
     const u = (now - wob) / 650;
     if (u >= 1) wob = 0;
     else {
-      const a = 0.04 * Math.exp(-4.6 * u) * Math.sin(2 * Math.PI * 2.5 * u);
+      a = 0.04 * Math.exp(-4.6 * u) * Math.sin(2 * Math.PI * 2.5 * u);
       const p = orb.classList.contains("docked")
         ? (orb.dataset.edge === "r" ? 1 : -1) * 0.4 * (orb.offsetWidth || 72)
         : 0;
       w = `translate(${p}px,0) scale(${1 + a},${1 - a}) translate(${-p}px,0) `;
     }
+  }
+  const s = fit(stPrev + (st - stPrev) * k, 1 + Math.abs(a)),
+    x = hxPrev + (hx - hxPrev) * k,
+    y = hyPrev + (hy - hyPrev) * k;
+  if (jellyDrivingHl()) {
+    ownsHl = true;
+    orb.style.setProperty("--hx", x.toFixed(2) + "px");
+    orb.style.setProperty("--hy", y.toFixed(2) + "px");
+  } else if (ownsHl) {
+    ownsHl = false;
+    orb.style.removeProperty("--hx");
+    orb.style.removeProperty("--hy");
   }
   jel.style.transform = w + `rotate(${ang}rad) scale(${1 + s},${1 - s * 0.6}) rotate(${-ang}rad)`;
 }
@@ -171,8 +188,11 @@ function loop(now) {
   if (idle) {
     st = sv = stPrev = hx = hy = hxPrev = hyPrev = 0;
     jel.style.transform = "";
-    orb.style.removeProperty("--hx");
-    orb.style.removeProperty("--hy");
+    if (ownsHl) {
+      ownsHl = false;
+      orb.style.removeProperty("--hx");
+      orb.style.removeProperty("--hy");
+    }
     return;
   }
   render(now, acc / STEP);

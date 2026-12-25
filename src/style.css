@@ -318,7 +318,7 @@ body.collapsed:not(.feeding) #orb.s-feed:not(.docked) .float { clip-path: inset(
 @keyframes sleep { 0%, 100% { transform: translateY(calc(var(--orb) * 8 / 96)) scale(0.98); } 50% { transform: translateY(calc(var(--orb) * 8 / 96)) scale(1.01); } }
 .s-sleep .bub { animation: bub 2.5s ease-out infinite; }
 @media (prefers-reduced-motion: reduce) { .s-sleep .breath { animation: none; transform: translateY(calc(var(--orb) * 8 / 96)); } .s-sleep .bub { animation: none; } }
-/* 高光视差（照原型 .x-hl 的 translate）：--hx/--hy 由 orb.js 写入 */
+/* 高光视差与拖动滞后（照原型 .x-hl 的 translate，与 rotate 互不影响）：--hx/--hy 由 orb.js / jelly.js 写入 */
 .body .hl { translate: var(--hx, 0px) var(--hy, 0px); }
 /* 被戳 */
 #orb.poke .breath { animation: poke 0.45s var(--spring); }
@@ -327,8 +327,6 @@ body.collapsed:not(.feeding) #orb.s-feed:not(.docked) .float { clip-path: inset(
 #orb.dragging .float { animation: none; }
 /* 拖动弹性（jelly.js 每帧写 transform）：速度拉伸和落定晃动作用于玻璃、底和眼睛这一整块，进度环和角标不跟着变形 */
 .jelly { position: absolute; inset: 0; }
-/* 高光滞后：新月高光按 --hx / --hy 偏移（照原型 .x-hl 的 translate，与 rotate 互不影响） */
-.body .hl { translate: var(--hx, 0px) var(--hy, 0px); }
 
 /* ───────── 胶囊 ───────── */
 /* 输入框正好落在素材那一圈轮廓里：轮廓从小球右侧四分之一处开始，所以往小球下面伸进去一截 */
@@ -687,9 +685,9 @@ html.calm .float, html.calm .breath { animation: none !important; }
 @keyframes peel { 0% { transform: scale(1.16, 0.9); } 40% { transform: scale(0.94, 1.05); } 70% { transform: scale(1.03, 0.98); } }
 @media (prefers-reduced-motion: reduce) { #orb.peeling .breath { animation: none; } }
 body:not(.collapsed) #orb .jelly { clip-path: none; transition: none; }
-#orb .face { transition: translate 0.45s ease; }
-#orb.docked[data-edge=r]:not(.peel) .face { translate: calc(var(--orb) * -0.073) 0; }
-#orb.docked[data-edge=l]:not(.peel) .face { translate: calc(var(--orb) * 0.073) 0; }
+#orb.docked .face, #orb.docked .hbox { transition: opacity 0.5s, translate 0.45s ease; }
+#orb.docked[data-edge=r]:not(.peel) .face, #orb.docked[data-edge=r]:not(.peel) .hbox { translate: calc(var(--orb) * -0.073) 0; }
+#orb.docked[data-edge=l]:not(.peel) .face, #orb.docked[data-edge=l]:not(.peel) .hbox { translate: calc(var(--orb) * 0.073) 0; }
 #orb::before { content: ""; position: absolute; left: 75.4%; top: -22.9%; width: 29.2%; height: 145.8%; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
   background: radial-gradient(closest-side, rgba(255, 232, 200, 0.5), rgba(255, 190, 160, 0.18) 60%, rgba(255, 190, 160, 0)); filter: blur(3px); }
 #orb[data-side=l]::before { left: -4.6%; }

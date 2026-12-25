@@ -56,8 +56,9 @@ async def test_orb_drag(orb_page):
     hx = await pg.evaluate("parseFloat(orb.style.getPropertyValue('--hx'))")
     check(hx < -1.5, f"高光按速度反向滞后 --hx={hx}")
     await pg.mouse.move(57, 49)
-    lx = await pg.evaluate("orb.style.getPropertyValue('--lx')")
-    check(lx == "0px", f"拖动中眼睛回到正中、不看指针 {lx}")
+    await pg.wait_for_timeout(50)
+    lx, ly = await pg.evaluate("[parseFloat(orb.style.getPropertyValue('--lx') || '0'), parseFloat(orb.style.getPropertyValue('--ly') || '0')]")
+    check(abs(lx) < 0.05 and abs(ly) < 0.05, f"拖动中眼睛回到正中、不看指针 ({lx}, {ly})")
     await shot("drag_stretch")
 
     # 1b 同样的速度下拉伸量和原型参数公式一致：原型每帧 v = v·0.6 + (dx/dt)·0.4，目标 min(|v|·0.12, 0.28)，

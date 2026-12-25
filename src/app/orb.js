@@ -1,3 +1,4 @@
+import { jellyDrivingHl } from "./jelly.js";
 import { body, invoke, listen, orb, S } from "./state.js";
 
 export let doneTimer;
@@ -106,17 +107,25 @@ export function followTarget() {
 function paint() {
   orb.style.setProperty("--lx", cur.ex.toFixed(2) + "px");
   orb.style.setProperty("--ly", cur.ey.toFixed(2) + "px");
-  orb.style.setProperty("--hx", cur.hx.toFixed(2) + "px");
-  orb.style.setProperty("--hy", cur.hy.toFixed(2) + "px");
+  if (!jellyDrivingHl()) {
+    orb.style.setProperty("--hx", cur.hx.toFixed(2) + "px");
+    orb.style.setProperty("--hy", cur.hy.toFixed(2) + "px");
+  }
   orb.style.setProperty("--lean", cur.lean.toFixed(2));
 }
 
 function step() {
   raf = 0;
   if (glance || eating()) return;
-  const t = followTarget();
+  const t = followTarget(),
+    jhl = jellyDrivingHl();
   let moving = false;
   for (const k of ["ex", "ey", "hx", "hy", "lean"]) {
+    if (jhl && (k === "hx" || k === "hy")) {
+      cur[k] = 0;
+      if (Math.abs(t[k]) >= 0.02) moving = true;
+      continue;
+    }
     const diff = t[k] - cur[k];
     if (Math.abs(diff) < 0.02) cur[k] = t[k];
     else {
