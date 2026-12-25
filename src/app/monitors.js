@@ -5,6 +5,7 @@ import { hv } from "./hover.js";
 import { mood } from "./orb.js";
 import { peekBox } from "./peek.js";
 import { rtRefresh } from "./routines.js";
+import * as stage from "./stage.js";
 import { $, appWin, ask, invoke, jslog, listen, mutable, orb, PhysicalPosition, S } from "./state.js";
 import { renderTasks } from "./tasks.js";
 import { collapse, expand, gliding, press, setDock, settle, toggle } from "./window.js";
@@ -31,8 +32,8 @@ export async function screenCheck() {
   try {
     const sc = await invoke("screens");
     if (!sc || !sc.list || sc.list.length < 2) return;
-    const p = await appWin.outerPosition(),
-      z = await appWin.outerSize();
+    const p = stage.host ? stage.screenBall() : await appWin.outerPosition(),
+      z = stage.host ? p : await appWin.outerSize();
     const cx = p.x + z.width / 2,
       cy = p.y + z.height / 2;
     const from = sc.list.find((m) => inScr(m, cx, cy)) || sc.list.find((m) => m.primary) || sc.list[0];
@@ -55,9 +56,10 @@ export async function screenCheck() {
       const n = slide ? 8 : 1;
       for (let i = 1; i <= n; i++) {
         const k = n === 1 ? 1 : 1 - (1 - i / n) ** 3; // 缓出
-        await appWin.setPosition(
-          new PhysicalPosition(Math.round(p.x + (tx - p.x) * k), Math.round(p.y + (ty - p.y) * k)),
-        );
+        const x = Math.round(p.x + (tx - p.x) * k),
+          y = Math.round(p.y + (ty - p.y) * k);
+        if (stage.host) await stage.move([x + half, y + half]);
+        else await appWin.setPosition(new PhysicalPosition(x, y));
         if (i < n) await new Promise((r) => setTimeout(r, 30));
       }
     } finally {

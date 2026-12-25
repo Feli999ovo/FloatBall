@@ -2,6 +2,7 @@ import { closeShareView } from "./attach.js";
 import { closeSkillDraft } from "./handoff.js";
 import { glanceAt } from "./orb.js";
 import { closeFeedPermission } from "./selection.js";
+import { host } from "./stage.js";
 import { $, appWin, ask, S, T } from "./state.js";
 import { showView } from "./views.js";
 import { collapse } from "./window.js";
@@ -26,6 +27,7 @@ export function initWindowGlass() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && S.open) {
+      if (host) return void collapse();
       if (!$("#feedPermission").hidden) closeFeedPermission();
       else if (!$("#vShare").hidden) closeShareView();
       else if (!$("#vSkill").hidden) closeSkillDraft();

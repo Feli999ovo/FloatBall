@@ -251,6 +251,8 @@ pub fn capture_monitor(id: u32) -> Result<String, String> {
 #[derive(serde::Serialize, Debug)]
 pub struct SharePeek {
     pub sig: Vec<u8>,
+    /// Cells touched by our own pixels, including the triangle filter footprint.
+    pub mask: Vec<bool>,
     pub x: i32,
     pub y: i32,
     pub w: u32,
@@ -260,7 +262,7 @@ pub struct SharePeek {
 pub const PEEK_W: u32 = 32;
 pub const PEEK_H: u32 = 18;
 
-/// own：本程序自己的窗口（小球、共享胶囊，物理像素）。共享整个屏幕时它们一直在动（眼睛、光弧、计时），
+/// own：本程序自己的遮挡物（xcap 的屏幕坐标，macOS 是 point）。共享整个屏幕时它们一直在动（眼睛、光弧、计时），
 /// 先涂黑再比，不然画面永远「在变」
 pub fn peek(target: Target, own: &[(i32, i32, u32, u32)]) -> Result<SharePeek, String> {
     match target {
@@ -283,9 +285,29 @@ pub fn peek(target: Target, own: &[(i32, i32, u32, u32)]) -> Result<SharePeek, S
                 .into_iter()
                 .find(|m| m.id().ok() == Some(id))
                 .ok_or("找不到共享的屏幕")?;
-            let (x, y) = (monitor.x().unwrap_or(0), monitor.y().unwrap_or(0));
+            let scale = if cfg!(target_os = "macos") {
+                monitor.scale_factor().map_err(|e| e.to_string())? as f64
+            } else {
+                1.0
+            };
+            let shot = Rect {
+                x: monitor.x().map_err(|e| e.to_string())?,
+                y: monitor.y().map_err(|e| e.to_string())?,
+                w: monitor.width().map_err(|e| e.to_string())?,
+                h: monitor.height().map_err(|e| e.to_string())?,
+            };
+            let x = (shot.x as f64 * scale).round() as i32;
+            let y = (shot.y as f64 * scale).round() as i32;
             let img = monitor.capture_image().map_err(|e| e.to_string())?;
-            Ok(signature(img, x, y, own))
+            let mapped: Vec<_> = own
+                .iter()
+                .map(|&(ox, oy, w, h)| {
+                    let r =
+                        win_in_image(Rect { x: ox, y: oy, w, h }, shot, img.width(), img.height());
+                    (x + r.x, y + r.y, r.w, r.h)
+                })
+                .collect();
+            Ok(signature(img, x, y, &mapped))
         }
     }
 }
@@ -297,10 +319,29 @@ pub fn signature(
     own: &[(i32, i32, u32, u32)],
 ) -> SharePeek {
     let (w, h) = img.dimensions();
+    let mut mask = vec![false; (PEEK_W * PEEK_H) as usize];
     for &(ox, oy, ow, oh) in own {
         let (l, t) = ((ox - x).clamp(0, w as i32), (oy - y).clamp(0, h as i32));
         let r = (ox - x).saturating_add(ow as i32).clamp(0, w as i32);
         let b = (oy - y).saturating_add(oh as i32).clamp(0, h as i32);
+        if l >= r || t >= b {
+            continue;
+        }
+        let cell_w = w as f64 / PEEK_W as f64;
+        let cell_h = h as f64 / PEEK_H as f64;
+        for cy in 0..PEEK_H {
+            let y = (cy as f64 + 0.5) * cell_h;
+            for cx in 0..PEEK_W {
+                let x = (cx as f64 + 0.5) * cell_w;
+                if x + cell_w > l as f64
+                    && x - cell_w < r as f64
+                    && y + cell_h > t as f64
+                    && y - cell_h < b as f64
+                {
+                    mask[(cy * PEEK_W + cx) as usize] = true;
+                }
+            }
+        }
         for py in t..b {
             for px in l..r {
                 img.put_pixel(px as u32, py as u32, image::Rgba([0, 0, 0, 255]));
@@ -311,7 +352,14 @@ pub fn signature(
         .resize_exact(PEEK_W, PEEK_H, FilterType::Triangle)
         .to_luma8()
         .into_raw();
-    SharePeek { sig, x, y, w, h }
+    SharePeek {
+        sig,
+        mask,
+        x,
+        y,
+        w,
+        h,
+    }
 }
 
 pub fn capture_at(x: i32, y: i32) -> Result<String, String> {
@@ -442,6 +490,12 @@ pub struct Rect {
     pub h: u32,
 }
 
+impl AsRef<[Rect]> for Rect {
+    fn as_ref(&self) -> &[Rect] {
+        std::slice::from_ref(self)
+    }
+}
+
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 impl Rect {
     fn right(&self) -> i64 {
@@ -502,7 +556,7 @@ pub fn win_in_image(win: Rect, shot: Rect, iw: u32, ih: u32) -> Rect {
 /// 截图里窗口以外像素的指纹（FNV-1a）。win 是截图里的窗口矩形：小球自己在动（呼吸、眨眼），不能算进去。
 /// 只留低 53 位：前端的 number 能原样带回来
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-pub fn sig_outside(img: &image::RgbaImage, win: Rect) -> u64 {
+pub fn sig_outside(img: &image::RgbaImage, win: impl AsRef<[Rect]>) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |b: u8| {
         h ^= b as u64;
@@ -517,7 +571,7 @@ pub fn sig_outside(img: &image::RgbaImage, win: Rect) -> u64 {
         eat(b);
     }
     for (x, y, p) in img.enumerate_pixels() {
-        if win.contains(x as i32, y as i32) {
+        if win.as_ref().iter().any(|r| r.contains(x as i32, y as i32)) {
             continue;
         }
         for b in &p.0[..3] {
@@ -530,13 +584,18 @@ pub fn sig_outside(img: &image::RgbaImage, win: Rect) -> u64 {
 /// 窗口以外变了的像素（任一通道差超过 tol）占窗口以外像素的比例（0–1）；大小不同算全变。
 /// 透镜底图用它判断「桌面变了多少」：时钟秒数、光标旁的小提示这类零星变化不值得重截一次（重截时小球会从别人的录屏里消失约 50ms）
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-pub fn changed_outside(a: &image::RgbaImage, b: &image::RgbaImage, win: Rect, tol: u8) -> f64 {
+pub fn changed_outside(
+    a: &image::RgbaImage,
+    b: &image::RgbaImage,
+    win: impl AsRef<[Rect]>,
+    tol: u8,
+) -> f64 {
     if a.dimensions() != b.dimensions() {
         return 1.0;
     }
     let (mut changed, mut n) = (0u64, 0u64);
     for (x, y, p) in a.enumerate_pixels() {
-        if win.contains(x as i32, y as i32) {
+        if win.as_ref().iter().any(|r| r.contains(x as i32, y as i32)) {
             continue;
         }
         n += 1;
@@ -850,6 +909,11 @@ pub fn grab_shot(x: i32, y: i32) -> Result<GrabShot, String> {
         monitor.y().map_err(|e| e.to_string())?,
     );
     let scale = monitor.scale_factor().map(f64::from).unwrap_or(1.0);
+    #[cfg(target_os = "macos")]
+    let (mx, my) = (
+        (mx as f64 * scale).round() as i32,
+        (my as f64 * scale).round() as i32,
+    );
     let img = grab_image(&monitor)?;
     let own = std::process::id();
     let screen = (mx, my, img.width(), img.height());
@@ -871,7 +935,15 @@ pub fn grab_shot(x: i32, y: i32) -> Result<GrabShot, String> {
             {
                 return None;
             }
-            let (l, t, w, h) = to_logical(frame_of(w)?, screen, scale)?;
+            let frame = frame_of(w)?;
+            #[cfg(target_os = "macos")]
+            let frame = (
+                (frame.0 as f64 * scale).round() as i32,
+                (frame.1 as f64 * scale).round() as i32,
+                (frame.2 as f64 * scale).round() as u32,
+                (frame.3 as f64 * scale).round() as u32,
+            );
+            let (l, t, w, h) = to_logical(frame, screen, scale)?;
             Some(GrabWin { l, t, w, h, title })
         })
         .collect();

@@ -12,6 +12,7 @@ import { hv } from "./hover.js";
 import { mood } from "./orb.js";
 import { peekBox, showPeek } from "./peek.js";
 import { submitPrompt } from "./send.js";
+import * as stage from "./stage.js";
 import { appWin, invoke, LogicalPosition, LogicalSize, orb, S, T } from "./state.js";
 import { toast } from "./toast.js";
 import { monitorArea, winPos } from "./window.js";
@@ -249,7 +250,7 @@ export async function capStop(conv) {
 
 async function orbRect() {
   try {
-    const p = await winPos(),
+    const p = stage.host ? stage.viewport() : await winPos(),
       r = orb.getBoundingClientRect();
     return {
       l: p.x + r.left,
@@ -414,10 +415,11 @@ async function glance() {
 }
 
 /* ───────── 自动提问 ───────── */
-const differ = (a, b) => {
+export const differ = (a, b) => {
   if (!a || !b || a.length !== b.length) return 0;
   let n = 0;
-  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 12) n++;
+  // Either frame's occluded cells are excluded from both sides of this comparison.
+  for (let i = 0; i < a.length; i++) if (a[i] != null && b[i] != null && Math.abs(a[i] - b[i]) > 12) n++;
   return n;
 };
 export const CHANGED = 6; // 32×18 里有 6 格以上明显变了才算画面变了（光标闪、时钟跳一下不算）
@@ -449,20 +451,23 @@ async function probe() {
   const s = await appWin.scaleFactor().catch(() => 1);
   share.at = { x: (got.x + got.w / 2) / s, y: (got.y + got.h / 2) / s };
   const prev = share.last;
-  share.last = got.sig;
+  const now = got.sig.map((v, i) => (got.mask?.[i] ? null : v));
+  share.last = now;
   if (!share.base) {
-    share.base = got.sig;
+    share.base = now.slice();
     return;
   }
+  // Newly uncovered cells acquire a fresh baseline instead of remaining blind until the next question.
+  for (let i = 0; i < now.length; i++) if (now[i] == null || share.base[i] == null) share.base[i] = now[i];
   // 画面和上次比已经停稳（不在滚动、动画中途），又和上次自动提问时不一样：问一次
-  if (differ(prev, got.sig) >= CHANGED || differ(share.base, got.sig) < CHANGED) return;
+  if (differ(prev, now) >= CHANGED || differ(share.base, now) < CHANGED) return;
   if (Date.now() - (share.lastAuto || 0) < 5000 || conv.busy || S.sending) return;
   const limited = autoLimitReason(share);
   if (limited) {
     stopAutoForLimit(share, limited);
     return;
   }
-  share.base = got.sig;
+  share.base = now.slice();
   share.lastAuto = Date.now();
   autoAsk(conv, share);
 }

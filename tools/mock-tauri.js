@@ -572,6 +572,19 @@
           py = pr ? pr.y : null,
           on = false,
           t = t0;
+        const center =
+          st.layout &&
+          st.host &&
+          st.layout.orb.slice(0, 2).map((v, i) => st.host.origin[i] + (v + st.layout.orb[i + 2] / 2) * st.host.scale);
+        const shift = (dx, dy) => {
+          if (!center) {
+            st.pos = { x: st.pos.x + dx, y: st.pos.y + dy };
+            return;
+          }
+          center[0] += dx * 2;
+          center[1] += dy * 2;
+          window.__emit("stage:drag", center.slice());
+        };
         const mv = (e) => {
           const now = performance.now();
           if (st.dragManual) return;
@@ -586,11 +599,11 @@
             if (Math.hypot(dx, dy) <= 4) return;
             on = true;
             st.dragStarted = true;
-            st.pos = { x: st.pos.x + dx, y: st.pos.y + dy };
+            shift(dx, dy);
             window.__emit("orb-drag-start", { dx, dy, at: now - t0 });
           } else {
             if (!dx && !dy) return;
-            st.pos = { x: st.pos.x + dx, y: st.pos.y + dy };
+            shift(dx, dy);
             st.dragSteps++;
             window.__emit("orb-drag", { dx, dy, dt: Math.max(now - t, 1), at: now - t0 });
           }
@@ -679,7 +692,7 @@
       case "share_probe":
         (st.probes ||= []).push(a.target);
         if (st.probeError) throw st.probeError;
-        return { sig: (st.sig || []).slice(), x: 200, y: 100, w: 1200, h: 800 };
+        return { sig: (st.sig || []).slice(), mask: (st.mask || []).slice(), x: 200, y: 100, w: 1200, h: 800 };
       case "open_screen_privacy":
         st.screenPrivacyOpened = true;
         return null;
@@ -739,10 +752,50 @@
         st.cursorWatch = { on: a.on, sleeping: a.sleeping };
         (st.cursorWatchLog ||= []).push(st.cursorWatch);
         return null;
-      case "hit_region":
-        // 展开时只有卡片 + 胶囊那一段接鼠标（真机 SetWindowRgn）；测试里记下来看
-        st.hitRegion = { top: a.top, bottom: a.bottom };
+      case "stage_host": {
+        if (!window.__stageV2) return null;
+        if (a.center && a.generation !== st.host?.generation) return null;
+        if (st.host && !a.center) return st.host;
+        const side = (st.cfg.orb_size || 72) + 24;
+        const center = a.center || [st.pos.x * 2 + side, st.pos.y * 2 + side];
+        const screen = st.screens?.find(
+          (m) => center[0] >= m.x && center[1] >= m.y && center[0] < m.x + m.w && center[1] < m.y + m.h,
+        );
+        const monitor = screen ? [screen.x, screen.y] : [0, 0];
+        const work = screen ? [...monitor, screen.w, screen.h] : [0, 50, st.mon.w * 2, st.mon.h * 2 - 50];
+        const size = [Math.min(1712, work[2]), Math.min(1456, work[3])];
+        if (size[0] < 1040 || size[1] < 960) return null;
+        const y = center[1] - work[1] >= work[3] / 2 ? center[1] - size[1] + 256 : center[1] - 256;
+        const origin = [center[0] - size[0] / 2, y].map((v, i) =>
+          Math.max(work[i], Math.min(work[i] + work[i + 2] - size[i], v)),
+        );
+        st.host = { generation: (st.host?.generation || 0) + 1, center, origin, size, monitor, work, scale: 2 };
+        st.layout = null;
+        st.pos = { x: origin[0] / 2, y: origin[1] / 2 };
+        if (st.size.w !== size[0] / 2 || st.size.h !== size[1] / 2)
+          await win.setSize({ width: size[0] / 2, height: size[1] / 2 });
+        return st.host;
+      }
+      case "stage_hit":
+        if (a.frame) {
+          if (st.hitFails) throw new Error("mock region failure");
+          if (a.frame.generation !== st.host?.generation || a.frame.frame <= (st.layout?.frame || 0)) return false;
+          st.layout = a.frame;
+          return true;
+        }
+        if (st.host) return false;
+        st.hitRegion = { top: a.strip[0], bottom: a.strip[1] };
         (st.hitRegionLog ||= []).push(st.hitRegion);
+        return true;
+      case "stage_abort":
+        if (st.host && a.generation === st.host.generation) {
+          const side = (st.cfg.orb_size || 72) + 24;
+          st.pos = { x: st.host.center[0] / 2 - side / 2, y: st.host.center[1] / 2 - side / 2 };
+          st.host = st.layout = null;
+          window.__stageV2 = false;
+          await win.setSize({ width: side, height: side });
+          window.__emit("stage:reset");
+        }
         return null;
       case "cancel_chat":
         st.cancelled = a.id;
@@ -1224,10 +1277,12 @@
         workArea: { position: { x: 0, y: 50 }, size: { width: st.mon.w * 2, height: (st.mon.h - 25) * 2 } },
       };
     },
+    innerPosition: async () => ({ x: st.pos.x * 2, y: st.pos.y * 2 }),
     outerPosition: async () => ({ x: st.pos.x * 2, y: st.pos.y * 2 }),
     outerSize: async () => ({ width: st.size.w * 2, height: st.size.h * 2 }),
     scaleFactor: async () => 2,
     setSize: async (s) => {
+      st.resizeCount = (st.resizeCount || 0) + 1;
       st.size = { w: s.width, h: s.height };
       if (window.__resize) await window.__resize(s.width, s.height);
     },

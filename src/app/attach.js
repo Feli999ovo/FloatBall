@@ -7,6 +7,7 @@ import { feedLook, mood, swallowFx } from "./orb.js";
 import { hidePeek, peekBox, showPeek } from "./peek.js";
 import { send } from "./send.js";
 import { capStop, syncCap } from "./sharecap.js";
+import * as stage from "./stage.js";
 import { $, appWin, ask, invoke, listen, orb, S, T } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
@@ -98,6 +99,7 @@ export async function startGrab() {
   try {
     hidePeek().catch(() => {});
     if (S.open) await collapse();
+    if (stage.host) await stage.settled();
     await invoke("grab_start");
   } catch (e) {
     if (isScreenPermission(e)) await sharePermission();
@@ -308,12 +310,18 @@ function dropPos(p) {
 }
 
 async function onDrop(p) {
-  if (p.type === "enter" || p.type === "over") return feedOver(dropPos(p));
+  const pos = dropPos(p);
+  if (!stage.acceptsDrop(pos)) return feedLeave();
+  if (p.type === "enter" || p.type === "over") return feedOver(stage.local(pos));
   if (p.type === "leave") return feedLeave();
   if (p.type !== "drop") return;
   // 吞一口的动画和读文件一起开始；动画放完再把文件放进附件（读文件、附件、展开对话和以前一样）
+  const local = stage.local(pos);
+  // A native target can first become eligible at drop. Arm the same busy gate for
+  // this path too, so a duplicate WebView/OLE delivery cannot enqueue twice.
+  if (stage.host) feedOver(local);
   let opening;
-  const swallowed = feedSwallow(dropPos(p), new Promise((r) => (opening = r)));
+  const swallowed = feedSwallow(local, new Promise((r) => (opening = r)));
   if (!swallowed) return; // 正在吞上一个：重复的事件
   const read = [];
   for (const path of p.paths || []) {

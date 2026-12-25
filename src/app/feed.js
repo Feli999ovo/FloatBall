@@ -1,5 +1,6 @@
 import { hv, hvHide } from "./hover.js";
 import { mood } from "./orb.js";
+import * as stage from "./stage.js";
 import { $, appWin, body, LogicalPosition, LogicalSize, mutable, orb, PAD, S } from "./state.js";
 import { frame, winPos } from "./window.js";
 
@@ -27,7 +28,8 @@ let card, raf, ex, ey, box, growing, leaveT, moving;
 
 const center = () => {
   const r = orb.getBoundingClientRect();
-  return [r.left + r.width / 2, r.top + r.height / 2];
+  const c = stage.local({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+  return [c.x, c.y];
 };
 
 function tick() {
@@ -45,6 +47,7 @@ function tick() {
   orb.style.setProperty("--lx", ex.toFixed(2) + "px");
   orb.style.setProperty("--ly", ey.toFixed(2) + "px");
   card.style.transform = `translate(${fp.x - CW / 2}px,${fp.y - CH / 2}px) rotate(-8deg) scale(${near ? 1.1 : 1})`;
+  stage.schedule();
   raf = requestAnimationFrame(tick);
 }
 
@@ -83,6 +86,12 @@ async function grow() {
   if (box || S.open || mutable.morphing) return;
   if (hv.shown) await hvHide();
   if (!fp || S.open || mutable.morphing) return;
+  if (stage.host) {
+    box = { p: stage.ballPos() };
+    body.classList.add("feeding");
+    stage.schedule();
+    return;
+  }
   mutable.morphing = true;
   try {
     const p = await winPos(),
@@ -119,6 +128,11 @@ async function shrink() {
   if (!box) return;
   const { p } = box;
   box = null;
+  if (stage.host) {
+    unfeed();
+    stage.schedule();
+    return;
+  }
   mutable.morphing = true;
   try {
     // 1 藏着挪回原位、版面推回左上（窗口还是方块）
@@ -150,6 +164,7 @@ export function feedRestore(from) {
 // 文件进来 / 在窗口里移动（窗口里的 CSS 像素；拿不到位置就当在球的左下方）
 export function feedOver(pos) {
   clearTimeout(leaveT);
+  leaveT = 0;
   if (busy) return;
   if (!pos) {
     const [cx, cy] = center();
@@ -177,9 +192,11 @@ function endFeed() {
 }
 
 export function feedLeave() {
-  if (busy || !fp) return;
-  clearTimeout(leaveT);
-  leaveT = setTimeout(endFeed, LEAVE_MS);
+  if (busy || !fp || leaveT) return;
+  leaveT = setTimeout(() => {
+    leaveT = 0;
+    endFeed();
+  }, LEAVE_MS);
 }
 
 /* 放下：文件卡沿弧线飞进球心、在球里缩小消失 → 大口吞 → 消化、打嗝 → 恢复。动画全部放完（窗口也缩回）后返回。
@@ -187,6 +204,7 @@ export function feedLeave() {
    正在吞上一个时又来一次 drop（重复的事件）返回 null，调用方忽略它 */
 export function feedSwallow(pos, willOpen) {
   clearTimeout(leaveT);
+  leaveT = 0;
   if (busy) return null;
   if (!fp || !orb.classList.contains("s-feed")) return endFeed();
   busy = true;

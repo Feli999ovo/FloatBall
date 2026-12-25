@@ -3,9 +3,10 @@ import { updateEmpty } from "./conversation.js";
 import { screenCheck } from "./monitors.js";
 import { mood } from "./orb.js";
 import { showPeek } from "./peek.js";
+import { initStage } from "./stage.js";
 import { body, invoke, jslog, mutable, S } from "./state.js";
 import { toast } from "./toast.js";
-import { settle } from "./window.js";
+import { settle, stageCard, syncHover } from "./window.js";
 
 function showConfigNotice(msg) {
   let shownOpen = false;
@@ -49,7 +50,7 @@ export function initStartup() {
         await new Promise((r) => setTimeout(r, 200));
       }
     }
-    applyLook();
+    await initStage(applyLook, stageCard, syncHover);
     updateEmpty();
     mood("idle");
     settle(); // 上次贴着边：重新压平

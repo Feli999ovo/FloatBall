@@ -129,7 +129,7 @@ export const commands = {
 	captureScreen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_screen", undefined, options),
 	captureWindow: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_window", undefined, options),
 	/**
-	 *  截屏提问：截下鼠标所在的整块屏幕（小球不在图里，用来裁），铺满屏幕的「grab」窗口压暗屏幕让用户框选（单击窗口截整个窗口），
+	 *  截屏提问：按球心选屏（小球不在图里，用来裁），铺满屏幕的「grab」窗口压暗屏幕让用户框选（单击窗口截整个窗口），
 	 *  球照原型留在遮罩下面一起变暗。Windows 先露出窗口、截图随后垫上（grab_start_live）；其他系统先截好再露出（grab_start_shot）。
 	 *  页面准备好后调 grab_shown 才露出窗口；选好调 grab_fly（缩略图飞向小球）再调 grab_finish，Esc / 右键调 grab_cancel。
 	 */
@@ -199,12 +199,9 @@ export const commands = {
 	testMcpServer: (server: McpServer_Deserialize, old: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_mcp_server", { server, old }, options),
 	/**  小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢） */
 	cursorWatch: (on: boolean, sleeping: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("cursor_watch", { on, sleeping }, options),
-	/**
-	 *  展开时窗口按卡片能长到的最高留好，卡片在里面随内容长高；只有 top..bottom 这一段（逻辑像素，整宽）接鼠标，
-	 *  卡片上下多出来的透明部分让给后面的窗口（点击、滚轮落到桌面上）。bottom <= top：整个窗口都接（收起时）。
-	 *  只有 Windows 做（SetWindowRgn）；别的平台不改，整个窗口照旧接鼠标
-	 */
-	hitRegion: (top: number | null, bottom: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("hit_region", { top, bottom }, options),
+	stageHost: (generation: number | null, center: [number, number] | null, options?: InvokeOptions) => __TAURI_INVOKE<Host | null>("stage_host", { generation, center }, options),
+	stageHit: (frame: Frame_Deserialize | null, strip: [(number | null), (number | null)] | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("stage_hit", { frame, strip }, options),
+	stageAbort: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("stage_abort", { generation }, options),
 };
 
 /* Types */
@@ -461,6 +458,38 @@ export type Found = {
 	bin: string,
 	/**  打开时就能带上交接说明；false = 打开后要粘贴一次 */
 	direct: boolean,
+};
+
+export type Frame = Frame_Serialize | Frame_Deserialize;
+
+export type Frame_Deserialize = {
+	generation: number,
+	frame: number,
+	orb: Shape,
+	card?: Shape | null,
+	visible: Shape[],
+	hit: Shape[],
+	drops: Shape[],
+};
+
+export type Frame_Serialize = {
+	generation: number,
+	frame: number,
+	orb: Shape,
+	card: Shape | null,
+	visible: Shape[],
+	hit: Shape[],
+	drops: Shape[],
+};
+
+export type Host = {
+	generation: number,
+	origin: [number, number],
+	size: [number, number],
+	monitor: [number, number],
+	work: [number, number, number, number],
+	scale: number | null,
+	center: [number, number],
 };
 
 /**  悬停快捷入口（原型的 hoverEntries）。order 里 show 的前 4 个按顺序排开 */
@@ -866,12 +895,17 @@ export type Sel_Serialize = {
 	apps: string[],
 };
 
+/**  Logical client x, y, width, height, corner radius. */
+export type Shape = [number | null, number | null, number | null, number | null, number | null];
+
 /**
  *  自动提问用：看一眼共享的内容，缩成 PEEK_W×PEEK_H 的灰度（不编码、不保存、不外传），
  *  前端拿两次的差别判断画面变没变。x、y、w、h 是被看的窗口 / 屏幕在桌面上的位置（物理像素），眼睛瞥向它。
  */
 export type SharePeek = {
 	sig: number[],
+	/**  Cells touched by our own pixels, including the triangle filter footprint. */
+	mask: boolean[],
 	x: number,
 	y: number,
 	w: number,

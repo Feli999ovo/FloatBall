@@ -114,6 +114,22 @@ mod win {
             Pos { x: p.x, y: p.y }
         }
 
+        fn feedback(
+            &self,
+            pt: &POINTL,
+            effect: *mut DROPEFFECT,
+            (ok, ev): (bool, Option<DropEvent>),
+        ) {
+            let inside = crate::stage::accepts_drop(pt.x, pt.y);
+            set_effect(effect, ok && inside);
+            // Keep the OLE session alive: the pointer can re-enter a valid target.
+            self.send(if inside {
+                ev
+            } else {
+                ev.map(|_| DropEvent::Leave)
+            });
+        }
+
         fn send(&self, ev: Option<DropEvent>) {
             if let Some(ev) = ev {
                 let _ = self.app.emit_to("main", "filedrop", ev);
@@ -165,9 +181,8 @@ mod win {
             pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows62::core::Result<()> {
-            let (ok, ev) = self.gate.borrow_mut().enter(files(data), self.client(pt));
-            set_effect(effect, ok);
-            self.send(ev);
+            let result = self.gate.borrow_mut().enter(files(data), self.client(pt));
+            self.feedback(pt, effect, result);
             Ok(())
         }
 
@@ -177,9 +192,8 @@ mod win {
             pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows62::core::Result<()> {
-            let (ok, ev) = self.gate.borrow().over(self.client(pt));
-            set_effect(effect, ok);
-            self.send(ev);
+            let result = self.gate.borrow().over(self.client(pt));
+            self.feedback(pt, effect, result);
             Ok(())
         }
 
@@ -196,9 +210,8 @@ mod win {
             pt: &POINTL,
             effect: *mut DROPEFFECT,
         ) -> windows62::core::Result<()> {
-            let (ok, ev) = self.gate.borrow_mut().drop(files(data), self.client(pt));
-            set_effect(effect, ok);
-            self.send(ev);
+            let result = self.gate.borrow_mut().drop(files(data), self.client(pt));
+            self.feedback(pt, effect, result);
             Ok(())
         }
     }

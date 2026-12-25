@@ -7,7 +7,7 @@ use crate::orb_drag::{hover_gap, Motion};
 use serde::Serialize;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 /// 原型：指针离球边 300px 以内才有反应；再多留 60px，进入范围前就已经是高频
 pub const NEAR: f64 = 300.0 + 60.0;
@@ -324,7 +324,11 @@ fn run<R: Runtime>(app: AppHandle<R>) {
         }
         let w = *WATCH.lock().unwrap();
         let hover = b.area.filter(|_| cfg!(windows));
-        let needed = w.on || motion.active() || hover.is_some();
+        #[cfg(target_os = "macos")]
+        let passthrough = crate::stage::watching();
+        #[cfg(not(target_os = "macos"))]
+        let passthrough = false;
+        let needed = w.on || motion.active() || hover.is_some() || passthrough;
         seq += 1;
         let sample = if needed {
             src.sample(&app, seq, layout)
@@ -332,6 +336,8 @@ fn run<R: Runtime>(app: AppHandle<R>) {
             None
         };
         let Some(s) = sample else {
+            #[cfg(target_os = "macos")]
+            crate::stage::pointer(&app, None, false);
             #[cfg(windows)]
             {
                 fine = None;
@@ -363,7 +369,7 @@ fn run<R: Runtime>(app: AppHandle<R>) {
         if let Some((x, y)) = out.target {
             if !app
                 .get_webview_window("main")
-                .is_some_and(|win| win.set_position(PhysicalPosition::new(x, y)).is_ok())
+                .is_some_and(|win| crate::stage::move_drag(&win, x, y, s.scale))
             {
                 motion.reset();
                 let _ = app.emit_to("main", "orb-drag-cancel", ());
@@ -384,8 +390,17 @@ fn run<R: Runtime>(app: AppHandle<R>) {
         if let Some(h) = out.hover {
             let _ = app.emit_to("main", "orb-hover", h);
         }
+        #[cfg(target_os = "macos")]
+        crate::stage::pointer(&app, Some(s.cursor), motion.active());
         let gap = b.area.map(|a| hover_gap(s.cursor, s.win, s.scale, a));
         let mut next = interval(&motion, gap.filter(|_| hover.is_some()), w.sleeping);
+        if passthrough && !motion.active() {
+            next = Some(if w.sleeping {
+                SLEEP_POLL
+            } else {
+                Duration::from_millis(16)
+            });
+        }
         if w.on && !motion.active() {
             let near = gap.map_or_else(
                 || {
@@ -569,6 +584,12 @@ impl Source {
             }
         }
         let c = app.cursor_position().ok()?;
+        // Tao converts AppKit's bottom-left origin to top-left and scales the pointer
+        // by the primary monitor; window coordinates use the window's backing scale.
+        #[cfg(target_os = "macos")]
+        let c = c
+            .to_logical::<f64>(w.primary_monitor().ok()??.scale_factor())
+            .to_physical::<f64>(w.scale_factor().ok()?);
         let p = w.inner_position().ok()?;
         let z = w.inner_size().ok()?;
         Some(Sample {
