@@ -86,10 +86,12 @@
       this.onmessage = () => {};
     }
   }
+  // st.replyText：测试里换成别的回答（比如审计假模型那段短回答）
   const reply = (q) =>
     q.includes("错误")
       ? null
-      : "好的，这是**三个要点**：\n\n1. 先把窗口做成透明置顶\n2. 再接上 `chat/completions` 流式接口\n3. 最后加托盘和快捷键\n\n```rust\nfn main() {\n    floatball_lib::run()\n}\n```\n\n需要的话我可以继续展开。";
+      : st.replyText ||
+        "好的，这是**三个要点**：\n\n1. 先把窗口做成透明置顶\n2. 再接上 `chat/completions` 流式接口\n3. 最后加托盘和快捷键\n\n```rust\nfn main() {\n    floatball_lib::run()\n}\n```\n\n需要的话我可以继续展开。";
   const cur = () => st.cfg.models.find((m) => m.id === st.cfg.default_model);
   const view = () => {
     const m = cur(),
@@ -206,14 +208,58 @@
           const at = list.findIndex((s) => s.id === skill.id);
           if (at < 0) throw new Error("这个技能已被删除");
           list[at] = skill;
+          // 和 Rust 一样：用过几次、上次、来源由程序记
+          skill.uses = list[at].uses || 0;
+          skill.last = list[at].last || null;
+          skill.src = list[at].src || skill.src;
+          list[at] = skill;
         } else {
           let n = 1;
           while (list.some((s) => s.id === "sk" + n)) n++;
-          list.push({ ...skill, id: "sk" + n });
+          skill.id = "sk" + n;
+          skill.uses = 0;
+          skill.last = null;
+          list.push(skill);
+          // 新建的技能默认所有 Agent 都会
+          st.cfg.agents.forEach((g) => (g.skills ||= []).push(skill.id));
         }
+        setTimeout(() => window.__emit("skills:changed"), 0);
+        return skill.id;
+      }
+      case "set_skill_agents": {
+        if (!st.cfg.agents.some((g) => a.agents.includes(g.id))) throw "至少留一个 Agent";
+        st.cfg.agents.forEach((g) => {
+          g.skills = (g.skills || []).filter((id) => id !== a.id);
+          if (a.agents.includes(g.id)) g.skills.push(a.id);
+        });
+        st.skillAgents = a;
         setTimeout(() => window.__emit("skills:changed"), 0);
         return null;
       }
+      case "skill_file_put": {
+        const n = (st.skFiles = (st.skFiles || 0) + 1);
+        const size = atob(a.data).length;
+        const kind = /\.(py|sh|js|ps1|bat)$/i.test(a.name) ? "script" : /模板|template/i.test(a.name) ? "tpl" : "ex";
+        (st.putFiles ||= []).push(a.name);
+        return { key: `f${n}/${a.name}`, name: a.name, kind, size };
+      }
+      case "open_skills":
+        st.skillsOpened = (st.skillsOpened || 0) + 1;
+        st.skillsId = (a && a.id) || null;
+        return null;
+      case "skills_goto": {
+        const g = st.skillsGoto || null;
+        st.skillsGoto = null;
+        return g;
+      }
+      case "skills_backdrop": {
+        const b = st.skillsBd || null;
+        st.skillsBd = null;
+        return b;
+      }
+      case "skill_try":
+        st.skillTry = a.name;
+        return null;
       case "delete_skill":
         st.cfg.skills = (st.cfg.skills || []).filter((s) => s.id !== a.id);
         st.cfg.agents.forEach((g) => {
@@ -574,18 +620,48 @@
       case "backdrop":
         st.backdropArgs = a;
         return (typeof st.backdrop === "function" ? st.backdrop(a) : st.backdrop) || null;
+      // 小球透镜的底图：st.lens 是 { url, sig } 或按参数返回它的函数；没设就是拿不到（前端用原型的纯色底）
+      case "lens_backdrop": {
+        (st.lensArgs ||= []).push(a);
+        const r = typeof st.lens === "function" ? st.lens(a) : st.lens;
+        if (!r) return null;
+        if (a.knownSig != null && a.knownSig === r.sig)
+          return { url: null, x: a.x, y: a.y, w: a.w, h: a.h, sig: r.sig };
+        return { x: a.x, y: a.y, w: a.w, h: a.h, ...r };
+      }
       case "show_context_menu":
         st.menuShown = true;
         st.menuSharing = !!a.sharing;
+        st.menuOrb = a.orb || null;
         return null;
       case "ctx_act":
         (st.ctxActs ||= []).push(a.id);
+        return null;
+      case "ctx_prefetch":
+        st.ctxPrefetch = (st.ctxPrefetch || 0) + 1;
         return null;
       case "capture_screen":
         return image;
       case "capture_window":
         if (st.captureError) throw st.captureError;
         return image;
+      // 截屏提问的选区窗口：小球这边只记下开始了；测试用 __emit("grab:done", …) 模拟选好。选区页面那边记下选了什么
+      case "grab_start":
+        if (st.captureError) throw st.captureError;
+        st.grabStarted = (st.grabStarted || 0) + 1;
+        return null;
+      case "grab_shown":
+        st.grabShown = (st.grabShown || 0) + 1;
+        return null;
+      case "grab_fly":
+        st.grabFly = { ...a };
+        return image;
+      case "grab_finish":
+        st.grabDone = { ...a };
+        return null;
+      case "grab_cancel":
+        st.grabCancel = (st.grabCancel || 0) + 1;
+        return null;
       case "share_sources":
         if (st.captureError) throw st.captureError;
         return [
@@ -600,6 +676,10 @@
           });
         if (st.captureError) throw st.captureError;
         return view().lead_vision ? image : null;
+      case "share_probe":
+        (st.probes ||= []).push(a.target);
+        if (st.probeError) throw st.probeError;
+        return { sig: (st.sig || []).slice(), x: 200, y: 100, w: 1200, h: 800 };
       case "open_screen_privacy":
         st.screenPrivacyOpened = true;
         return null;
@@ -654,6 +734,16 @@
         for (const list of Object.values(st.changesByTask || {}))
           for (const c of list) if (c.id === a.id) c.status = "undone";
         return true;
+      case "cursor_watch":
+        // 小球眼睛跟随：真机上 Rust 端开始 / 停止读全局光标；测试里用 __emit("orb:cursor", …) 假装光标动了
+        st.cursorWatch = { on: a.on, sleeping: a.sleeping };
+        (st.cursorWatchLog ||= []).push(st.cursorWatch);
+        return null;
+      case "hit_region":
+        // 展开时只有卡片 + 胶囊那一段接鼠标（真机 SetWindowRgn）；测试里记下来看
+        st.hitRegion = { top: a.top, bottom: a.bottom };
+        (st.hitRegionLog ||= []).push(st.hitRegion);
+        return null;
       case "cancel_chat":
         st.cancelled = a.id;
         return null;
@@ -1096,7 +1186,9 @@
               ch.onmessage({ type: "delta", text: parts[i++] });
               setTimeout(tick, st.slow ? 200 : 15);
             } else {
-              ch.onmessage({ type: "usage", prompt: 120, completion: 64 });
+              const u = st.mockUsage || { prompt: 120, completion: 64 };
+              ch.onmessage({ type: "usage", prompt: u.prompt ?? 120, completion: u.completion ?? 64 });
+              if ("mockCost" in st) ch.onmessage({ type: "cost", amount: st.mockCost });
               ch.onmessage({ type: "done" });
             }
           },
@@ -1146,6 +1238,11 @@
     setFocus: async () => {
       st.focused = true;
     },
+    isVisible: async () => st.visible !== false,
+    show: async () => {
+      st.visible = true;
+      st.shown = (st.shown || 0) + 1;
+    },
     startDragging: async () => {
       st.dragStarted = true;
     },
@@ -1164,6 +1261,30 @@
     },
     // 与真实 @tauri-apps/api 一致：currentMonitor 是 window 模块的函数，不是窗口对象的方法
     window: {
+      // 别的窗口（共享控制胶囊 sharecap）：只记下被摆到哪、显没显示
+      Window: {
+        getByLabel: async (label) => {
+          const w = ((st.wins ||= {})[label] ||= { shown: false, pos: null, size: null, log: [] });
+          return {
+            setSize: async (s) => {
+              w.size = { w: s.width, h: s.height };
+              w.log.push(["size", s.width, s.height]);
+            },
+            setPosition: async (p) => {
+              w.pos = { x: p.x, y: p.y };
+              w.log.push(["pos", p.x, p.y]);
+            },
+            show: async () => {
+              w.shown = true;
+              w.log.push(["show"]);
+            },
+            hide: async () => {
+              w.shown = false;
+              w.log.push(["hide"]);
+            },
+          };
+        },
+      },
       getCurrentWindow: () => win,
       currentMonitor: () => (st.monitorFails ? Promise.reject(new Error("no monitor")) : win._mon()),
     },

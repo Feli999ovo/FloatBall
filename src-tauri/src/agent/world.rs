@@ -3,6 +3,9 @@ use super::*;
 pub struct RealWorld {
     pub remember: Box<dyn Fn(Allow) + Send + Sync>,
     pub memory: Option<Box<dyn MemoryStore>>,
+    pub skill_used: Box<dyn Fn(&str) + Send + Sync>,
+    /// 技能附带文件目录（数据目录下的「技能文件」）
+    pub skill_files: PathBuf,
 }
 
 /// 网页 → 纯文字：去掉 script/style 和标签，合并空白，最多 TEXT_LIMIT（8000）字
@@ -166,6 +169,21 @@ impl World for RealWorld {
 
     fn remember(&self, a: Allow) {
         (self.remember)(a)
+    }
+    fn skill_used(&self, id: &str) {
+        (self.skill_used)(id)
+    }
+    fn skill_file(&self, key: &str) -> Result<String, String> {
+        if !crate::config::skill_file_key_ok(key) {
+            return Err("读不到附带文件".into());
+        }
+        let bytes =
+            std::fs::read(self.skill_files.join(key)).map_err(|_| "附带文件不见了".to_string())?;
+        let text = String::from_utf8_lossy(&bytes);
+        if text.chars().filter(|c| *c == '\u{fffd}').count() > 8 {
+            return Err("这个附带文件不是文字，读不了".into());
+        }
+        Ok(short(&text, tools::TEXT_LIMIT))
     }
     fn memory_store(&self) -> Option<&dyn MemoryStore> {
         self.memory.as_deref()

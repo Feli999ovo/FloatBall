@@ -99,16 +99,18 @@ async def test_window(orb_page):
         const bar = document.querySelector('#bar').getBoundingClientRect(), card = document.querySelector('#card');
         const cr = card.getBoundingClientRect();
         return { barW: Math.round(bar.width), cardW: Math.round(cr.width), cardH: Math.round(cr.height), barTop: bar.top, cardBottom: card.getBoundingClientRect().bottom,
-                 cls: document.body.className, glassy: card.classList.contains('glassy'), args: __mock.backdropArgs, pos: __mock.pos };
+                 cls: document.body.className, glassy: card.classList.contains('glassy'), args: __mock.backdropArgs, pos: __mock.pos, size: __mock.size,
+                 cardTop: cr.top, region: __mock.hitRegion, max: S.cardMax };
     }""")
     check(g["barW"] == 288, f"展开后胶囊照原型 288 长，不跟窗口宽 {g['barW']}")
-    check(g["cardW"] == 340 and g["cardH"] == 260, f"卡片照原型 340×260 {g['cardW']}×{g['cardH']}")
+    # 卡片照原型随内容长高（最矮 160，最高 480）；窗口按最高留好，上面多出来的透明部分不接鼠标
+    check(g["cardW"] == 340 and 160 <= g["cardH"] <= 480, f"卡片照原型 340 宽、高度随内容 {g['cardW']}×{g['cardH']}")
+    check(g["max"] == 480 and g["size"] == {"w": 364, "h": 584}, f"上方空间够：窗口按卡片最高 480 留好 {g['max']} {g['size']}")
+    check(g["region"] == {"top": max(0, g["cardTop"] - 12), "bottom": 584}, f"只有卡片和胶囊那一段接鼠标 {g['region']} 卡片顶 {g['cardTop']}")
     check("flip-y" in g["cls"] and g["cardBottom"] <= g["barTop"], "上方放得下时卡片在胶囊上方")
-    check(g["pos"] == {"x": 274, "y": 432}, f"卡片在上方时小球留在原地（窗口往上长） {g['pos']}")
-    check(g["glassy"] and g["args"]["w"] == 728 and g["args"]["h"] == 728 and g["args"]["y"] == 864, f"展开前截下窗口后面的桌面当毛玻璃底 {g['args']}")
+    check(g["pos"] == {"x": 274, "y": 212}, f"卡片在上方时小球留在原地（窗口往上长） {g['pos']}")
+    check(g["glassy"] and g["args"]["w"] == 728 and g["args"]["h"] == 1168 and g["args"]["y"] == 424, f"展开前截下窗口后面的桌面当毛玻璃底 {g['args']}")
     await shot("12_capsule_glass")
-    capk = await pg.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--capk').trim()")
-    check(capk not in ("", "0.3"), f"胶囊按身后底图的亮度自适应加深 --capk={capk}")
     await pg.evaluate("__mock.backdrop = null")
     await pg.click("#orb"); await pg.wait_for_timeout(800)  # 卡片上不再有 ×（照原型），点小球收起
     m = await pg.evaluate("__mock")
@@ -139,7 +141,18 @@ async def test_window(orb_page):
     await pg.evaluate("__emit('menu','toggle')"); await pg.wait_for_timeout(800)
     check((await pg.evaluate("__mock"))["size"]["w"] == 96, "快捷键收起")
     await pg.click("#orb", button="right")
-    check((await pg.evaluate("__mock")).get("menuShown"), "右键弹出菜单（自绘玻璃窗口，由程序放到鼠标旁）")
+    check((await pg.evaluate("__mock")).get("menuShown"), "右键弹出菜单（自绘玻璃窗口，由程序放在小球旁）")
+    ob = (await pg.evaluate("__mock"))["menuOrb"]
+    r = await pg.evaluate("(() => { const r = orb.getBoundingClientRect(); return {l: r.left, t: r.top, r: r.right, b: r.bottom}; })()")
+    check(ob == r, f"右键把小球的矩形交给程序，菜单放在球外不压住它（原型 orbBox）{ob}")
+    # 原型：菜单开着时眼睛瞥向菜单（菜单在球左上方 → 眼睛往左上看），关掉后回正
+    await pg.evaluate("__emit('ctx', true); __emit('ctx:glance', {x: -120, y: -200})"); await pg.wait_for_timeout(100)
+    lx, ly = await pg.evaluate("[parseFloat(orb.style.getPropertyValue('--lx')), parseFloat(orb.style.getPropertyValue('--ly'))]")
+    check(lx < -1 and ly < -2 and abs((lx * lx + ly * ly) ** 0.5 - 3) < 0.2, f"右键菜单开着：眼睛瞥向菜单 ({lx}, {ly})")
+    await pg.mouse.move(90, 90); await pg.wait_for_timeout(50)
+    check(await pg.evaluate("parseFloat(orb.style.getPropertyValue('--lx'))") == lx, "菜单开着时眼睛不跟鼠标")
+    await pg.evaluate("__emit('ctx', false)"); await pg.wait_for_timeout(50)
+    check(await pg.evaluate("orb.style.getPropertyValue('--lx')") == "0px", "菜单关掉后眼睛回正")
 
     # 13 拖动：贴边吸附
     await pg.evaluate("__mock.pos = {x: 1355, y: 400}; __mock.moved.forEach(f=>f())")

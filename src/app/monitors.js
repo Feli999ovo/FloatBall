@@ -1,12 +1,11 @@
 import { applyLook } from "./appearance.js";
 import { captureAsk, toggleShare } from "./attach.js";
 import { newChat, newTmpChat, updateEmpty } from "./conversation.js";
-import { hoOpen } from "./handoff.js";
 import { hv } from "./hover.js";
 import { mood } from "./orb.js";
 import { peekBox } from "./peek.js";
 import { rtRefresh } from "./routines.js";
-import { $, appWin, invoke, jslog, listen, mutable, orb, PhysicalPosition, S } from "./state.js";
+import { $, appWin, ask, invoke, jslog, listen, mutable, orb, PhysicalPosition, S } from "./state.js";
 import { renderTasks } from "./tasks.js";
 import { collapse, expand, gliding, press, setDock, settle, toggle } from "./window.js";
 
@@ -99,6 +98,15 @@ export function initMonitors() {
     if (was !== S.cfg.auto_dock + "|" + S.cfg.orb_size && !S.open) setTimeout(settle, 60);
     if (S.cfg.screen === "main") setTimeout(() => screenCheck(), 120);
   });
+  // 技能库「在对话里试试」：展开对话，输入框里带上这个技能（程序没有原型的「/」调用，改成写明用哪个技能，由你补完再发）
+  listen("skill:try", async ({ payload }) => {
+    newChat();
+    await expand("chat");
+    ask.value = `用技能「${payload}」：`;
+    ask.dispatchEvent(new Event("input", { bubbles: true }));
+    ask.focus();
+    ask.setSelectionRange(ask.value.length, ask.value.length);
+  });
   listen("menu", async ({ payload }) => {
     switch (payload) {
       case "toggle":
@@ -129,13 +137,18 @@ export function initMonitors() {
       case "tasks":
         expand("task");
         break;
-      case "handoff":
-        await expand("chat");
-        hoOpen();
-        break;
       case "routines":
         await expand("task");
-        $("#routineHead").scrollIntoView({ block: "start" });
+        // 原型只切到任务页、不滚动。真机上 expand 返回时网页视口可能还是小球大小（#tasks 只有几十像素高），
+        // 这时滚到组标题会把顶上的 Agents 头像条滚出去、窗口长大后也回不来：等 #tasks 有了卡片高度，
+        // 从顶上开始，组标题确实在可见区域下面时才滚
+        for (let i = 0; $("#tasks").clientHeight < 120 && i < 30; i++) await new Promise((r) => setTimeout(r, 20));
+        $("#tasks").scrollTop = 0;
+        $("#routineHead").scrollIntoView({ block: "nearest" });
+        // 审计第一、二轮真机上任务页没有 Agents 头像条（配了 4 个 Agent），浏览器里复现不了：记一行查原因
+        jslog(
+          `定时任务：Agents ${((S.cfg && S.cfg.agents) || []).length} 个，头像条 ${!!$("#tasks .x-ags")}，任务区高 ${$("#tasks").clientHeight}，滚动 ${$("#tasks").scrollTop}`,
+        );
         break;
       case "sleep": {
         const wake = orb.classList.contains("s-sleep");

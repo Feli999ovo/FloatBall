@@ -72,6 +72,12 @@ pub trait World: Send + Sync {
     /// 把总是允许存进设置
     fn remember(&self, a: Allow);
     fn memory_store(&self) -> Option<&dyn MemoryStore>;
+    /// Agent 读了一次这个技能（技能库里的「用过 N 次 · 上次」）
+    fn skill_used(&self, _id: &str) {}
+    /// 技能附带文件的内容（文字；太长截断）
+    fn skill_file(&self, _key: &str) -> Result<String, String> {
+        Err("读不到附带文件".into())
+    }
 }
 
 pub trait MemoryStore: Send + Sync {

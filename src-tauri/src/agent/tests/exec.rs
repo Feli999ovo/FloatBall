@@ -142,6 +142,7 @@ fn read_skill_returns_steps_only_for_assigned_skills() {
                     name: name.into(),
                     when: when.into(),
                     steps: steps.into(),
+                    ..Default::default()
                 })
                 .unwrap();
             }

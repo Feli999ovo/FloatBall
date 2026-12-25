@@ -5,13 +5,28 @@ async def test_menu_actions(orb_page):
     pg, shot, errs = orb_page
     await enable_model(pg)
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(300)
-    await pg.evaluate("__emit('menu', 'handoff')"); await pg.wait_for_timeout(1000)
-    check(await pg.is_visible("#vHo") and not await pg.is_visible("#vChat"), "右键「交给终端」：从收起状态展开后显示交接面板")
+    # 「交给终端」照原型不在右键菜单里，在对话卡片标题栏的「⋯」里
+    await pg.evaluate("__emit('menu', 'new_chat')"); await pg.wait_for_timeout(1000)
+    await pg.click("#moreBtn"); await pg.wait_for_timeout(200)
+    await pg.click("#moreDd [data-cm=ho]"); await pg.wait_for_timeout(300)
+    check(await pg.is_visible("#vHo") and not await pg.is_visible("#vChat"), "「⋯」→ 交给终端：显示交接面板")
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(300)
+    # 技能库「在对话里试试」：展开对话，输入框里写好用哪个技能
+    await pg.evaluate("__emit('skill:try', '周报写法')"); await pg.wait_for_timeout(1000)
+    check(await pg.is_visible("#vChat") and await pg.input_value("#ask") == "用技能「周报写法」：" and await pg.evaluate("document.activeElement.id") == "ask", "技能库「在对话里试试」：展开对话，输入框带上技能")
+    await pg.fill("#ask", "")
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(300)
+    # 配了多个 Agent：任务页顶上有 Agents 头像条，右键「定时任务」不能把它滚出去（原型只切页不滚动）
+    await pg.evaluate("""() => { const L = __mock.cfg.agents[0]; __mock._ag = __mock.cfg.agents;
+        __mock.cfg.agents = [L, ...[['research','研究员'],['organize','整理员'],['writer','写手']].map(([id, name]) => ({ ...L, id, name, role: '' }))]; __emit('config'); }""")
+    await pg.wait_for_timeout(200)
     await pg.evaluate("__emit('menu', 'routines')"); await pg.wait_for_timeout(1000)
+    a = await pg.evaluate("(() => { const r = document.querySelector('#tasks .x-ags'), t = document.querySelector('#tasks').getBoundingClientRect(); if (!r) return null; const b = r.getBoundingClientRect(); return [b.top, b.bottom, t.top, t.bottom, r.querySelectorAll('.x-ag').length]; })()")
+    check(a is not None and a[0] >= a[2] - 1 and a[1] <= a[3] + 1 and a[4] == 3, f"右键「定时任务」：Agents 头像条在可见区域 {a}")
     g = await pg.evaluate("(() => { const h = document.querySelector('#routineHead').getBoundingClientRect(), t = document.querySelector('#tasks').getBoundingClientRect(); return [h.top, h.bottom, t.top, t.bottom]; })()")
     check(await pg.is_visible("#vTask") and await pg.inner_text("#routineHead") == "定时任务" and g[0] >= g[2] - 1 and g[1] <= g[3] + 1, f"右键「定时任务」：任务页展开，组标题在可见区域 {g}")
     await shot("14b_ctx_routines")
+    await pg.evaluate("__mock.cfg.agents = __mock._ag; __emit('config')"); await pg.wait_for_timeout(200)
     await pg.evaluate("__emit('menu', 'sleep')"); await pg.wait_for_timeout(1000)
     check(await pg.evaluate("document.body.classList.contains('collapsed') && document.querySelector('#orb').classList.contains('s-sleep')"), "右键「睡眠」：先收起卡片，收起动画结束后仍是睡眠表情")
     await shot("14c_ctx_sleep")

@@ -175,10 +175,17 @@ export function initHandoff() {
     if (save.disabled) return;
     save.disabled = true;
     try {
-      const skill = { name: $("#skillName").value, when: $("#skillWhen").value, steps: $("#skillSteps").value };
-      await invoke("save_skill", { skill });
+      const skill = {
+        name: $("#skillName").value,
+        when: $("#skillWhen").value,
+        steps: $("#skillSteps").value,
+        src: "chat",
+      };
+      const id = await invoke("save_skill", { skill });
       if (skillButton === button && !$("#vSkill").hidden) closeSkillDraft();
       toast("已存为技能");
+      // 原型：存好后打开技能库，选中这一条，可以接着细改
+      invoke("open_skills", { id }).catch(() => {});
     } catch (err) {
       toastErr(err);
     } finally {

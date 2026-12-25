@@ -19,6 +19,243 @@ pub async fn backdrop(px: i32, py: i32, x: i32, y: i32, w: u32, h: u32) -> Optio
     }
 }
 
+/// 小球透镜的底图：截球心周围一块（x、y、w、h，物理像素），窗口矩形（wx、wy、ww、wh）以外的指纹等于 known_sig 时
+/// 只回指纹不回图。截图时窗口临时设成不进截图（约 50 毫秒），用户自己的屏幕上看不出来。拿不到就返回空，前端用原型的纯色底
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+#[allow(clippy::too_many_arguments)]
+pub async fn lens_backdrop(
+    app: AppHandle,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    wx: i32,
+    wy: i32,
+    ww: u32,
+    wh: u32,
+    known_sig: Option<u64>,
+) -> Option<capture::LensShot> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let region = capture::Rect { x, y, w, h };
+        let win = capture::Rect {
+            x: wx,
+            y: wy,
+            w: ww,
+            h: wh,
+        };
+        match lens::shot(&app, region, win, known_sig).await {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("透镜底图没截到：{e}");
+                None
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, x, y, w, h, wx, wy, ww, wh, known_sig);
+        None
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+mod lens {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// 设成不进截图后等多久再截。Windows CI 实测（FLOATBALL_LENS_PROBE）：设完立刻截就已经排除了，
+    /// 留一帧（16ms）余量；截一张 162×162 在 CI 上要 30ms 左右，所以别人的录屏里小球约消失 50ms
+    const WAIT_MS: u64 = 16;
+    /// 排除自身不生效（老系统截出全黑块）：这次运行不再截
+    static OFF: AtomicBool = AtomicBool::new(false);
+    static CHECKS: AtomicU32 = AtomicU32::new(0);
+    static PROBED: AtomicBool = AtomicBool::new(false);
+    /// 指纹变了、但变化面积太小没重截的次数（日志里给出，审计看效果）
+    static DROPPED: AtomicU32 = AtomicU32::new(0);
+    /// 桌面变了多少才重截：窗口以外超过 2% 的像素有通道差 > 16。
+    /// 162×162 的一块里 2% 约 520 像素（23×23）：时钟秒数、托盘图标闪一下不会触发，窗口挪过来、视频画面、换壁纸会
+    const CHANGE_TOL: u8 = 16;
+    const CHANGE_AREA: f64 = 0.02;
+    /// 上一张真截图时「带小球的那张」：指纹、区域、像素。下次检查拿它比变了多大一块
+    #[allow(clippy::type_complexity)]
+    static REF: std::sync::Mutex<Option<(u64, capture::Rect, image::RgbaImage)>> =
+        std::sync::Mutex::new(None);
+
+    async fn grab(
+        region: capture::Rect,
+    ) -> Result<Option<(capture::Rect, image::RgbaImage)>, String> {
+        tauri::async_runtime::spawn_blocking(move || capture::grab_region(region))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    pub async fn shot(
+        app: &AppHandle,
+        region: capture::Rect,
+        win: capture::Rect,
+        known: Option<u64>,
+    ) -> Result<Option<capture::LensShot>, String> {
+        if OFF.load(Ordering::Relaxed) || !capture::screen_access() {
+            return Ok(None);
+        }
+        let state = app.state::<AppState>();
+        let _guard = state.screen_capture.lock().await;
+        let window = main_window(app).ok_or("no window")?;
+        if !window.is_visible().unwrap_or(true) {
+            return Ok(None); // 小球藏起来了（托盘里「隐藏」）
+        }
+        let t0 = Instant::now();
+        // 先照常截一次（会截到小球自己），只看窗口以外的桌面变没变
+        let Some((rect, plain)) = grab(region).await? else {
+            return Ok(None);
+        };
+        let win_img = capture::win_in_image(win, rect, plain.width(), plain.height());
+        let sig = capture::sig_outside(&plain, win_img);
+        let n = CHECKS.fetch_add(1, Ordering::Relaxed);
+        if known == Some(sig) {
+            if n < 4 || n.is_multiple_of(50) {
+                log::info!(
+                    "透镜底图：桌面没变（第 {n} 次检查，{}µs）",
+                    t0.elapsed().as_micros()
+                );
+            }
+            return Ok(Some(capture::LensShot {
+                url: None,
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: rect.h,
+                sig,
+            }));
+        }
+        // 指纹变了：和上一张真截图比变了多大一块，零星变化（时钟秒数等）不重截，指纹仍回上一张的，
+        // 这样慢慢累积的变化也是和同一张比，攒够了照样会重截
+        if let Some(k) = known {
+            let f = match REF.lock() {
+                Ok(g) => match g.as_ref() {
+                    Some((s, r, img)) if *s == k && *r == rect => {
+                        capture::changed_outside(img, &plain, win_img, CHANGE_TOL)
+                    }
+                    _ => 1.0,
+                },
+                Err(_) => 1.0,
+            };
+            if f < CHANGE_AREA {
+                let d = DROPPED.fetch_add(1, Ordering::Relaxed) + 1;
+                if d <= 3 || d.is_multiple_of(20) {
+                    log::info!(
+                        "透镜底图：桌面只变了 {:.2}%（不到 {}%），不重截（第 {n} 次检查，累计 {d} 次）",
+                        f * 100.0,
+                        CHANGE_AREA * 100.0
+                    );
+                }
+                return Ok(Some(capture::LensShot {
+                    url: None,
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: rect.h,
+                    sig: k,
+                }));
+            }
+        }
+        let probe = std::env::var_os("FLOATBALL_LENS_PROBE").is_some()
+            && !PROBED.swap(true, Ordering::Relaxed);
+        // 小球周围的其它窗口（悬停菜单、气泡）也一起不进截图：透镜里只折射桌面
+        let wins: Vec<_> = app
+            .webview_windows()
+            .into_values()
+            .filter(|w| w.is_visible().unwrap_or(false))
+            .collect();
+        for w in &wins {
+            if let Err(e) = w.set_content_protected(true) {
+                for w in &wins {
+                    let _ = w.set_content_protected(false);
+                }
+                return Err(e.to_string());
+            }
+        }
+        let t1 = Instant::now();
+        let res = if probe {
+            probe_wait(region, &plain, win_img).await
+        } else {
+            tokio::time::sleep(Duration::from_millis(WAIT_MS)).await;
+            grab(region).await
+        };
+        for w in &wins {
+            let _ = w.set_content_protected(false);
+        }
+        let hidden_ms = t1.elapsed().as_millis();
+        let Some((rect2, img)) = res? else {
+            return Ok(None);
+        };
+        if rect2 != rect || img.dimensions() != plain.dimensions() {
+            return Ok(None);
+        }
+        if capture::window_blacked_out(&img, win_img)
+            && !capture::window_blacked_out(&plain, win_img)
+        {
+            OFF.store(true, Ordering::Relaxed);
+            log::warn!("透镜底图：系统不支持让窗口不进截图（截出全黑），小球改用纯色底");
+            return Ok(None);
+        }
+        let ball = capture::window_diff(&plain, &img, win_img);
+        if let Ok(mut g) = REF.lock() {
+            *g = Some((sig, rect, plain));
+        }
+        let url = capture::encode_png(img)?;
+        log::info!(
+            "透镜底图 {}×{}：共 {}ms，窗口不进截图 {hidden_ms}ms，窗口那块和带小球的截图差 {ball:.1}，PNG {} KB",
+            rect.w,
+            rect.h,
+            t0.elapsed().as_millis(),
+            url.len() / 1024
+        );
+        Ok(Some(capture::LensShot {
+            url: Some(url),
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: rect.h,
+            sig,
+        }))
+    }
+
+    /// 探测（设了 FLOATBALL_LENS_PROBE 时第一次截图）：设成不进截图后每隔一会儿截一次，
+    /// 和 240ms 后那张比窗口那块的差，看要等多久才生效；日志里也给出没排除时的差
+    async fn probe_wait(
+        region: capture::Rect,
+        plain: &image::RgbaImage,
+        win: capture::Rect,
+    ) -> Result<Option<(capture::Rect, image::RgbaImage)>, String> {
+        let t = Instant::now();
+        let mut shots = Vec::new();
+        for at in [0u64, 8, 16, 33, 50, 80, 120, 240] {
+            let left = Duration::from_millis(at).saturating_sub(t.elapsed());
+            tokio::time::sleep(left).await;
+            if let Some((_, img)) = grab(region).await? {
+                shots.push((t.elapsed().as_millis(), img));
+            }
+        }
+        let Some((_, last)) = shots.pop() else {
+            return Ok(None);
+        };
+        let line: Vec<String> = shots
+            .iter()
+            .map(|(ms, img)| format!("{ms}ms 差 {:.1}", capture::window_diff(img, &last, win)))
+            .collect();
+        log::info!(
+            "透镜底图探测：和 240ms 那张比窗口那块 —— {}；带小球的截图差 {:.1}",
+            line.join("，"),
+            capture::window_diff(plain, &last, win)
+        );
+        grab(region).await
+    }
+}
+
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub async fn capture_screen(app: AppHandle) -> Result<String, AppError> {
@@ -51,6 +288,298 @@ pub(crate) async fn capture_without_ball(
         let _ = win.set_focus();
     }
     Ok(res.map_err(|e| e.to_string())??)
+}
+
+/// 截屏选区（原型 openGrab）：进行中的那张整屏截图（藏起小球后截的，选好区域时按选区裁）；
+/// ball = 截之前小球是不是显示着；url = 缩略图飞向小球时已经裁好的那张
+struct Grab {
+    shot: capture::GrabShot,
+    ball: bool,
+    url: Option<String>,
+}
+static GRAB: Mutex<Option<Grab>> = Mutex::new(None);
+
+/// 截屏提问：截下鼠标所在的整块屏幕（小球不在图里，用来裁），铺满屏幕的「grab」窗口压暗屏幕让用户框选（单击窗口截整个窗口），
+/// 球照原型留在遮罩下面一起变暗。Windows 先露出窗口、截图随后垫上（grab_start_live）；其他系统先截好再露出（grab_start_shot）。
+/// 页面准备好后调 grab_shown 才露出窗口；选好调 grab_fly（缩略图飞向小球）再调 grab_finish，Esc / 右键调 grab_cancel。
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub async fn grab_start(app: AppHandle) -> Result<(), AppError> {
+    check_permission()?;
+    let overlay = app
+        .get_webview_window("grab")
+        .ok_or_else(|| AppError::new(ErrorKind::Internal, "no grab window"))?;
+    if GRAB.lock().unwrap().is_some() {
+        return Ok(());
+    }
+    let (cx, cy) = app
+        .cursor_position()
+        .map(|p| (p.x as i32, p.y as i32))
+        .unwrap_or((0, 0));
+    let state = app.state::<AppState>();
+    let _guard = state.screen_capture.lock().await;
+    let win = main_window(&app).ok_or_else(|| AppError::new(ErrorKind::Internal, "no window"))?;
+    let ball = win.is_visible().unwrap_or(false);
+    // 小球中心（物理像素）：前端截屏前已经收成小球，窗口中心就是球心
+    let pos = win.outer_position().ok().filter(|_| ball);
+    let size = win.outer_size().ok();
+    let orb = pos
+        .zip(size)
+        .map(|(p, s)| (p.x + s.width as i32 / 2, p.y + s.height as i32 / 2));
+    if let Some(bar) = app.get_webview_window("selbar") {
+        selection::bar_hide(&bar);
+    }
+    #[cfg(windows)]
+    {
+        grab_start_live(&app, &overlay, &win, ball, orb, (cx, cy)).await
+    }
+    #[cfg(not(windows))]
+    {
+        grab_start_shot(&app, &overlay, &win, ball, orb, (cx, cy)).await
+    }
+}
+
+/// Windows：不藏小球、不等截图编码送到页面，选区窗口尽快露出来（原型按下就出遮罩）。
+/// 截屏时让小球「不进截图」（SetWindowDisplayAffinity，屏幕上照样显示），截一张干净的；
+/// 选区窗口先透明露出来，压暗的是真桌面和真小球，截图编码好再用 grab:show 之后的 grab:shot 垫上（页面把球那一圈挖空）
+#[cfg(windows)]
+async fn grab_start_live(
+    app: &AppHandle,
+    overlay: &tauri::WebviewWindow,
+    win: &tauri::WebviewWindow,
+    ball: bool,
+    orb: Option<(i32, i32)>,
+    (cx, cy): (i32, i32),
+) -> Result<(), AppError> {
+    let t0 = std::time::Instant::now();
+    if ball {
+        let _ = win.set_content_protected(true);
+        // 换了显示属性要等 DWM 合成一帧才生效
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    let shot = tauri::async_runtime::spawn_blocking(move || capture::grab_shot(cx, cy))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    if ball {
+        let _ = win.set_content_protected(false);
+    }
+    let shot = shot?;
+    let screen = (shot.x, shot.y, shot.img.width(), shot.img.height());
+    let orb = orb
+        .and_then(|p| capture::point_logical(p, screen, shot.scale))
+        .map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
+    let _ = overlay.set_position(tauri::PhysicalPosition::new(shot.x, shot.y));
+    let _ = overlay.set_size(tauri::PhysicalSize::new(
+        shot.img.width(),
+        shot.img.height(),
+    ));
+    let _ = overlay.set_ignore_cursor_events(false);
+    let windows = shot.windows.clone();
+    let img = shot.img.clone();
+    *GRAB.lock().unwrap() = Some(Grab {
+        shot,
+        ball,
+        url: None,
+    });
+    let _ = app.emit_to(
+        "grab",
+        "grab:show",
+        serde_json::json!({ "url": null, "live": true, "windows": windows, "orb": orb }),
+    );
+    log::info!("截屏提问：截好 {} ms", t0.elapsed().as_millis());
+    let encoded = tauri::async_runtime::spawn_blocking(move || capture::encode_full(&img))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    match encoded {
+        Ok(url) => {
+            let _ = app.emit_to("grab", "grab:shot", serde_json::json!({ "url": url }));
+            log::info!("截屏提问：截图送到页面 {} ms", t0.elapsed().as_millis());
+        }
+        Err(e) => {
+            log::warn!("截屏提问：整屏截图编码失败：{e}");
+            let _ = app.emit_to(
+                "grab",
+                "grab:shot",
+                serde_json::json!({ "url": null, "error": e }),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 其他系统：先截好、截图画进页面再露出窗口（小球截之前藏起来）
+#[cfg(not(windows))]
+async fn grab_start_shot(
+    app: &AppHandle,
+    overlay: &tauri::WebviewWindow,
+    win: &tauri::WebviewWindow,
+    ball: bool,
+    orb: Option<(i32, i32)>,
+    (cx, cy): (i32, i32),
+) -> Result<(), AppError> {
+    // 显示用的那张：小球还在（截不到就退回下面那张干净的）
+    let shown = if ball {
+        tauri::async_runtime::spawn_blocking(move || capture::grab_backdrop(cx, cy))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+    } else {
+        None
+    };
+    if ball {
+        hide_win(win);
+    }
+    // 编码显示用的那张和等小球藏好同时做
+    let enc =
+        tauri::async_runtime::spawn_blocking(move || shown.map(|img| capture::encode_full(&img)));
+    if ball {
+        tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+    }
+    let shot = tauri::async_runtime::spawn_blocking(move || capture::grab_shot(cx, cy))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    let shot = match shot {
+        Ok(v) => v,
+        Err(e) => {
+            if ball {
+                show_win(win);
+            }
+            return Err(e.into());
+        }
+    };
+    let url = match enc.await.ok().flatten().and_then(|r| r.ok()) {
+        Some(u) => u,
+        None => match capture::encode_full(&shot.img) {
+            Ok(u) => u,
+            Err(e) => {
+                if ball {
+                    show_win(win);
+                }
+                return Err(e.into());
+            }
+        },
+    };
+    let screen = (shot.x, shot.y, shot.img.width(), shot.img.height());
+    let orb = orb
+        .and_then(|p| capture::point_logical(p, screen, shot.scale))
+        .map(|(x, y)| serde_json::json!({ "x": x, "y": y }));
+    let _ = overlay.set_position(tauri::PhysicalPosition::new(shot.x, shot.y));
+    let _ = overlay.set_size(tauri::PhysicalSize::new(
+        shot.img.width(),
+        shot.img.height(),
+    ));
+    let _ = overlay.set_ignore_cursor_events(false);
+    let windows = shot.windows.clone();
+    *GRAB.lock().unwrap() = Some(Grab {
+        shot,
+        ball,
+        url: None,
+    });
+    let _ = app.emit_to(
+        "grab",
+        "grab:show",
+        serde_json::json!({ "url": url, "windows": windows, "orb": orb }),
+    );
+    Ok(())
+}
+
+/// 选区页面画好截图了：露出窗口、拿焦点（Esc 才收得到）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn grab_shown(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("grab") {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn grab_crop(g: &Grab, (x, y, w, h): (f64, f64, f64, f64)) -> Result<String, String> {
+    match &g.url {
+        Some(u) => Ok(u.clone()),
+        None => capture::crop_logical(&g.shot.img, g.shot.scale, (x, y, w, h)),
+    }
+}
+
+/// 点了「问问它 / 提取文字 / 翻译」：先裁好（返回给页面做飞向小球的缩略图），小球回来张嘴等着（原型 shoot → startFeed）；
+/// 选区窗口这时不再接鼠标，页面把底图去掉、只剩飞的缩略图，飞完调 grab_finish
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub async fn grab_fly(app: AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<String, AppError> {
+    let Some(mut g) = GRAB.lock().unwrap().take() else {
+        return Err(AppError::new(ErrorKind::Internal, "no grab"));
+    };
+    let (url, g) = tauri::async_runtime::spawn_blocking(move || {
+        let url = grab_crop(&g, (x, y, w, h));
+        if let Ok(u) = &url {
+            g.url = Some(u.clone());
+        }
+        (url, g)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let ball = g.ball;
+    *GRAB.lock().unwrap() = Some(g);
+    let url = url?;
+    if let Some(w) = app.get_webview_window("grab") {
+        let _ = w.set_ignore_cursor_events(true);
+    }
+    if ball {
+        let _ = app.emit_to("main", "grab:feed", ());
+        show_ball(&app);
+    }
+    Ok(url)
+}
+
+fn grab_end(app: &AppHandle) -> Option<Grab> {
+    let g = GRAB.lock().unwrap().take();
+    if let Some(w) = app.get_webview_window("grab") {
+        let _ = w.hide();
+        let _ = w.set_ignore_cursor_events(false);
+    }
+    if g.as_ref().is_some_and(|g| g.ball) {
+        show_ball(app);
+    }
+    g
+}
+
+/// 选好了：按选区（逻辑像素）裁出来交给小球（飞过的就用 grab_fly 裁好的那张）。
+/// act：ask 问问它 / ocr 提取文字 / tr 翻译；title：单击的是窗口时它的标题
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub async fn grab_finish(
+    app: AppHandle,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    act: String,
+    title: String,
+) -> Result<(), AppError> {
+    let Some(g) = grab_end(&app) else {
+        return Ok(());
+    };
+    let fly = g.url.is_some();
+    let url = tauri::async_runtime::spawn_blocking(move || grab_crop(&g, (x, y, w, h)))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.emit_to(
+        "main",
+        "grab:done",
+        serde_json::json!({
+            "url": url, "act": act, "w": w.round(), "h": h.round(), "title": title, "fly": fly
+        }),
+    );
+    Ok(())
+}
+
+/// Esc、右键或点了「取消」：收起选区窗口，小球回来
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn grab_cancel(app: AppHandle) {
+    grab_end(&app);
 }
 
 #[tauri::command]
@@ -107,6 +636,34 @@ pub async fn capture_shared(
         }
     };
     Ok(Some(image))
+}
+
+/// 自动提问：看一眼共享的内容有没有变（缩成 32×18 的灰度，不编码、不外传）
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub async fn share_probe(
+    app: AppHandle,
+    target: capture::Target,
+) -> Result<capture::SharePeek, AppError> {
+    check_permission()?;
+    // 小球和共享胶囊自己一直在动：共享整个屏幕时把它们那块涂黑
+    let own: Vec<(i32, i32, u32, u32)> = ["main", "sharecap"]
+        .iter()
+        .filter_map(|label| {
+            let w = app.get_webview_window(label)?;
+            if !w.is_visible().unwrap_or(false) {
+                return None;
+            }
+            let p = w.outer_position().ok()?;
+            let s = w.outer_size().ok()?;
+            Some((p.x, p.y, s.width, s.height))
+        })
+        .collect();
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || capture::peek(target, &own))
+            .await
+            .map_err(|e| e.to_string())??,
+    )
 }
 
 #[tauri::command]

@@ -1,0 +1,53 @@
+/* 截屏选区窗口。样式照原型 .x-grab / .x-grab-box / .x-grab-sz / .x-grab-hint / .x-grab-bar / .x-glassy / .x-sb 原样；
+   原型里遮罩盖在页面上，这里是一个铺满屏幕的窗口，底下垫的是刚截下的屏幕（#shot），所以玻璃能真的模糊它 */
+:root{--ff:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;
+  --type-small:400 14px/1.3 var(--ff);--type-caption:400 12px/1.3 var(--ff);--type-label:500 14px/1.3 var(--ff);--r-pill:100px}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;color:#fff;font:var(--type-small);user-select:none;-webkit-user-select:none}
+/* 截图垫在 #shot 上（在变暗的 ::before 下面）。Windows 上窗口先透明露出来（看到的是真桌面，一样被 ::before 压暗），
+   截图到了再垫上；那张截图里没有小球，所以球那一圈挖空，透出后面真的小球 */
+.x-grab-shot{position:absolute;inset:0;z-index:-1;background-repeat:no-repeat;background-size:100% 100%;pointer-events:none}
+/* ── 原型（原样） ── */
+.x-glassy{background:rgba(14,12,40,.58);backdrop-filter:blur(24px) saturate(165%);-webkit-backdrop-filter:blur(24px) saturate(165%);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.25),0 18px 44px rgba(0,0,0,.42);color:#fff}
+.x-sb{flex:0 0 auto;min-height:38px;padding:0 12px;border:0;border-radius:10px;cursor:pointer;color:#fff;font:var(--type-label);white-space:nowrap;
+  background:rgba(10,8,32,.4);box-shadow:inset 0 0 0 1px rgba(255,255,255,.26)}
+.x-sb:hover{background:rgba(60,52,120,.55)}
+.x-sb:active{transform:scale(.97)}
+.x-pri{background:rgba(255,255,255,.92);color:#17142A;box-shadow:none}
+.x-pri:hover{background:#fff}
+.x-sb:focus-visible{outline:2px solid rgba(255,241,220,.8);outline-offset:2px}
+.x-grab{position:fixed;inset:0;z-index:80;user-select:none;-webkit-user-select:none}
+/* 变暗用 ::before 盖在截图上（原型是遮罩自己的背景色；这里遮罩的背景是截图） */
+.x-grab::before{content:"";position:absolute;inset:0;background:rgba(0,0,0,.35);pointer-events:none}
+.x-grab{cursor:crosshair;touch-action:none}
+.x-grab.x-grab-hole::before{background:none}
+.x-grab-box{position:absolute;left:0;top:0;box-sizing:border-box;pointer-events:none;border:1px solid rgba(255,255,255,.95);box-shadow:0 0 0 200vmax rgba(0,0,0,.35)}
+.x-grab-box.x-grab-win{border:2px solid rgba(255,255,255,.9);border-radius:12px;box-shadow:0 0 26px 4px rgba(255,255,255,.38),0 0 0 200vmax rgba(0,0,0,.35)}
+.x-grab-sz{position:absolute;left:-1px;bottom:calc(100% + 6px);padding:3px 8px;border-radius:var(--r-pill);font:var(--type-caption);font-variant-numeric:tabular-nums;white-space:nowrap;background:rgba(14,12,40,.72);color:#fff}
+.x-grab-sz.x-grab-in{bottom:auto;top:6px;left:6px}
+.x-grab-hint{position:absolute;left:50%;top:44px;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);box-sizing:border-box;margin:0;padding:10px 16px;border-radius:var(--r-pill);font:var(--type-label);text-align:center;pointer-events:none}
+.x-grab-bar{position:absolute;left:0;top:0;display:flex;gap:6px;padding:6px;border-radius:14px;cursor:default}
+.x-grab-bar .x-sb{min-height:34px;font:var(--type-small)}
+.x-grab-box[hidden],.x-grab-sz[hidden],.x-grab-hint[hidden],.x-grab-bar[hidden]{display:none}
+.x-grab-bar{max-width:calc(100vw - 16px);box-sizing:border-box;flex-wrap:wrap}
+/* 缩略图飞向小球（原型 .x-grab-fly / .x-grab-lbl / #card.x-grab-card / .x-grab-mini 原样）：
+   飞的时候撤掉截图底和变暗（窗口是透明的，看到的是真桌面和真小球），也不再显示十字光标 */
+#grab.x-grab-flying{cursor:default}
+.x-grab-flying .x-grab-shot{display:none}
+.x-grab.x-grab-flying::before{display:none}
+.x-grab-fly{position:absolute;left:0;top:0;z-index:9;transform-origin:0 0;overflow:hidden;border-radius:10px;pointer-events:none;box-shadow:0 0 0 1px rgba(255,255,255,.7),0 14px 34px rgba(0,0,0,.4)}
+.x-grab-snap{position:relative;display:block;width:100%;height:100%;overflow:hidden;pointer-events:none}
+.x-grab-lbl{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);padding:4px 10px;border-radius:var(--r-pill);font:var(--type-caption);white-space:nowrap}
+.x-grab-card{position:absolute;left:0;top:0;z-index:6;width:44px;height:56px;padding:0;box-sizing:border-box;border-radius:8px;pointer-events:none;
+  background:rgba(255,255,255,.3);box-shadow:inset 0 0 0 1px rgba(255,255,255,.65),0 10px 22px rgba(0,0,0,.3)}
+.x-grab-mini{position:absolute;inset:0;display:grid;place-items:center;overflow:hidden;border-radius:inherit}
+.x-grab-mini img{display:block;flex:none}
+/* 球周围的涟漪（原型 #orb.feed .x-float::before/::after、@keyframes x-ripple；尺寸 ×0.75 同 #80）：
+   原型里涟漪垫在放大到 1.25 倍的玻璃后面，这里画在小球窗口上面，所以把球那一圈（半径 45）挖掉 */
+.x-grab-rip{position:absolute;left:-120px;top:-120px;width:240px;height:240px;pointer-events:none;
+  -webkit-mask:radial-gradient(circle,transparent 45px,#000 46px);mask:radial-gradient(circle,transparent 45px,#000 46px)}
+.x-grab-rip i{position:absolute;left:84px;top:84px;width:72px;height:72px;box-sizing:border-box;border-radius:50%;
+  border:1.5px solid rgba(255,226,190,.75);box-shadow:0 0 13.5px rgba(255,190,140,.7),inset 0 0 10.5px rgba(255,190,140,.45);animation:x-ripple 1.6s ease-out infinite}
+.x-grab-rip i:last-child{animation-delay:.8s}
+@keyframes x-ripple{0%{transform:scale(1.1);opacity:.9}100%{transform:scale(2.4);opacity:0}}

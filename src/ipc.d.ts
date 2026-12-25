@@ -17,6 +17,14 @@ export const commands = {
 	settingsBackdrop: (options?: InvokeOptions) => __TAURI_INVOKE<ScreenBackdrop | null>("settings_backdrop", undefined, options),
 	/**  设置窗口启动时取走「要去编辑的 Agent」 */
 	settingsGoto: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("settings_goto", undefined, options),
+	/**  打开技能库；id：直接选中这个技能（对话里「存为技能」存好后、Agent 编辑页「技能库 ›」） */
+	openSkills: (id: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("open_skills", { id }, options),
+	/**  技能库窗口取走它的玻璃底图（只取一次） */
+	skillsBackdrop: (options?: InvokeOptions) => __TAURI_INVOKE<ScreenBackdrop | null>("skills_backdrop", undefined, options),
+	/**  技能库窗口启动时取走「要选中的技能」 */
+	skillsGoto: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("skills_goto", undefined, options),
+	/**  技能库「在对话里试试」：关掉技能库，展开对话，输入框里带上这个技能 */
+	skillTry: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("skill_try", { name }, options),
 	screens: (options?: InvokeOptions) => __TAURI_INVOKE<Screens_Serialize>("screens", undefined, options),
 	selStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SelStatus>("sel_status", undefined, options),
 	selPlace: (w: number | null, h: number | null, x: number | null, y: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SelBackdrop | null>("sel_place", { w, h, x, y }, options),
@@ -33,8 +41,16 @@ export const commands = {
 	/**  新建或修改一个 Agent，返回它的 id */
 	saveAgent: (agent: Agent_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_agent", { agent }, options),
 	deleteAgent: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_agent", { id }, options),
-	saveSkill: (skill: Skill_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_skill", { skill }, options),
+	/**  新建或修改一个技能（对话里「存为技能」、技能库），返回它的 id */
+	saveSkill: (skill: Skill_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_skill", { skill }, options),
 	deleteSkill: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_skill", { id }, options),
+	/**  技能库「谁能用」：哪些 Agent 会这个技能（改的是各个 Agent 的「会的技能」） */
+	setSkillAgents: (id: string, agents: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_skill_agents", { id, agents }, options),
+	/**
+	 *  技能库「+ 添加文件」/「导入」：界面读出文件内容（base64）交过来，复制一份进技能文件目录。
+	 *  还没保存的技能也先放进去；保存或删除技能时，没被任何技能用到的会被清掉
+	 */
+	skillFilePut: (name: string, data: string, options?: InvokeOptions) => __TAURI_INVOKE<SkillFile>("skill_file_put", { name, data }, options),
 	saveLimits: (limits: Limits_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_limits", { limits }, options),
 	/**  记忆偏好：只保存是否在记住前询问 */
 	saveMemoryPrefs: (memoryAsk: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_memory_prefs", { memoryAsk }, options),
@@ -112,15 +128,47 @@ export const commands = {
 	forgetMemory: (agent: string, id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("forget_memory", { agent, id }, options),
 	captureScreen: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_screen", undefined, options),
 	captureWindow: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_window", undefined, options),
+	/**
+	 *  截屏提问：截下鼠标所在的整块屏幕（小球不在图里，用来裁），铺满屏幕的「grab」窗口压暗屏幕让用户框选（单击窗口截整个窗口），
+	 *  球照原型留在遮罩下面一起变暗。Windows 先露出窗口、截图随后垫上（grab_start_live）；其他系统先截好再露出（grab_start_shot）。
+	 *  页面准备好后调 grab_shown 才露出窗口；选好调 grab_fly（缩略图飞向小球）再调 grab_finish，Esc / 右键调 grab_cancel。
+	 */
+	grabStart: (options?: InvokeOptions) => __TAURI_INVOKE<null>("grab_start", undefined, options),
+	/**  选区页面画好截图了：露出窗口、拿焦点（Esc 才收得到） */
+	grabShown: (options?: InvokeOptions) => __TAURI_INVOKE<void>("grab_shown", undefined, options),
+	/**
+	 *  点了「问问它 / 提取文字 / 翻译」：先裁好（返回给页面做飞向小球的缩略图），小球回来张嘴等着（原型 shoot → startFeed）；
+	 *  选区窗口这时不再接鼠标，页面把底图去掉、只剩飞的缩略图，飞完调 grab_finish
+	 */
+	grabFly: (x: number | null, y: number | null, w: number | null, h: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("grab_fly", { x, y, w, h }, options),
+	/**
+	 *  选好了：按选区（逻辑像素）裁出来交给小球（飞过的就用 grab_fly 裁好的那张）。
+	 *  act：ask 问问它 / ocr 提取文字 / tr 翻译；title：单击的是窗口时它的标题
+	 */
+	grabFinish: (x: number | null, y: number | null, w: number | null, h: number | null, act: string, title: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("grab_finish", { x, y, w, h, act, title }, options),
+	/**  Esc、右键或点了「取消」：收起选区窗口，小球回来 */
+	grabCancel: (options?: InvokeOptions) => __TAURI_INVOKE<void>("grab_cancel", undefined, options),
 	shareSources: (options?: InvokeOptions) => __TAURI_INVOKE<Source_Serialize[]>("share_sources", undefined, options),
 	captureShared: (target: Target, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("capture_shared", { target }, options),
+	/**  自动提问：看一眼共享的内容有没有变（缩成 32×18 的灰度，不编码、不外传） */
+	shareProbe: (target: Target, options?: InvokeOptions) => __TAURI_INVOKE<SharePeek>("share_probe", { target }, options),
 	openScreenPrivacy: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_screen_privacy", undefined, options),
 	/**  卡片的毛玻璃底图（见 capture::backdrop_at）。拿不到就返回空，前端用不透明的底。 */
 	backdrop: (px: number, py: number, x: number, y: number, w: number, h: number, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("backdrop", { px, py, x, y, w, h }, options),
+	/**
+	 *  小球透镜的底图：截球心周围一块（x、y、w、h，物理像素），窗口矩形（wx、wy、ww、wh）以外的指纹等于 known_sig 时
+	 *  只回指纹不回图。截图时窗口临时设成不进截图（约 50 毫秒），用户自己的屏幕上看不出来。拿不到就返回空，前端用原型的纯色底
+	 */
+	lensBackdrop: (x: number, y: number, w: number, h: number, wx: number, wy: number, ww: number, wh: number, knownSig: number | null, options?: InvokeOptions) => __TAURI_INVOKE<LensShot_Serialize | null>("lens_backdrop", { x, y, w, h, wx, wy, ww, wh, knownSig }, options),
 	readTextFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<TextFile>("read_text_file", { path }, options),
-	showContextMenu: (sharing: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("show_context_menu", { sharing }, options),
+	showContextMenu: (sharing: boolean, orb: OrbBox | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("show_context_menu", { sharing, orb }, options),
 	/**  菜单里点了一项（或点别处、Esc 关掉时 id 为空） */
 	ctxAct: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("ctx_act", { id }, options),
+	/**
+	 *  右键在小球上按下：菜单要等松手才弹，先在后台把鼠标所在的屏幕截下来备着（Windows 的玻璃底图），
+	 *  菜单就不用松手后再等截屏
+	 */
+	ctxPrefetch: (options?: InvokeOptions) => __TAURI_INVOKE<void>("ctx_prefetch", undefined, options),
 	hideBall: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hide_ball", undefined, options),
 	/**  前端的报错打到终端（npm run dev 时能看到），方便排查 */
 	jsLog: (msg: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("js_log", { msg }, options),
@@ -149,6 +197,14 @@ export const commands = {
 	 *  已保存的同名服务器连接出错时，测试成功后让它重连
 	 */
 	testMcpServer: (server: McpServer_Deserialize, old: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_mcp_server", { server, old }, options),
+	/**  小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢） */
+	cursorWatch: (on: boolean, sleeping: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("cursor_watch", { on, sleeping }, options),
+	/**
+	 *  展开时窗口按卡片能长到的最高留好，卡片在里面随内容长高；只有 top..bottom 这一段（逻辑像素，整宽）接鼠标，
+	 *  卡片上下多出来的透明部分让给后面的窗口（点击、滚轮落到桌面上）。bottom <= top：整个窗口都接（收起时）。
+	 *  只有 Windows 做（SetWindowRgn）；别的平台不改，整个窗口照旧接鼠标
+	 */
+	hitRegion: (top: number | null, bottom: number | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("hit_region", { top, bottom }, options),
 };
 
 /* Types */
@@ -354,13 +410,13 @@ export type ConvSummary = {
 
 /**
  *  右键菜单：照原型 .x-menu，自绘在一个透明小窗口（ctxmenu.html）里，和卡片同一种玻璃。
- *  项目先放程序已有的功能；以后的功能 PR 再往 ctx_items 里加。
+ *  菜单项和顺序照原型 #menu；「交给终端」照原型放在对话卡片的「⋯」里，不在这里。
  */
 export type CtxItem = CtxItem_Serialize | CtxItem_Deserialize;
 
 /**
  *  右键菜单：照原型 .x-menu，自绘在一个透明小窗口（ctxmenu.html）里，和卡片同一种玻璃。
- *  项目先放程序已有的功能；以后的功能 PR 再往 ctx_items 里加。
+ *  菜单项和顺序照原型 #menu；「交给终端」照原型放在对话卡片的「⋯」里，不在这里。
  */
 export type CtxItem_Deserialize = {
 	id: string,
@@ -371,7 +427,7 @@ export type CtxItem_Deserialize = {
 
 /**
  *  右键菜单：照原型 .x-menu，自绘在一个透明小窗口（ctxmenu.html）里，和卡片同一种玻璃。
- *  项目先放程序已有的功能；以后的功能 PR 再往 ctx_items 里加。
+ *  菜单项和顺序照原型 #menu；「交给终端」照原型放在对话卡片的「⋯」里，不在这里。
  */
 export type CtxItem_Serialize = {
 	id: string,
@@ -385,11 +441,15 @@ export type CtxShow = CtxShow_Serialize | CtxShow_Deserialize;
 export type CtxShow_Deserialize = {
 	items: CtxItem_Deserialize[],
 	bd?: string | null,
+	/**  弹出动画的缩放原点（原型：菜单在球左边就从右边长出来，向上翻就从下边） */
+	origin: string,
 };
 
 export type CtxShow_Serialize = {
 	items: CtxItem_Serialize[],
 	bd: string | null,
+	/**  弹出动画的缩放原点（原型：菜单在球左边就从右边长出来，向上翻就从下边） */
+	origin: string,
 };
 
 export type ErrorKind = "permission" | "network" | "conflict" | "invalid" | "internal";
@@ -425,6 +485,29 @@ export type Hover_Serialize = {
 	/**  停多久后弹出（毫秒）：快 200、中 350、慢 600 */
 	delay: number,
 	order: HoverItem[],
+};
+
+/**  透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图 */
+export type LensShot = LensShot_Serialize | LensShot_Deserialize;
+
+/**  透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图 */
+export type LensShot_Deserialize = {
+	url?: string | null,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	sig: number,
+};
+
+/**  透镜底图：x、y、w、h 是实际截下的那块（物理像素，已裁到显示器里）；url 为空表示指纹没变、不用换图 */
+export type LensShot_Serialize = {
+	url: string | null,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	sig: number,
 };
 
 export type Limits = Limits_Serialize | Limits_Deserialize;
@@ -572,6 +655,14 @@ export type Msg_Serialize = {
 	created: number,
 	/**  产生这条回复的任务 id（前端发起 chat 时的 id）；这一轮改过文件才有，界面用它取改动清单 */
 	task: string | null,
+};
+
+/**  小球（展开时连同胶囊）在主窗口里的矩形，逻辑像素：菜单要避开它（原型 orbBox） */
+export type OrbBox = {
+	l: number | null,
+	t: number | null,
+	r: number | null,
+	b: number | null,
 };
 
 /**  给工具栏的一次选中 */
@@ -775,20 +866,83 @@ export type Sel_Serialize = {
 	apps: string[],
 };
 
+/**
+ *  自动提问用：看一眼共享的内容，缩成 PEEK_W×PEEK_H 的灰度（不编码、不保存、不外传），
+ *  前端拿两次的差别判断画面变没变。x、y、w、h 是被看的窗口 / 屏幕在桌面上的位置（物理像素），眼睛瞥向它。
+ */
+export type SharePeek = {
+	sig: number[],
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+};
+
+/**
+ *  技能 = 一份做法说明书（照原型技能库）：名称 · 说明（Agent 靠它判断什么时候用）· 做法 · 附带文件 · 需要的工具。
+ *  谁能用不存在这里：就是各个 Agent 的 skills（Agent 编辑页「会的技能」），两边是同一份数据。
+ */
 export type Skill = Skill_Serialize | Skill_Deserialize;
 
+/**  技能的附带文件：存在数据目录「技能文件」下（key = 子目录/文件名），不是用户原来那个文件 */
+export type SkillFile = {
+	key: string,
+	name: string,
+	/**  tpl 模板 / ex 示例 / script 脚本 */
+	kind: string,
+	size: number,
+};
+
+/**
+ *  技能 = 一份做法说明书（照原型技能库）：名称 · 说明（Agent 靠它判断什么时候用）· 做法 · 附带文件 · 需要的工具。
+ *  谁能用不存在这里：就是各个 Agent 的 skills（Agent 编辑页「会的技能」），两边是同一份数据。
+ */
 export type Skill_Deserialize = {
 	id?: string,
 	name: string,
+	/**  说明：做什么、什么时候用 */
 	when: string,
+	/**  做法（Markdown：流程 / 规则 / 输出格式 / 检查） */
 	steps: string,
+	/**  启用：停用后 Agent 不会再用它 */
+	on?: boolean,
+	/**  图标：原型的图标名（write、pdf…）；空 = ✦ */
+	icon?: string,
+	/**  来源：mine 我创建的 / chat 从对话保存 / imp 导入 */
+	src?: string,
+	/**  需要的工具（取自 SKILL_TOOLS） */
+	tools?: string[],
+	/**  附带文件：用到时才读取（read_skill 的 file 参数） */
+	files?: SkillFile[],
+	/**  用过几次、上次什么时候（毫秒时间戳；Agent 读这个技能时记一次） */
+	uses?: number,
+	last?: number | null,
 };
 
+/**
+ *  技能 = 一份做法说明书（照原型技能库）：名称 · 说明（Agent 靠它判断什么时候用）· 做法 · 附带文件 · 需要的工具。
+ *  谁能用不存在这里：就是各个 Agent 的 skills（Agent 编辑页「会的技能」），两边是同一份数据。
+ */
 export type Skill_Serialize = {
 	id: string,
 	name: string,
+	/**  说明：做什么、什么时候用 */
 	when: string,
+	/**  做法（Markdown：流程 / 规则 / 输出格式 / 检查） */
 	steps: string,
+	/**  启用：停用后 Agent 不会再用它 */
+	on: boolean,
+	/**  图标：原型的图标名（write、pdf…）；空 = ✦ */
+	icon: string,
+	/**  来源：mine 我创建的 / chat 从对话保存 / imp 导入 */
+	src: string,
+	/**  需要的工具（取自 SKILL_TOOLS） */
+	tools: string[],
+	/**  附带文件：用到时才读取（read_skill 的 file 参数） */
+	files: SkillFile[],
+	/**  用过几次、上次什么时候（毫秒时间戳；Agent 读这个技能时记一次） */
+	uses: number,
+	last: number | null,
 };
 
 export type Source = Source_Serialize | Source_Deserialize;

@@ -201,6 +201,7 @@ fn skill_limit_assignment_and_deletion() {
         name: "核对出处".into(),
         when: "查资料时".into(),
         steps: "先找原文".into(),
+        ..Default::default()
     };
     for _ in 0..MAX_SKILLS {
         c.save_skill(skill.clone()).unwrap();
@@ -216,10 +217,87 @@ fn skill_limit_assignment_and_deletion() {
         prompt.ends_with("你会的技能（需要时调用 read_skill 读完整步骤）：\n- 核对出处：查资料时")
     );
     assert!(!prompt.contains("先找原文"));
+    // 新建的技能默认所有 Agent 都会
+    assert!(c.lead().skills.contains(&id));
+    c.agents[0].skills.clear();
     assert_eq!(c.agent_prompt(c.lead()), c.lead().prompt);
     c.remove_skill(&id);
     assert!(c.agents[1].skills.is_empty());
     assert_eq!(c.agent_prompt(&c.agents[1]), c.agents[1].prompt);
+}
+
+#[test]
+fn skill_library_fields_agents_and_usage() {
+    // 旧配置里的技能（只有名字、说明、步骤）读进来默认启用
+    let c: Config = serde_json::from_str(
+        r#"{"agents":[{"id":"lead","name":"主控"}],"skills":[{"id":"sk1","name":"a","when":"","steps":"b"}]}"#,
+    )
+    .unwrap();
+    assert!(c.skills[0].on);
+    let mut c = Config::default();
+    let id = c
+        .save_skill(Skill {
+            name: "周报写法".into(),
+            steps: "## 流程".into(),
+            src: "imp".into(),
+            tools: vec![
+                "读文件".into(),
+                "运行脚本".into(),
+                "读文件".into(),
+                "乱写".into(),
+            ],
+            files: vec![
+                SkillFile {
+                    key: "f1/模板.md".into(),
+                    name: "模板.md".into(),
+                    kind: "tpl".into(),
+                    size: 3,
+                },
+                SkillFile {
+                    key: "../x".into(),
+                    name: "x".into(),
+                    kind: "ex".into(),
+                    size: 1,
+                },
+                SkillFile {
+                    key: "f2/a/b".into(),
+                    name: "b".into(),
+                    kind: "ex".into(),
+                    size: 1,
+                },
+            ],
+            uses: 9,
+            ..Default::default()
+        })
+        .unwrap();
+    let s = c.skills.iter().find(|s| s.id == id).unwrap().clone();
+    assert_eq!(s.tools, ["读文件", "运行脚本"]);
+    assert_eq!(s.files.len(), 1);
+    assert_eq!((s.uses, s.src.as_str()), (0, "imp"));
+    assert!(c.agents.iter().all(|a| a.skills.contains(&id)));
+    // 谁能用：只留研究员；一个都不留不行
+    let res = c.agents[1].id.clone();
+    c.set_skill_agents(&id, std::slice::from_ref(&res)).unwrap();
+    assert!(!c.lead().skills.contains(&id) && c.agents[1].skills.contains(&id));
+    assert!(c.set_skill_agents(&id, &[]).is_err());
+    // 用过一次；保存不会把次数、来源改回界面传来的
+    assert!(c.skill_used(&id, 1000));
+    c.save_skill(Skill {
+        uses: 0,
+        src: "mine".into(),
+        on: false,
+        ..s.clone()
+    })
+    .unwrap();
+    let s2 = c.skills.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(
+        (s2.uses, s2.last, s2.src.as_str(), s2.on),
+        (1, Some(1000), "imp", false)
+    );
+    // 停用的技能不出现在 Agent 的提示词里
+    assert!(c.assigned_skills(&c.agents[1]).next().is_none());
+    assert!(!skill_file_key_ok("a/.."));
+    assert!(skill_file_key_ok("3f2a/周报模板.md"));
 }
 
 #[test]
@@ -946,4 +1024,117 @@ fn migration_snapshots() {
             serde_json::to_string_pretty(&got).unwrap()
         );
     }
+}
+
+#[test]
+fn corrupt_json_creates_byte_exact_backup_and_uses_defaults() {
+    let d = tempfile::tempdir().unwrap();
+    let raw: &[u8] = b"{\"orb_size\": 80,\r\n  \"broken\": [1, 2\r\n";
+    fs::write(Config::path(d.path()), raw).unwrap();
+
+    let report = Config::load_report(d.path());
+    assert_eq!(report.config, Config::default());
+    let issue = report.issue.expect("损坏的配置应返回异常信息");
+    let notice = issue.notice();
+    let ConfigLoadIssue::BackedUp { backup, .. } = &issue else {
+        panic!("应备份损坏配置，实际：{issue:?}");
+    };
+    let name = backup.file_name().unwrap().to_string_lossy();
+    assert!(name.starts_with("config.json.bad-"), "{name}");
+    assert_eq!(backup.parent(), Some(d.path()));
+    assert_eq!(fs::read(backup).unwrap(), raw);
+    assert!(notice.contains("设置文件读不出来"), "{notice}");
+    assert!(notice.contains(&backup.display().to_string()), "{notice}");
+    assert!(notice.contains("默认设置"), "{notice}");
+
+    // 备份完成后，后续保存应恢复正常，且备份文件保持原样
+    report.config.save(d.path()).unwrap();
+    assert_eq!(fs::read(backup).unwrap(), raw);
+}
+
+#[test]
+fn invalid_utf8_and_schema_errors_create_byte_exact_backups() {
+    let cases: &[&[u8]] = &[
+        b"\xff\xfe\x00broken",
+        br#"{"version":3,"orb_size":"big"}"#,
+        br#"{"orb_size":"big"}"#,
+        br#"{"version":"bad"}"#,
+        b"[]",
+        b"",
+    ];
+    for &raw in cases {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(Config::path(d.path()), raw).unwrap();
+        let report = Config::load_report(d.path());
+        assert_eq!(report.config, Config::default());
+        let Some(ConfigLoadIssue::BackedUp { backup, .. }) = &report.issue else {
+            panic!("应备份损坏配置，实际：{:?}", report.issue);
+        };
+        assert_eq!(fs::read(backup).unwrap(), raw);
+    }
+}
+
+#[test]
+fn missing_config_does_not_create_backup() {
+    let d = tempfile::tempdir().unwrap();
+    let report = Config::load_report(d.path());
+    assert_eq!(report.config, Config::default());
+    assert!(report.issue.is_none());
+    let entries: Vec<_> = fs::read_dir(d.path()).unwrap().collect();
+    assert!(entries.is_empty());
+}
+
+#[test]
+fn consecutive_failures_do_not_overwrite_previous_backup() {
+    let d = tempfile::tempdir().unwrap();
+    let first: &[u8] = b"{first-corrupt-payload\n";
+    let second: &[u8] = b"{\"version\":3,\"orb_size\":\"second-bad\"}";
+
+    fs::write(Config::path(d.path()), first).unwrap();
+    let r1 = Config::load_report(d.path());
+    let Some(ConfigLoadIssue::BackedUp { backup: b1, .. }) = &r1.issue else {
+        panic!("第一次失败应备份，实际：{:?}", r1.issue);
+    };
+
+    fs::write(Config::path(d.path()), second).unwrap();
+    let r2 = Config::load_report(d.path());
+    let Some(ConfigLoadIssue::BackedUp { backup: b2, .. }) = &r2.issue else {
+        panic!("第二次失败应备份，实际：{:?}", r2.issue);
+    };
+
+    assert_ne!(b1, b2);
+    assert_eq!(fs::read(b1).unwrap(), first);
+    assert_eq!(fs::read(b2).unwrap(), second);
+}
+
+#[test]
+fn backup_failure_blocks_save_and_preserves_original() {
+    let d = tempfile::tempdir().unwrap();
+    let raw: &[u8] = b"{keep-me-intact";
+    fs::write(Config::path(d.path()), raw).unwrap();
+    // 用普通文件占住备份目录位置，稳定复现备份创建失败（Windows / macOS 通用）
+    let blocked = d.path().join("blocked");
+    fs::write(&blocked, b"").unwrap();
+
+    let report = Config::load_with_backup_dir(d.path(), &blocked);
+    let issue = report.issue.expect("备份失败应返回异常信息");
+    assert!(matches!(issue, ConfigLoadIssue::BackupFailed { .. }));
+    let notice = issue.notice();
+    assert!(notice.contains("备份失败"), "{notice}");
+
+    // 禁止保存（包含 clone 出来的副本），原文件不被覆盖
+    assert!(report.config.save(d.path()).is_err());
+    assert!(report.config.clone().save(d.path()).is_err());
+    assert_eq!(fs::read(Config::path(d.path())).unwrap(), raw);
+
+    // 目录占住 config.json 路径（读不了也无法硬链接备份）：同样禁止保存
+    let d2 = tempfile::tempdir().unwrap();
+    fs::create_dir(Config::path(d2.path())).unwrap();
+    let r2 = Config::load_report(d2.path());
+    assert!(matches!(
+        r2.issue,
+        Some(ConfigLoadIssue::BackupFailed { .. })
+    ));
+    assert!(r2.config.save(d2.path()).is_err());
+    assert!(Config::path(d2.path()).is_dir());
 }

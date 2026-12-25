@@ -42,7 +42,11 @@ export function addSelBubble(t, label) {
 
 export async function selAct({ act, text }) {
   const t = String(text || "").trim();
-  if (!t || !SEL_LABEL[act]) return;
+  // 工具栏「⋯」里的技能（原型 selSkill）：用这个技能处理选中的文字
+  const sk = String(act || "").startsWith("skill:")
+    ? ((S.cfg && S.cfg.skills) || []).find((k) => "skill:" + k.id === act)
+    : null;
+  if (!t || (!SEL_LABEL[act] && !sk)) return;
   if (act === "read") {
     // 朗读：用系统语音读出来，不开对话
     if (!window.speechSynthesis) return;
@@ -66,9 +70,9 @@ export async function selAct({ act, text }) {
   }
   if (S.busy) return;
   showView("chat");
-  const label = SEL_LABEL[act];
+  const label = sk ? "✦ " + sk.name : SEL_LABEL[act];
   addSelBubble(t, label);
-  S.msgs.push({ role: "user", content: selPrompt(act, t) });
+  S.msgs.push({ role: "user", content: sk ? `用技能「${sk.name}」处理下面这段文字：\n\n${t}` : selPrompt(act, t) });
   const c = S.conv;
   saveMsg(c, "user", label + " · " + t).catch(() => {});
   if (c.msgs.length === 1) {
