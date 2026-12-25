@@ -27,7 +27,8 @@
         "focus": false,
         "visible": false,
         "visibleOnAllWorkspaces": true,
-        "acceptFirstMouse": true
+        "acceptFirstMouse": true,
+        "dragDropEnabled": true
       },
       {
         "label": "ctxmenu",
