@@ -100,7 +100,9 @@ macro_rules! floatball_commands {
             commands::mcp::delete_mcp_server,
             commands::mcp::test_mcp_server,
             commands::window::cursor_watch,
-            commands::window::hit_region,
+            stage::stage_host,
+            stage::stage_hit,
+            stage::stage_abort,
         ]
     };
 }
@@ -122,6 +124,7 @@ mod mcp;
 mod orb_drag;
 mod routine;
 mod selection;
+mod stage;
 mod store;
 mod stt;
 mod update;
@@ -181,7 +184,7 @@ pub struct AppState {
     dropped: Mutex<Vec<PathBuf>>,
     /// MCP 服务器的连接（设置里的列表变了就 sync）
     mcp: Arc<mcp::Manager>,
-    /// 拖动小球时跟着光标挪窗口的线程（见 orb_drag.rs）
+    /// 由 cursor 采样线程消费的拖动和悬停输入
     orb_drag: Arc<orb_drag::OrbDrag>,
 }
 
@@ -220,6 +223,9 @@ fn hide_win<R: Runtime>(w: &WebviewWindow<R>) {
 }
 
 fn show_win<R: Runtime>(w: &WebviewWindow<R>) {
+    if w.label() == "main" && stage::pending() {
+        return;
+    }
     let was_hidden = !w.is_visible().unwrap_or(true);
     let _ = w.show();
     if was_hidden {
@@ -296,29 +302,30 @@ fn register_shortcuts<R: Runtime>(
 }
 
 /// 首次启动或上次的位置已经不在任何屏幕上（拔了外接屏）时，放到主屏右侧中间
-fn place_initial<R: Runtime>(w: &WebviewWindow<R>, saved: Option<(f64, f64)>) {
+fn initial_position<R: Runtime>(
+    w: &WebviewWindow<R>,
+    saved: Option<(f64, f64)>,
+) -> Option<(LogicalPosition<f64>, f64)> {
     let monitors = w.available_monitors().unwrap_or_default();
     if let Some((x, y)) = saved {
-        let on_screen = monitors.iter().any(|m| {
+        let on_screen = monitors.iter().find(|m| {
             let s = m.scale_factor();
             let p = m.position().to_logical::<f64>(s);
             let z = m.size().to_logical::<f64>(s);
             x >= p.x - 40.0 && x < p.x + z.width - 40.0 && y >= p.y && y < p.y + z.height - 40.0
         });
-        if on_screen {
-            let _ = w.set_position(LogicalPosition::new(x, y));
-            return;
+        if let Some(m) = on_screen {
+            return Some((LogicalPosition::new(x, y), m.scale_factor()));
         }
     }
-    if let Ok(Some(m)) = w.primary_monitor() {
-        let s = m.scale_factor();
-        let p = m.position().to_logical::<f64>(s);
-        let z = m.size().to_logical::<f64>(s);
-        let _ = w.set_position(LogicalPosition::new(
-            p.x + z.width - 96.0 - 24.0,
-            p.y + z.height * 0.45,
-        ));
-    }
+    let m = w.primary_monitor().ok()??;
+    let s = m.scale_factor();
+    let p = m.position().to_logical::<f64>(s);
+    let z = m.size().to_logical::<f64>(s);
+    Some((
+        LogicalPosition::new(p.x + z.width - 96.0 - 24.0, p.y + z.height * 0.45),
+        s,
+    ))
 }
 
 /// 收起时窗口的边长：小球直径 + 两边各 12 的留白（和前端 state.js 的 SMALL 一致）
@@ -497,9 +504,14 @@ pub fn run() {
             app.on_menu_event(|app, ev| on_menu(app, ev.id().as_ref()));
 
             if let Some(w) = app.get_webview_window("main") {
-                place_initial(&w, cfg.position);
-                w.show()?;
-                fit_small(&w, cfg.orb_size);
+                let initial = initial_position(&w, cfg.position);
+                if !initial.is_some_and(|(p, s)| stage::prepare(&w, cfg.orb_size, p, s)) {
+                    if let Some((p, _)) = initial {
+                        let _ = w.set_position(p);
+                    }
+                    w.show()?;
+                    fit_small(&w, cfg.orb_size);
+                }
                 // Windows：拖文件到小球上要自己挂 OLE 拖放（见 filedrop.rs）
                 #[cfg(windows)]
                 filedrop::watch(&w);
@@ -511,12 +523,34 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|win, event| {
+            if win.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::Destroyed | tauri::WindowEvent::Focused(false) => {
+                    let destroyed = matches!(event, tauri::WindowEvent::Destroyed);
+                    if let Some(state) = win.try_state::<AppState>() {
+                        state.orb_drag.cancel(destroyed);
+                    }
+                    if destroyed {
+                        stage::destroy();
+                        cursor::set(cursor::Watch::default());
+                        cursor::invalidate();
+                    }
+                }
+                tauri::WindowEvent::ScaleFactorChanged { .. } => cursor::invalidate(),
+                tauri::WindowEvent::Focused(true) => cursor::wake(),
+                _ => {}
+            }
+        })
         .invoke_handler(floatball_commands!(generate_handler))
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {
             // 退出时结束 MCP 子进程（Windows 上还有 Job Object 兜底）
             if let tauri::RunEvent::Exit = ev {
+                cursor::shutdown();
                 let m = app.state::<AppState>().mcp.clone();
                 tauri::async_runtime::block_on(m.shutdown(std::time::Duration::from_secs(3)));
             }

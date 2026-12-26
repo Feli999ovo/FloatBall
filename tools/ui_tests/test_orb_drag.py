@@ -309,35 +309,39 @@ async def test_orb_drag(orb_page):
     check(not await pg.evaluate("orbPress.dragged || orb.classList.contains('dragging')"), "网页先看到越过：等程序报，不自己开始")
 
     # 程序报越过：同样的步子，越过时刻报得早 50ms 的，弹簧要多走约 3 步（拉伸更大）
-    async def st_after(back):
-        return await pg.evaluate("""async (back) => {
-            const p = orbPress, at0 = performance.now() - p.armAt - back;
-            __emit('orb-drag-start', { dx: 20, dy: 0, at: at0 });
+    async def st_after(back, held=None, dt_since_press=None):
+        return await pg.evaluate("""async ([back, held, dt_since_press]) => {
+            const p = orbPress;
+            const at0 = dt_since_press != null ? p.t + dt_since_press - p.armAt : performance.now() - p.armAt - back;
+            const s0 = jellyState().steps;
+            const msg = held ? { dx: 20, dy: 0, at: at0, held } : { dx: 20, dy: 0, at: at0 };
+            __emit('orb-drag-start', msg);
             for (let i = 1; i <= Math.floor(back / 13); i++) __emit('orb-drag', { dx: 20, dy: 0, dt: 13, at: at0 + 13 * i });
+            const need = s0 + Math.floor(back / (1000 / 60)) + 1;
             const t = performance.now();
-            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-            return [jellyState().st, orb.classList.contains('dragging'), performance.now() - t];
-        }""", back)
+            await new Promise((r) => (function wait() {
+                if (jellyState().steps >= need || performance.now() - t > 500) r();
+                else requestAnimationFrame(wait);
+            })());
+            const js = jellyState();
+            return [back ? js.st : js.firstSt, orb.classList.contains('dragging'), performance.now() - t];
+        }""", [back, held, dt_since_press])
     st50, dragging, _ = await st_after(50)
     check(dragging and await pg.evaluate("orbPress.dragged"), "程序报越过：开始拖动")
     await pg.mouse.up(); await pg.wait_for_timeout(50)
-    await pg.evaluate("__mock.dragStarted = false"); await pg.wait_for_function("!jellyState().wob && Math.abs(jellyState().st) < 1e-3", timeout=3000)
+    await pg.evaluate("__mock.dragStarted = false"); await pg.wait_for_function("!jellyState().wob && !jellyState().drag && jellyState().st === 0 && jellyState().sv === 0", timeout=3000)
     await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.wait_for_timeout(30)
-    st0, _, _ = await st_after(0)
+    st0, _, _ = await st_after(0, dt_since_press=30)
     check(st50 > st0 * 1.5 and st50 > 0.02, f"弹簧从程序报的越过时刻起步：早报 50ms 的拉伸 {st50:.4f} > 刚报的 {st0:.4f}")
     await pg.mouse.up(); await pg.wait_for_timeout(50)
-    await pg.wait_for_function("!jellyState().wob && Math.abs(jellyState().st) < 1e-3", timeout=3000)
+    await pg.wait_for_function("!jellyState().wob && !jellyState().drag && jellyState().st === 0 && jellyState().sv === 0", timeout=3000)
     # 程序看到了按下时刻（held：按下到越过的毫秒）：第一步的间隔用它，不用偏晚的按下事件 timeStamp。
     # 同样 20px，按下到越过 300ms 的第一次速度只有 30ms 的十分之一，拉伸小得多
     await pg.mouse.move(48, 48); await pg.mouse.down(); await pg.wait_for_timeout(30)
-    st_h = await pg.evaluate("""async () => {
-        __emit('orb-drag-start', { dx: 20, dy: 0, at: performance.now() - orbPress.armAt, held: 300 });
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-        return jellyState().st;
-    }""")
+    st_h, _, _ = await st_after(0, held=300)
     check(0 < st_h < st0 * 0.3, f"第一步的间隔用程序看到的按下到越过的时长：held=300ms 的拉伸 {st_h:.4f} ≪ 不带的 {st0:.4f}")
     await pg.mouse.up(); await pg.wait_for_timeout(50)
-    await pg.wait_for_function("!jellyState().wob && Math.abs(jellyState().st) < 1e-3", timeout=3000)
+    await pg.wait_for_function("!jellyState().wob && !jellyState().drag && jellyState().st === 0 && jellyState().sv === 0", timeout=3000)
 
     # 程序一直不报越过（出了问题）：200ms 后停掉程序、退回系统拖动
     await reset(pg, (700, 400))

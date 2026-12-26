@@ -1,4 +1,5 @@
 import { jellyDrivingHl } from "./jelly.js";
+import { schedule } from "./stage.js";
 import { body, invoke, listen, orb, S } from "./state.js";
 
 export let doneTimer;
@@ -227,6 +228,7 @@ export function initOrb() {
   });
   const sync = () => {
     syncWatch();
+    schedule();
     follow();
   };
   new MutationObserver(sync).observe(body, { attributes: true, attributeFilter: ["class"] });

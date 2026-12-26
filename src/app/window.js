@@ -2,8 +2,10 @@ import { activeShare } from "./attach.js";
 import { hv, hvHide } from "./hover.js";
 import { calm, jellyDragStart, jellyGrab, jellyRelease, jellySample } from "./jelly.js";
 import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
+import { morph, progress } from "./morph.js";
 import { mood, poke } from "./orb.js";
 import { hidePeek, peekBox } from "./peek.js";
+import * as stage from "./stage.js";
 import {
   $,
   appWin,
@@ -11,6 +13,7 @@ import {
   BIG_W,
   bigH,
   body,
+  CAP_W,
   CARD_H,
   CARD_MAX,
   CARD_MIN,
@@ -112,6 +115,13 @@ const SLIDE_MS = 600,
 // 贴边滑出 / 缩回时窗口的移动动画：{ at 当前 x, to 目标 x, y, out 是否滑出, busy 正在挪的那一步 }
 let glide = null;
 
+function moveSmall(x, y) {
+  if (!stage.host) return appWin.setPosition(new LogicalPosition(x, y));
+  stage.small({ x, y });
+  syncHover();
+  return Promise.resolve(stage.paint());
+}
+
 async function slideTo(from, to, y, out) {
   const g = { at: from, to, y, out, busy: null };
   glide = g;
@@ -121,7 +131,7 @@ async function slideTo(from, to, y, out) {
   while (glide === g) {
     const u = quiet ? 1 : Math.min((performance.now() - t0) / SLIDE_MS, 1);
     g.at = from + (to - from) * slideEase(u);
-    g.busy = appWin.setPosition(new LogicalPosition(g.at, y)).catch(() => {});
+    g.busy = moveSmall(g.at, y).catch(() => {});
     await g.busy;
     if (u >= 1) break;
     await frame();
@@ -137,7 +147,7 @@ export async function stopGlide(jump = true) {
   if (!g) return;
   glide = null;
   await g.busy;
-  if (jump) await appWin.setPosition(new LogicalPosition(g.to, g.y)).catch(() => {});
+  if (jump) await moveSmall(g.to, g.y).catch(() => {});
 }
 export const gliding = () => !!glide;
 
@@ -195,6 +205,7 @@ function dropStalePress() {
 }
 
 export async function monitorArea() {
+  if (stage.host) return stage.area();
   // 拿不到显示器信息时（个别 Linux 环境）退回到网页的 screen 对象
   const fallback = () => ({
     x: screen.availLeft || 0,
@@ -222,6 +233,7 @@ export async function monitorArea() {
 }
 
 export async function winPos() {
+  if (stage.host) return stage.ballPos();
   const p = await appWin.outerPosition();
   const s = await appWin.scaleFactor();
   return { x: p.x / s, y: p.y / s };
@@ -230,6 +242,13 @@ export async function winPos() {
 // 改窗口的大小和位置。窗口往左或往上长（缩）的时候，有一两帧画的还是旧版面，小球会闪到别处；
 // 所以这种情况先把内容藏起来，等新版面排好再显示。
 export async function reshape(w, h, x, y, hide, relayout) {
+  if (stage.host) {
+    stage.setBox(w, h, x, y);
+    relayout();
+    syncHover();
+    await stage.paint();
+    return;
+  }
   if (hide) {
     body.classList.add("resizing");
     await frame();
@@ -277,12 +296,128 @@ export function grabBackdrop(r, a) {
   return Promise.race([shot, new Promise((res) => setTimeout(() => res(null), 250))]);
 }
 
+// Anchor the orb, not the card box. When growing left, the orb stays at the right end.
+let transition = 0,
+  cardBox;
+export function stageCard(anchor) {
+  S.anchor = { ...anchor };
+  const v = stage.viewport(),
+    side = mutable.SMALL;
+  const left = anchor.x - v.x,
+    right = v.x + v.w - anchor.x - side;
+  const above = anchor.y + side - v.y,
+    below = v.y + v.h - anchor.y;
+  const flipX = left > right,
+    flipY = above >= bigH(CARD_H) + 4 || above > below;
+  S.cardMax = Math.min(CARD_MAX, Math.max(1, Math.floor((flipY ? above : below) - bigH(0) - 4)));
+  const h = bigH(S.cardMax),
+    y = flipY ? anchor.y + side - h : anchor.y;
+  const bx = flipX ? anchor.x + side - CAP_W - PAD : anchor.x + PAD;
+  const x = Math.min(v.x + v.w - BIG_W, Math.max(v.x, bx - OVER - PAD));
+  body.classList.toggle("flip-x", flipX);
+  body.classList.toggle("flip-y", flipY);
+  body.classList.add("big");
+  stage.setBox(BIG_W, h, x, y);
+  cardBox = { x, y, h, bx, flipX };
+  $("#card").classList.remove("glassy");
+  barPosition();
+  if (S.open) fitNow();
+}
+
+function barPosition() {
+  const { x, bx, flipX } = cardBox;
+  const width = mutable.SMALL - PAD * 2;
+  const shift = (CAP_W - width) * (1 - progress);
+  const bar = $("#bar");
+  bar.style.left = `${bx - x - PAD + (flipX ? shift : 0)}px`;
+  bar.style.setProperty("--span", `${CAP_W - shift}px`);
+}
+
+async function stageBackdrop(box) {
+  const { x, y, h } = box,
+    a = stage.area(),
+    k = a.mon.s,
+    side = mutable.SMALL;
+  const [bd, cl] = await Promise.all([
+    grabBackdrop({ x, y, w: BIG_W, h }, a),
+    grabCapLens({ x: x - side / 2, y: S.anchor.y - side / 2, w: BIG_W + side, h: side * 2 }, k),
+  ]);
+  if (!stage.host || !S.open || box !== cardBox) return;
+  if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
+  else
+    setCapBackdrop(bd, { x: Math.round(x * k), y: Math.round(y * k), w: Math.round(BIG_W * k), h: Math.round(h * k) });
+  if (bd) {
+    const card = $("#card");
+    card.style.setProperty("--bd", `url("${bd}")`);
+    card.style.setProperty("--bd-size", `${BIG_W}px ${h}px`);
+    card.classList.add("glassy");
+    glassPos(card);
+  }
+}
+
+async function changeStage(open, view, from) {
+  if (open && S.open) {
+    showView(view || "chat");
+    focusAsk();
+    return;
+  }
+  const id = ++transition;
+  if (open && !body.classList.contains("big")) {
+    const p = from ? from.p : stage.ballPos();
+    if (from) {
+      from.used = true;
+      from.relayout();
+    }
+    if (docked) {
+      if (!orb.classList.contains("peel")) p.x -= docked * tuckShift();
+      S.redock = docked;
+      orb.classList.remove("peel");
+      setDock(0);
+    }
+    stageCard(p);
+  }
+  S.open = open;
+  syncHover();
+  // Both pieces stay mounted until the last frame. No opacity:0 on the container.
+  if (open) {
+    body.classList.remove("collapsed");
+    showView(view || "chat");
+    fitNow();
+    syncLensWin();
+    stageBackdrop(cardBox);
+    appWin.setFocus().catch(() => {});
+  } else {
+    orb.focus({ preventScroll: true });
+  }
+  const done = await morph(open, () => {
+    barPosition();
+    stage.paint();
+  });
+  if (!done || id !== transition || !stage.host) return;
+  if (open) {
+    focusAsk();
+  } else {
+    body.classList.add("collapsed");
+    body.classList.remove("big", "flip-x", "flip-y");
+    $("#card").style.height = "";
+    stage.small(S.anchor);
+    syncHover();
+    lensSoon();
+    if (S.redock) {
+      S.redock = 0;
+      await settle();
+    }
+  }
+  await stage.paint();
+}
+
 // from：拖文件吞完时小球窗口还是方块（feed.js 的 handoff）—— 照小球原来的位置算，藏着改窗口，排版面时换回小球版面
 export async function expand(view, from) {
   if (hv.shown || hv.hiding) await hvHide();
   if (peekBox) await hidePeek();
   // 贴边的球正在滑出 / 缩回：直接放到终点再按它换算；别的短动画时点下去：等它停稳再展开，不要吞掉这次点击
   await stopGlide();
+  if (stage.host) return changeStage(true, view, from);
   for (let i = 0; mutable.morphing && i < 20; i++) await new Promise((r) => setTimeout(r, 25));
   if (mutable.morphing) {
     jslog("展开被动画挡住");
@@ -367,6 +502,7 @@ export async function expand(view, from) {
 }
 
 export async function collapse() {
+  if (stage.host && S.open) return changeStage(false);
   if (!S.open || mutable.morphing) return;
   mutable.morphing = true;
   try {
@@ -395,7 +531,7 @@ export async function collapse() {
 /* ───────── 卡片随内容长高（照原型 placeChat） ─────────
    对话页：最后一条消息的底 + 12（.x-msgs 的下内边距）+ 卡片在对话区以下的部分；空白页按欢迎语的高度；历史页按列表；
    任务等别的面板始终最高。最矮 160，最高 S.cardMax（展开时按这一侧的空间算好，窗口也按它留好）。
-   卡片外面透明的那一截不接鼠标（hit_region）：长高时先放开再长，变矮时先变矮、画完再收，卡片的边不会被切掉一帧。 */
+   小窗卡片外面透明的那一截不接鼠标（stage_hit 的 strip）：长高时先放开再长，变矮时先变矮、画完再收。 */
 let fitRaf = 0,
   fitSeq = 0,
   region = "";
@@ -461,7 +597,7 @@ function setRegion(top, bottom) {
   const key = top + "/" + bottom;
   if (key === region) return;
   region = key;
-  invoke("hit_region", { top, bottom }).catch(() => {});
+  invoke("stage_hit", { frame: null, strip: [top, bottom] }).catch(() => {});
 }
 
 function glassPos(card) {
@@ -475,6 +611,15 @@ export async function fitNow() {
     seq = ++fitSeq,
     h = cardNeed(),
     grow = h > card.offsetHeight || !card.style.height;
+  if (stage.host) {
+    if (card.style.height !== `${h}px`) {
+      card.style.height = `${h}px`;
+      glassPos(card);
+    }
+    body.style.setProperty("--dead", `${body.classList.contains("flip-y") ? 0 : S.cardMax - h}px`);
+    stage.schedule();
+    return;
+  }
   const [top, bottom] = solid(card, h);
   body.style.setProperty("--dead", (body.classList.contains("flip-y") ? 0 : innerHeight - bottom) + "px");
   // 长高：先放开再长（同一帧里，原型也是每帧跟着内容长）；变矮：先变矮，画完两帧再收，卡片的边不会被切掉
@@ -494,17 +639,26 @@ export function toggle() {
 }
 
 export function focusAsk() {
-  if (!$("#vChat").hidden) setTimeout(() => ask.focus(), 30);
+  if (!$("#vChat").hidden)
+    setTimeout(() => {
+      if (S.open) ask.focus();
+    }, 30);
 }
 
 export async function settle() {
   dropStalePress();
   if (mutable.morphing || hv.shown) return;
+  if (stage.host) await stage.settled();
   const p = await winPos();
   if (S.open) {
     // 只有用户在展开状态下亲手拖动时才更新收起位置；展开时程序自己挪窗口（贴着屏幕边缩回来）不算
     if (!S.userMoved) return;
     S.userMoved = false;
+    if (stage.host) {
+      S.anchor = p;
+      invoke("save_position", p).catch(() => {});
+      return;
+    }
     // 展开时拖动了胶囊上的小球：把收起后的位置也跟着挪
     const flipX = body.classList.contains("flip-x"),
       flipY = body.classList.contains("flip-y");
@@ -534,7 +688,7 @@ export async function settle() {
   y = Math.max(a.y - PAD + 2, Math.min(y, a.y + a.h - mutable.SMALL + PAD - 2));
   if (x !== p.x || y !== p.y) {
     mutable.morphing = true;
-    await appWin.setPosition(new LogicalPosition(x, y));
+    await moveSmall(x, y);
     setTimeout(() => (mutable.morphing = false), 60);
   }
   invoke("save_position", { x, y }).catch(() => {});
@@ -711,7 +865,7 @@ export function initWindow() {
   listen("orb-drag-end", () => {
     if (press && press.dragged) release();
   });
-  window.addEventListener("pointercancel", () => {
+  function cancelPress() {
     if (press && press.voice && mutable.vc && mutable.vc.mode === "press") vcCancel();
     if (press && press.dragged) return release();
     if (press) {
@@ -720,6 +874,17 @@ export function initWindow() {
       disarm(press);
     }
     press = null;
+  }
+  window.addEventListener("pointercancel", cancelPress);
+  orb.addEventListener("lostpointercapture", cancelPress);
+  listen("orb-drag-cancel", cancelPress);
+  // 唯一采样者第一次读数失败（例如 Wayland）：仍用网页判定 + 系统拖动。
+  listen("orb-drag-unavailable", () => {
+    const p = press;
+    if (!p || p.dragged || p.voice || p.arm === "off") return;
+    p.arm = "fail";
+    p.own = false;
+    if (p.crossed) startDrag(p, null, 0, true);
   });
   window.addEventListener("pointerup", release);
   async function release() {
@@ -786,6 +951,7 @@ export function initWindow() {
   // 拖完停下 350ms 后：贴边吸附 + 记住位置
   moveTimer = 0;
   appWin.onMoved(() => {
+    if (stage.host) return;
     if (mutable.morphing || glide || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出 / 缩回、弹出小泡不算拖动
     // 自己接管的拖动：松手时已经吸过边；拖动中和刚松手时程序挪窗口发来的 moved 不再重复处理
     if ((press && press.own) || performance.now() - (dragEndAt || -1e9) < 300) {

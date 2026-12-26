@@ -80,9 +80,13 @@ mod lens {
     const CHANGE_TOL: u8 = 16;
     const CHANGE_AREA: f64 = 0.02;
     /// 上一张真截图时「带小球的那张」：指纹、区域、像素。下次检查拿它比变了多大一块
-    #[allow(clippy::type_complexity)]
-    static REF: std::sync::Mutex<Option<(u64, capture::Rect, image::RgbaImage)>> =
-        std::sync::Mutex::new(None);
+    struct Reference {
+        sig: u64,
+        region: capture::Rect,
+        image: image::RgbaImage,
+        masks: Vec<capture::Rect>,
+    }
+    static REF: std::sync::Mutex<Option<Reference>> = std::sync::Mutex::new(None);
 
     async fn grab(
         region: capture::Rect,
@@ -112,8 +116,23 @@ mod lens {
         let Some((rect, plain)) = grab(region).await? else {
             return Ok(None);
         };
-        let win_img = capture::win_in_image(win, rect, plain.width(), plain.height());
-        let sig = capture::sig_outside(&plain, win_img);
+        let layout = stage::layout()?;
+        let win_img = capture::win_in_image(
+            layout.as_ref().map_or(win, |l| l.orb),
+            rect,
+            plain.width(),
+            plain.height(),
+        );
+        let masks = layout.map_or_else(
+            || vec![win_img],
+            |l| {
+                l.visible
+                    .iter()
+                    .map(|v| capture::win_in_image(v.rect, rect, plain.width(), plain.height()))
+                    .collect()
+            },
+        );
+        let sig = capture::sig_outside(&plain, &masks);
         let n = CHECKS.fetch_add(1, Ordering::Relaxed);
         if known == Some(sig) {
             if n < 4 || n.is_multiple_of(50) {
@@ -136,8 +155,10 @@ mod lens {
         if let Some(k) = known {
             let f = match REF.lock() {
                 Ok(g) => match g.as_ref() {
-                    Some((s, r, img)) if *s == k && *r == rect => {
-                        capture::changed_outside(img, &plain, win_img, CHANGE_TOL)
+                    Some(prev) if prev.sig == k && prev.region == rect => {
+                        let mut both = prev.masks.clone();
+                        both.extend_from_slice(&masks);
+                        capture::changed_outside(&prev.image, &plain, &both, CHANGE_TOL)
                     }
                     _ => 1.0,
                 },
@@ -204,7 +225,12 @@ mod lens {
         }
         let ball = capture::window_diff(&plain, &img, win_img);
         if let Ok(mut g) = REF.lock() {
-            *g = Some((sig, rect, plain));
+            *g = Some(Reference {
+                sig,
+                region: rect,
+                image: plain,
+                masks,
+            });
         }
         let url = capture::encode_png(img)?;
         log::info!(
@@ -299,7 +325,7 @@ struct Grab {
 }
 static GRAB: Mutex<Option<Grab>> = Mutex::new(None);
 
-/// 截屏提问：截下鼠标所在的整块屏幕（小球不在图里，用来裁），铺满屏幕的「grab」窗口压暗屏幕让用户框选（单击窗口截整个窗口），
+/// 截屏提问：按球心选屏（小球不在图里，用来裁），铺满屏幕的「grab」窗口压暗屏幕让用户框选（单击窗口截整个窗口），
 /// 球照原型留在遮罩下面一起变暗。Windows 先露出窗口、截图随后垫上（grab_start_live）；其他系统先截好再露出（grab_start_shot）。
 /// 页面准备好后调 grab_shown 才露出窗口；选好调 grab_fly（缩略图飞向小球）再调 grab_finish，Esc / 右键调 grab_cancel。
 #[tauri::command]
@@ -312,20 +338,29 @@ pub async fn grab_start(app: AppHandle) -> Result<(), AppError> {
     if GRAB.lock().unwrap().is_some() {
         return Ok(());
     }
-    let (cx, cy) = app
-        .cursor_position()
-        .map(|p| (p.x as i32, p.y as i32))
-        .unwrap_or((0, 0));
     let state = app.state::<AppState>();
     let _guard = state.screen_capture.lock().await;
     let win = main_window(&app).ok_or_else(|| AppError::new(ErrorKind::Internal, "no window"))?;
     let ball = win.is_visible().unwrap_or(false);
-    // 小球中心（物理像素）：前端截屏前已经收成小球，窗口中心就是球心
-    let pos = win.outer_position().ok().filter(|_| ball);
-    let size = win.outer_size().ok();
-    let orb = pos
-        .zip(size)
-        .map(|(p, s)| (p.x + s.width as i32 / 2, p.y + s.height as i32 / 2));
+    let center = if let Some(l) = stage::layout()? {
+        let [x, y] = l.center();
+        (x, y)
+    } else {
+        let p = win.inner_position().map_err(|e| e.to_string())?;
+        let z = win.inner_size().map_err(|e| e.to_string())?;
+        (p.x + z.width as i32 / 2, p.y + z.height as i32 / 2)
+    };
+    let orb = ball.then_some(center);
+    #[cfg(target_os = "macos")]
+    let (cx, cy) = {
+        let s = win.scale_factor().map_err(|e| e.to_string())?;
+        (
+            (center.0 as f64 / s).round() as i32,
+            (center.1 as f64 / s).round() as i32,
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (cx, cy) = center;
     if let Some(bar) = app.get_webview_window("selbar") {
         selection::bar_hide(&bar);
     }
@@ -646,24 +681,74 @@ pub async fn share_probe(
     target: capture::Target,
 ) -> Result<capture::SharePeek, AppError> {
     check_permission()?;
-    // 小球和共享胶囊自己一直在动：共享整个屏幕时把它们那块涂黑
-    let own: Vec<(i32, i32, u32, u32)> = ["main", "sharecap"]
-        .iter()
-        .filter_map(|label| {
-            let w = app.get_webview_window(label)?;
-            if !w.is_visible().unwrap_or(false) {
-                return None;
-            }
-            let p = w.outer_position().ok()?;
-            let s = w.outer_size().ok()?;
-            Some((p.x, p.y, s.width, s.height))
-        })
-        .collect();
-    Ok(
-        tauri::async_runtime::spawn_blocking(move || capture::peek(target, &own))
+    // Selected window capture excludes our own windows. Screen capture uses just the
+    // committed silhouettes and the independent share control, never a pending host.
+    let screen = matches!(target, capture::Target::Screen { .. });
+    let own = if screen {
+        obstructions(&app)?
+    } else {
+        Vec::new()
+    };
+    let (peek, before) =
+        tauri::async_runtime::spawn_blocking(move || (capture::peek(target, &own), own))
             .await
-            .map_err(|e| e.to_string())??,
-    )
+            .map_err(|e| e.to_string())?;
+    if screen && obstructions(&app)? != before {
+        return Err("geometry changed during probe".to_string().into());
+    }
+    Ok(peek?)
+}
+
+// Compare in xcap monitor coordinates. On macOS each window has its own backing
+// scale, so bring both back to points before mapping into the selected display.
+type Obstruction = (i32, i32, u32, u32);
+
+fn obstructions(app: &AppHandle) -> Result<Vec<Obstruction>, String> {
+    let mut own = Vec::new();
+    for label in ["main", "sharecap"] {
+        let Some(w) = app.get_webview_window(label) else {
+            continue;
+        };
+        if !w.is_visible().map_err(|e| e.to_string())? {
+            continue;
+        }
+        let p = w.inner_position().map_err(|e| e.to_string())?;
+        let z = w.inner_size().map_err(|e| e.to_string())?;
+        let scale = w.scale_factor().map_err(|e| e.to_string())?;
+        let mut push = |r: capture::Rect| {
+            let s = if cfg!(target_os = "macos") {
+                scale
+            } else {
+                1.0
+            };
+            let x = (r.x as f64 / s).floor();
+            let y = (r.y as f64 / s).floor();
+            let right = ((r.x as f64 + r.w as f64) / s).ceil();
+            let bottom = ((r.y as f64 + r.h as f64) / s).ceil();
+            own.push((x as i32, y as i32, (right - x) as u32, (bottom - y) as u32));
+        };
+        if label == "main" {
+            if let Some(l) = stage::layout()? {
+                if l.host.origin != [p.x, p.y]
+                    || l.host.size != [z.width, z.height]
+                    || l.host.scale != scale
+                {
+                    return Err("stage moved".into());
+                }
+                for v in l.visible {
+                    push(v.rect);
+                }
+                continue;
+            }
+        }
+        push(capture::Rect {
+            x: p.x,
+            y: p.y,
+            w: z.width,
+            h: z.height,
+        });
+    }
+    Ok(own)
 }
 
 #[tauri::command]

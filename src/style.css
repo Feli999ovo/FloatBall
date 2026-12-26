@@ -956,3 +956,30 @@ body:not(.collapsed) #vcBub, body:not(.collapsed) #vcRip { display: none; }
 .x-lbgo{flex:none;display:flex;align-items:center;gap:8px;width:100%;min-height:40px;margin-top:10px;padding:0 10px;border:0;border-top:1px solid rgba(255,255,255,.12);border-radius:0;background:none;color:rgba(255,255,255,.78);font-size:14px;line-height:1.3;font-weight:400;font-family:inherit;text-align:left;cursor:pointer}
 .x-lbgo:hover,.x-lbgo:focus-visible{color:#fff;outline:none;background:rgba(255,255,255,.06);border-radius:10px}
 .x-lbgo span{margin-left:auto;font-size:12px;line-height:1.3;color:rgba(255,255,255,.55)}
+
+/* #82: a translated virtual window inside the single native host. Fixed overlays use
+   this containing block too. The card is revealed, never scaled with its text. */
+body.stage { position: absolute; inset: 0 auto auto 0; width: var(--stage-w); height: var(--stage-h);
+  transform: translate(var(--stage-x), var(--stage-y)); overflow: visible; --reveal: 0; }
+body.stage #bar, body.stage.big #bar { transition: none; align-self: flex-start; margin: 0; }
+body.stage.big #bar { width: var(--span); }
+body.stage.big.flip-x #bar { flex-direction: row-reverse; }
+body.stage.big.flip-x .cap-glass { transform: scaleX(-1); }
+body.stage.big.flip-x #capsule { margin: 0 calc(var(--orb) * -0.28) 0 calc(var(--orb) * 0.2); padding: 0 calc(var(--orb) * 0.47) 0 8px; }
+body.stage.big #card { transform: none; transition: none; opacity: var(--reveal);
+  clip-path: inset(0 0 calc((1 - var(--reveal)) * 100%) 0 round 22px); }
+body.stage.big.flip-y #card { clip-path: inset(calc((1 - var(--reveal)) * 100%) 0 0 0 round 22px); }
+body.stage.big .cap { transition: none; opacity: min(1, calc(var(--reveal) * 3)); }
+body.stage.big #orb :is(.shade, .body, .glass) { transition: none; opacity: clamp(0, calc(2 - var(--reveal) * 3), 1); }
+body.stage.big #capsule { transition: none; opacity: max(0, calc(3 * var(--reveal) - 2)); overflow: hidden; }
+body.stage #attach { min-width: 0; max-width: 36%; overflow-x: auto; scrollbar-width: none; }
+body.stage #attach .chip { flex: none; max-width: 100%; }
+body.stage #attach .chip button { flex: none; }
+body.stage #vcMic, body.stage #card header .ib { min-width: 44px; min-height: 44px; }
+body.stage #card header { gap: 0; padding-block: 0 4px; }
+body.stage.big #card .view { min-height: 0; }
+/* The global 0.01ms rule still interpolates the translated viewport for one frame.
+   Snap geometry and its native hit region together, including the very first paint. */
+@media (prefers-reduced-motion: reduce) {
+  body.stage, body.stage *, body.stage *::before, body.stage *::after { transition: none !important; }
+}

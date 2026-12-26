@@ -6,7 +6,8 @@
 // 没有底图（macOS 没授权、老系统、截图失败）就退回原型画布被污染时的纯色 #1a1640（26,22,64），即深海军蓝内核。
 // 球 core = 1（深色内核），胶囊 core = 0（清透胶囊，同一种材质）。
 
-import { appWin, body, invoke, jslog, mutable, orb, S } from "./state.js";
+import * as stage from "./stage.js";
+import { appWin, body, invoke, mutable, orb, S } from "./state.js";
 
 const FALL = [26, 22, 64]; // 原型 drawWall() 的退化底色（= WALL_BASE #1a1640）
 let SR = FALL[0],
@@ -302,7 +303,10 @@ export async function refreshLens(force) {
   if (busy || !orbCv || S.open || mutable.morphing) return;
   busy = true;
   try {
-    const [p, s, sz] = await Promise.all([appWin.outerPosition(), appWin.scaleFactor(), appWin.outerSize()]);
+    const gen = stage.host?.generation;
+    const [p, s, sz] = stage.host
+      ? [{ x: stage.host.origin[0], y: stage.host.origin[1] }, stage.host.scale, stage.screenBall()]
+      : await Promise.all([appWin.outerPosition(), appWin.scaleFactor(), appWin.outerSize()]);
     wpos = { x: p.x, y: p.y };
     scale = s || 1;
     // 用 #orb 的位置和画布的布局尺寸：小球在呼吸、漂浮，量里面那层会每次差一两个像素，指纹就对不上了
@@ -311,19 +315,27 @@ export async function refreshLens(force) {
     const cx = p.x + (r.left + r.width / 2) * scale,
       cy = p.y + (r.top + r.height / 2) * scale,
       side = Math.round(half * 2 * scale);
-    const t0 = performance.now();
     const res = await invoke("lens_backdrop", {
       x: Math.round(cx - side / 2),
       y: Math.round(cy - side / 2),
       w: side,
       h: side,
-      wx: p.x,
-      wy: p.y,
+      wx: sz.x ?? p.x,
+      wy: sz.y ?? p.y,
       ww: sz.width,
       wh: sz.height,
       knownSig: force || !orbBd ? null : sig,
     });
-    if (!res) return;
+    if (gen !== stage.host?.generation || S.open) return;
+    if (!res) {
+      if (orbBd) {
+        orbBd = null;
+        sig = null;
+        ver++;
+        draw();
+      }
+      return;
+    }
     sig = res.sig;
     if (!res.url) {
       run = 0; // 桌面没变（或只变了零星一点，程序端按变化面积判断）
@@ -331,13 +343,10 @@ export async function refreshLens(force) {
     }
     if (!force) run++;
     const bd = await decode(res.url, { x: res.x, y: res.y, w: res.w, h: res.h });
-    if (!bd) return;
+    if (!bd || gen !== stage.host?.generation || S.open) return;
     orbBd = bd;
     ver++;
-    const t1 = performance.now();
     draw();
-    if (ver <= 3 || ver % 20 === 0)
-      jslog(`透镜底图第 ${ver} 张：截图+解码 ${Math.round(t1 - t0)}ms，着色 ${Math.round(performance.now() - t1)}ms`);
   } catch (_) {
     // 拿不到就保持现在的底（没有底图时是原型的纯色）
   } finally {
@@ -356,7 +365,8 @@ export function lensSoon(ms = 150) {
 // 窗口临时不进截图，截到的是清晰的桌面，原型的胶囊就是这样透出壁纸再折射。拿不到返回空
 export async function grabCapLens(r, k) {
   try {
-    const [p, sz] = await Promise.all([appWin.outerPosition(), appWin.outerSize()]);
+    const ball = stage.host && stage.screenBall();
+    const [p, sz] = ball ? [ball, ball] : await Promise.all([appWin.outerPosition(), appWin.outerSize()]);
     const shot = invoke("lens_backdrop", {
       x: Math.round(r.x * k),
       y: Math.round(r.y * k),
@@ -387,7 +397,9 @@ export async function setCapBackdrop(url, rect) {
 // 窗口换了位置和大小（展开 / 收起）之后：取样点按新的窗口位置算
 export async function syncLensWin() {
   try {
-    const [p, s] = await Promise.all([appWin.outerPosition(), appWin.scaleFactor()]);
+    const [p, s] = stage.host
+      ? [{ x: stage.host.origin[0], y: stage.host.origin[1] }, stage.host.scale]
+      : await Promise.all([appWin.outerPosition(), appWin.scaleFactor()]);
     wpos = { x: p.x, y: p.y };
     scale = s || 1;
     drawSoon();

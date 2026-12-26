@@ -1,3 +1,4 @@
+import * as stage from "./stage.js";
 import { $, appWin, invoke, LogicalSize, mutable, PAD, S } from "./state.js";
 import { toastErr } from "./toast.js";
 
@@ -41,7 +42,10 @@ export function applyLook() {
   if (small !== mutable.SMALL) {
     mutable.SMALL = small;
     // 收起着的时候窗口就是小球那么大，跟着改
-    if (!S.open) appWin.setSize(new LogicalSize(mutable.SMALL, mutable.SMALL)).catch(() => {});
+    if (stage.host) {
+      if (!S.open && document.body.classList.contains("stage")) stage.small(stage.ballPos());
+      stage.schedule();
+    } else if (!S.open) appWin.setSize(new LogicalSize(mutable.SMALL, mutable.SMALL)).catch(() => {});
   }
 }
 
