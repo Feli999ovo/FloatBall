@@ -31,6 +31,7 @@ let jel,
   hyPrev = 0,
   ownsHl = false,
   wob = 0,
+  steps = 0,
   drag = null;
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -50,7 +51,7 @@ export function jellyGrab() {
 // 拖动在弹簧里和实际一样长，松手时弹簧所处的相位和原型相同
 export function jellyDragStart(firsts, t0) {
   const now = performance.now();
-  drag = { vx: 0, vy: 0, t: now, dx: 0, dy: 0, dt: 0, q: [] };
+  drag = { vx: 0, vy: 0, t: now, dx: 0, dy: 0, dt: 0, q: [], firstSt: 0 };
   const back = t0 > now - 120 && t0 < now ? now - t0 : 0;
   for (const p of firsts || []) jellySample(p, p.t);
   if (raf) acc += back;
@@ -81,7 +82,7 @@ export function jellyRelease(settled) {
 }
 
 export function jellyState() {
-  return { st, sv, ang, hx, hy, wob, drag: !!drag };
+  return { st, sv, ang, hx, hy, wob, drag: !!drag, steps, firstSt: drag ? drag.firstSt : 0 };
 }
 
 // 拖动或松手后高光滞后还没归零时由这里写 --hx/--hy，不和 orb.js 的光标视差打架
@@ -98,6 +99,7 @@ function kick() {
 
 // 原型一帧的计算（速度平滑、弹簧、高光缓动）
 function step(now) {
+  steps++;
   stPrev = st;
   hxPrev = hx;
   hyPrev = hy;
@@ -130,6 +132,7 @@ function step(now) {
   if (drag && target > 0.02) ang = Math.atan2(drag.vy, drag.vx);
   sv = (sv + (target - st) * 0.18) * 0.78;
   st += sv;
+  if (drag) drag.firstSt ||= st;
 }
 
 // 窗口四周只有 PAD 宽的透明边：过冲的峰值（含松手瞬间与落定晃动叠加）超出时柔和地压一下，不让玻璃被窗口边裁掉
@@ -174,7 +177,7 @@ function render(now, k) {
 
 function loop(now) {
   raf = 0;
-  acc += Math.min(now - last, 100);
+  acc += Math.max(0, Math.min(now - last, 100));
   last = now;
   let n = 0;
   while (acc >= STEP && n < 10) {
