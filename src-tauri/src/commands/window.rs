@@ -45,10 +45,12 @@ pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
     std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
         let Some(w) = skills_window(&app) else {
+            hide_ctx_menu(&app);
             return;
         };
         let t_build = t0.elapsed();
         if w.is_visible().unwrap_or(false) {
+            hide_ctx_menu(&app);
             let _ = w.unminimize();
             let _ = w.set_focus();
             return;
@@ -114,6 +116,8 @@ pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
                 scale,
             },
         );
+        // 从右键菜单点的「技能」：窗口出来了再收菜单（见 ctx_act）
+        hide_ctx_menu(&app);
         log::info!(
             "技能库打开：取窗口 {} ms，底图 {} ms，发出打开 {} ms",
             t_build.as_millis(),
@@ -888,12 +892,22 @@ pub fn ctx_prefetch(app: AppHandle) {
     let _ = app;
 }
 
+fn hide_ctx_menu<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(m) = app.get_webview_window("ctxmenu") {
+        if m.is_visible().unwrap_or(false) {
+            let _ = m.hide();
+        }
+    }
+}
+
 /// 菜单里点了一项（或点别处、Esc 关掉时 id 为空）
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn ctx_act(app: AppHandle, id: String) {
-    if let Some(m) = app.get_webview_window("ctxmenu") {
-        let _ = m.hide();
+    // 「技能」：菜单留到技能库窗口显示出来再收（open_skills_window），照原型菜单收起和窗口淡入在同一刻，
+    // 不先露出一段空桌面
+    if id != "skills" {
+        hide_ctx_menu(&app);
     }
     let _ = app.emit_to("main", "ctx", false);
     if !id.is_empty() {
