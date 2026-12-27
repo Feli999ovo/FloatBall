@@ -611,9 +611,10 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   Shot 's20_定时任务'
   Esc; Start-Sleep -Milliseconds 700; Ensure-Collapsed
 
-  # 交给终端照原型在对话卡片的「⋯」里（不在右键菜单里）：展开 → 点「⋯」→ 交给终端
+  # 交给终端照原型在对话卡片的「⋯」里（不在右键菜单里）：打开对话卡片 → 点「⋯」→ 交给终端。
+  # 照原型 Alt+Space 唤起只开胶囊（空对话不出卡），所以用「新对话」快捷键 Alt+N 打开卡片（原型这里点的也是开对话卡片的按钮 #chatBtn）
   Scene 's21_交给终端' '对话卡片「⋯」→ 交给终端' 'wide' 25 3000 {
-    TypeText '% '; Start-Sleep -Milliseconds 1200
+    TypeText '%n'; Start-Sleep -Milliseconds 1200
     if (UiaClick '更多：钉住、临时对话、交给终端') { Start-Sleep -Milliseconds 400; M 'enter'; [void](UiaClick '交给终端') } else { Note 's21' '没找到「⋯」按钮' }
   }
   Shot 's21_交给终端'
