@@ -13,6 +13,7 @@ async def test_queue_receipts(orb_page):
         await pg.press("#ask", "Enter")
     check(await pg.locator(".m.queued").count() == 3 and await pg.evaluate("__mock.chatProbe.map(p => [p.q, p.plan])") == [["第一条规划", True]], "生成中接收待发消息，未提前传给后端")
     await pg.locator(".m.queued").last.get_by_role("button", name="删除待发消息").click()
+    check(not await pg.locator(".m.queued .meta").filter(has_text="不含共享画面").count(), "未开启共享时不显示共享提示")
     await shot("p1_plan_and_queue")
     await pg.evaluate("window.__planConv = S.conv; newChat()")
     check(await pg.get_attribute("#planToggle", "aria-pressed") == "false", "新对话默认执行")
@@ -119,3 +120,45 @@ async def test_queue_receipts(orb_page):
     check(await pg.locator("#pendingHead").count() == 0 and await pg.is_hidden("#tBadge"), "待办处理完后隐藏分组和角标")
     await pg.evaluate("delete __mock.pendingProbe; newChat()")
     await pg.click("#tabChat")
+
+
+async def test_shared_queue(orb_page):
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("async () => { newChat(); __mock.chatProbe = []; await expand('chat'); }")
+    await pg.fill("#ask", "占用对话")
+    await pg.press("#ask", "Enter")
+    await pg.wait_for_function("__mock.chatProbe.length === 1")
+    await pg.evaluate("__emit('menu', 'share')")
+    await pg.click("#shareList button:first-child")
+    await pg.locator("#shareBanner").wait_for()
+    for prompt in ["自动出队", "停止后重发"]:
+        await pg.fill("#ask", prompt)
+        await pg.press("#ask", "Enter")
+    # 与普通消息同队的独立选区动作不应该出现共享画面提示。
+    await pg.evaluate("""async () => {
+        const {sendExplicit} = await import('./app/send.js');
+        sendExplicit(S.conv, '提取文字', [{kind: 'image', url: document.createElement('canvas').toDataURL()}]);
+    }""")
+    queued = pg.locator(".m.user.queued")
+    hints = await queued.locator(".meta").all_inner_texts()
+    check(len(hints) == 3 and all("不含共享画面" in h for h in hints[:2]) and "不含共享画面" not in hints[2],
+          "仅普通共享队列项提示不含共享画面")
+    check(await pg.evaluate("__mock.chatProbe.length === 1 && !__mock.calls.includes('capture_shared')"), "忙碌排队不抢发、不截图")
+    await queued.last.get_by_role("button", name="删除待发消息").click()
+    await pg.evaluate("__mock.finishChatProbe()")
+    await pg.wait_for_function("__mock.chatProbe.length === 2")
+    check(await pg.evaluate("__mock.lastMessages.at(-1).content") == "自动出队", "出队只发原文字")
+    await pg.click("#stopBtn")
+    await pg.evaluate("__mock.finishChatProbe()")
+    retry = queued.get_by_role("button", name="重新发送")
+    await retry.wait_for()
+    check("不含共享画面" in await queued.locator(".meta").inner_text(), "待重发时仍提示不含共享画面")
+    await retry.click()
+    await pg.wait_for_function("__mock.chatProbe.length === 3")
+    check(await pg.evaluate("__mock.lastMessages.at(-1).content") == "停止后重发", "重发也只发原文字")
+    await pg.evaluate("__mock.finishChatProbe()")
+    await pg.wait_for_function("!S.busy")
+    check(await pg.evaluate("__mock.chatProbe.length === 3 && !__mock.calls.includes('capture_shared')")
+          and await queued.count() == 0, "出队、取消和重发均不补截或多发")
+    check(not errs, "共享排队无 JS 错误 " + "; ".join(errs))

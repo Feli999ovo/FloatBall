@@ -102,3 +102,61 @@ async def test_selection_actions(orb_page):
     await pg.keyboard.press("Escape")
     await pg.evaluate("delete __mock.captureError")
     check(not errs, "B6 界面无 JS 错误 " + "; ".join(errs))
+
+
+async def check_inflight_shared_capture(orb_page, change):
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("async () => { newChat(); await expand('chat'); __mock.chatProbe = []; __mock.holdCapture = true; }")
+    await pg.evaluate("__emit('menu', 'share')")
+    await pg.click("#shareList button:first-child")
+    question = "截图时" + change
+    expected = question
+    if change == "暂停后恢复":
+        # 明确选择的附件与共享桩返回的画面不同，不能一起丢掉或被替换。
+        url = await pg.evaluate("document.createElement('canvas').toDataURL()")
+        await pg.evaluate("__emit('menu', 'capture')")
+        await pg.wait_for_function("__mock.grabStarted === 1")
+        await pg.evaluate("url => __emit('grab:done', {act: 'ask', url, w: 300, h: 150, fly: false})", url)
+        await pg.locator(".m.user.stage img").wait_for()
+        expected = [{"type": "text", "text": question}, {"type": "image_url", "image_url": {"url": url}}]
+    await pg.fill("#ask", question)
+    await pg.press("#ask", "Enter")
+    await pg.wait_for_function("typeof __mock.finishCapture === 'function'")
+    paused = await pg.evaluate("""async change => {
+        const {activeShare, pauseShare, startSharing} = await import('./app/attach.js');
+        if (change === '换目标') startSharing(S.conv, {title: '另一窗口', target: {kind: 'window', key: {id: 7, pid: 11}}});
+        else if (change === '过期') activeShare(S.conv).until = Date.now() - 1;
+        else {
+            pauseShare(S.conv);
+            if (change === '暂停后恢复') pauseShare(S.conv);
+        }
+        __mock.holdCapture = false;
+        __mock.finishCapture();
+        return activeShare(S.conv)?.paused;
+    }""", change)
+    if change.startswith("暂停"):
+        check(paused is (change == "暂停"), f"{change}：截图返回前共享状态已切换")
+    await pg.wait_for_function("__mock.chatProbe.length === 1")
+    check(lu(await pg.evaluate("__mock.lastMessages")) == expected, f"{change}：只发本次确认的文字和附件，不带在途共享图")
+    await pg.evaluate("__mock.finishChatProbe()")
+    await pg.wait_for_function("!S.busy")
+    check(await pg.evaluate("__mock.calls.filter(c => c === 'capture_shared').length === 1 && __mock.chatProbe.length === 1"),
+          f"{change}：不再截图或重复发送")
+    check(not errs, "在途截图无 JS 错误 " + "; ".join(errs))
+
+
+async def test_inflight_shared_capture_pause(orb_page):
+    await check_inflight_shared_capture(orb_page, "暂停")
+
+
+async def test_inflight_shared_capture_resume(orb_page):
+    await check_inflight_shared_capture(orb_page, "暂停后恢复")
+
+
+async def test_inflight_shared_capture_switch(orb_page):
+    await check_inflight_shared_capture(orb_page, "换目标")
+
+
+async def test_inflight_shared_capture_expired(orb_page):
+    await check_inflight_shared_capture(orb_page, "过期")
