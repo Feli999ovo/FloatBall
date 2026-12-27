@@ -135,14 +135,7 @@ mod lens {
         let g = CLEAN.lock().ok()?;
         g.iter().find_map(|c| {
             capture::fill_from_clean(
-                plain,
-                rect,
-                masks,
-                &c.image,
-                c.rect,
-                FILL_BAND,
-                CHANGE_TOL,
-                FILL_AREA,
+                plain, rect, masks, &c.image, c.rect, FILL_BAND, CHANGE_TOL, FILL_AREA,
             )
         })
     }
