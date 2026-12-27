@@ -188,7 +188,12 @@ async def test_empty_enter_and_pending(morph_page):
     await pg.wait_for_function("orb.classList.contains('need')")
     if mode == "window":
         await pg.evaluate("__mock.winHang = true")  # 程序主线程被占住、窗口调用迟迟不返回
-    await pg.evaluate("collapse()"); await pg.wait_for_timeout(1500)
+        await pg.evaluate("__mock.hitLag = 900")  # 「藏」的区域比「露」晚落地：不排队的话小球一直藏着（真机 s15b）
+    await pg.evaluate("collapse()"); await pg.wait_for_timeout(2600)
+    if mode == "window":
+        r = await pg.evaluate("__mock.hitRegion")
+        check(r != {"top": 0, "bottom": 1}, f"[{mode}] 等确认时收起：窗口区域最后不是「藏着」 {r}")
+        await pg.evaluate("__mock.hitLag = 0")
     v = await pg.evaluate("""(() => { const o = document.querySelector('#orb');
         return { cls: document.body.className, app: getComputedStyle(document.querySelector('#app')).opacity,
                  glass: getComputedStyle(o.querySelector('.glass')).opacity, need: getComputedStyle(o.querySelector('.need')).opacity, morphing }; })()""")

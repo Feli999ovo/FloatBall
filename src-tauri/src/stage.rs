@@ -9,6 +9,8 @@ use std::sync::{
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow};
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// 「整个窗口」的区域：比任何显示器都大的矩形（物理像素），窗口长大也不会被它裁掉
+const WHOLE: u32 = 1 << 15;
 static STAGE: Mutex<Option<Stage>> = Mutex::new(None);
 
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
@@ -390,16 +392,29 @@ pub async fn stage_hit(
             let s = w.scale_factor().map_err(|e| e.to_string())?;
             let p = w.inner_position().map_err(|e| e.to_string())?;
             let size = w.inner_size().map_err(|e| e.to_string())?;
-            let shape = crate::commands::window::region_px(top, bottom, s).map(|(a, b)| Outline {
-                rect: Rect {
-                    x: p.x,
-                    y: p.y + a,
-                    w: size.width,
-                    h: (b - a).max(0) as u32,
+            // 不限制（bottom <= top）时也设一块盖住整个窗口的大矩形，不把区域去掉：Windows 11 上 SetWindowRgn(NULL)
+            // 会让 DWM 给这个透明窗口画回一圈边框（真机审计 s03 展开、s04 收起时录到过）；有区域的窗口它不画
+            let shape = match crate::commands::window::region_px(top, bottom, s) {
+                Some((a, b)) => Outline {
+                    rect: Rect {
+                        x: p.x,
+                        y: p.y + a,
+                        w: size.width,
+                        h: (b - a).max(0) as u32,
+                    },
+                    radius: 0,
                 },
-                radius: 0,
-            });
-            set_region(&w, shape.as_slice())?;
+                None => Outline {
+                    rect: Rect {
+                        x: p.x,
+                        y: p.y,
+                        w: WHOLE,
+                        h: WHOLE,
+                    },
+                    radius: 0,
+                },
+            };
+            set_region(&w, &[shape])?;
             return Ok(true);
         };
         let host = {

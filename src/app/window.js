@@ -835,14 +835,33 @@ function setRegion(top, bottom) {
   regionTB = [top, bottom];
   if (key === region) return;
   region = key;
-  invoke("stage_hit", { frame: null, strip: [top, bottom] }).catch(() => {});
+  sendRegion(top, bottom);
+}
+
+// 区域一个一个设：上一个在程序里真正设完（不是等超时）才发下一个，排着队的只留最新的。
+// 程序主线程被占住时（等确认的卡片）几个调用会攒着一起到，不排队的话「藏」可能落在「露」后面，小球就一直藏着（真机审计 s15b）
+let regionBusy = null,
+  regionNext = null;
+function sendRegion(top, bottom) {
+  regionNext = [top, bottom];
+  if (!regionBusy)
+    regionBusy = (async () => {
+      while (regionNext) {
+        const strip = regionNext;
+        regionNext = null;
+        // 一直不回话（程序卡死）也别把后面的都堵住：最多等 3 秒
+        await soon(invoke("stage_hit", { frame: null, strip }), 3000);
+      }
+      regionBusy = null;
+    })();
+  return regionBusy;
 }
 
 // 等程序设好区域再往下走（reshape 拿它藏 / 露窗口；藏用的 0/1 不记成「原来的区域」）
 function regionNow(top, bottom) {
   region = top + "/" + bottom;
   cardRegion = S.card ? region : "";
-  return soon(invoke("stage_hit", { frame: null, strip: [top, bottom] }), 200);
+  return soon(sendRegion(top, bottom), 200);
 }
 
 function glassPos(card) {
