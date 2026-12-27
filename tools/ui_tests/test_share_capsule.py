@@ -1,41 +1,18 @@
 import os
 
-from ui_support import OUT, ROOT, check, enable_model
-
-
-async def _mock_cap_visibility(pg):
-    # mock-tauri 只记录窗口和 emitTo，不会启动第二个 webview，也没有 isVisible。
-    await pg.evaluate("""() => {
-      const W = __TAURI__.window.Window, get = W.getByLabel;
-      W.getByLabel = async label => ({ ...await get(label), isVisible: async () => __mock.wins[label].shown });
-    }""")
+from ui_support import (
+    OUT, ROOT, capsule_action as _act, capsule_sent as _sent, check, enable_model,
+    ready_capsule as _ready_capsule,
+)
 
 
 async def _start_share(pg):
-    await _mock_cap_visibility(pg)
     await enable_model(pg)
     await pg.evaluate("newChat()")
     await pg.evaluate("__emit('menu', 'share')")
     await pg.wait_for_selector("#shareList button:nth-child(2)")
     await pg.click("#shareList button:nth-child(2)")
     await pg.wait_for_function("document.body.classList.contains('collapsed') || S.open")
-
-
-def _sent(name):
-    return f"(__mock.emitted || []).filter(e => e[0] === 'sharecap' && e[1] === '{name}').map(e => e[2])"
-
-
-async def _ready_capsule(pg):
-    binding = await pg.evaluate(f"{_sent('cap:state')}.at(-1).binding")
-    await pg.evaluate("binding => __emit('cap:size', {binding, pw: 330, ph: 38, qw: 0, qh: 0})", binding)
-    await pg.wait_for_function(f"__mock.wins?.sharecap?.shown && {_sent('cap:in')}.at(-1)?.binding === {binding}")
-    await pg.evaluate("binding => __emit('cap:ready', {binding})", binding)
-    return binding
-
-
-async def _act(pg, action, instr=None):
-    await pg.evaluate(f"p => __emit('cap:act', {{...p, binding: {_sent('cap:state')}.at(-1).binding}})",
-                      {"a": action, "instr": instr})
 
 
 async def test_share_capsule_window(orb_page):
@@ -138,7 +115,6 @@ async def test_share_capsule_window(orb_page):
 async def test_share_capsule_handoff_and_stale_exit(orb_page):
     """A 自动共享 → B 共享 → 停 B：原窗交回 A，等新绑定就绪再探测。"""
     pg, _, errs = orb_page
-    await _mock_cap_visibility(pg)
     await enable_model(pg)
     await pg.evaluate("""async () => {
       const at = await import('./app/attach.js'), sc = await import('./app/sharecap.js');
@@ -150,10 +126,16 @@ async def test_share_capsule_handoff_and_stale_exit(orb_page):
     }""")
     await _act(pg, "auto", "虚拟画面 A")
     await pg.evaluate("askMockShare(shareA)")
-    check(await pg.evaluate("!__mock.wins?.sharecap?.shown && !cap.probe && !__mock.calls.includes('capture_shared')"),
+    check(await pg.evaluate("!__mock.wins?.sharecap?.shown && !cap.probe && !__mock.calls.includes('share_probe') && !__mock.calls.includes('capture_shared')"),
           "无胶囊窗口就绪回执时不启动探测，也不截图")
     a = await _ready_capsule(pg)
     await pg.wait_for_function("__mock.probes?.length > 0")
+    await pg.evaluate("cap.win.hide()")
+    await pg.evaluate("askMockShare(shareA)")
+    check(await pg.evaluate("!__mock.wins.sharecap.shown && !__mock.calls.includes('capture_shared')"),
+          "胶囊已就绪但窗口被隐藏时也不截图")
+    await pg.evaluate("__emit('ball:shown')")
+    await pg.wait_for_function("__mock.wins.sharecap.shown")
     await pg.evaluate("() => { __mock.holdCapture = true; window.oldCapture = askMockShare(shareA); }")
     await pg.wait_for_function("!!__mock.finishCapture")
 
