@@ -186,6 +186,7 @@ function stopWobble() {
 export function morphTo(open, dir, paint) {
   if (dir) M.dir = dir;
   painter = paint || null;
+  orb.classList.toggle("opening", open); // 原型 #orb.open → .x-ofade 淡出暗底和透镜（style.css .ofade）
   const target = open ? T_END : 0;
   if (M.anim) M.anim.resolve(false);
   stopWobble();
@@ -247,6 +248,7 @@ export function resetMorph() {
   painter = null;
   stopWobble();
   M.T = 0;
+  orb.classList.remove("opening");
   clear();
   mutable.morphing = false;
 }

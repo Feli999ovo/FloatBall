@@ -111,6 +111,11 @@ body.calm .share-arc { animation: none; }
    orb.png 是把原型的黑底图换成透明底（α = 最亮通道），普通叠加在亮的透镜上会比 screen 暗：差 = 底色 ×（α − 颜色），
    左上窗户反射、边缘一圈暗了约 20。用 screen 叠就和原型逐像素一样；透镜外面（窗口透明处）screen 退化成普通叠加，不变 */
 .glass, .face, .amb { mix-blend-mode: screen; }
+/* 照原型 .x-ofade（#orb.open~.x-shade .x-ofade{opacity:0}，0.3s）：一点开，球的暗底和透镜（暗心）就在 0.3s 里淡掉，
+   压扁阶段（T 0–250）球已经是清透的玻璃，不等时间轴的 coreK / 交叉淡入；收起一开始再用 0.3s 淡回来。
+   #orb.opening 由 morph.js 在朝展开走时加、朝收起走时去；只在形变中（body.morph）或展开着时生效，别的路径收起不会留着它 */
+.ofade { position: absolute; inset: 0; transition: opacity 0.3s; }
+body.morph #orb.opening .ofade, body:not(.collapsed) #orb .ofade { opacity: 0; }
 /* 展开后小球自己的底和玻璃让位给胶囊的 */
 body:not(.collapsed) #orb .shade, body:not(.collapsed) #orb .body, body:not(.collapsed) #orb .glass { opacity: 0; transition: opacity 0.15s 0.1s; }
 body:not(.collapsed) #orb .float, body:not(.collapsed) #orb .breath { animation: none; }
