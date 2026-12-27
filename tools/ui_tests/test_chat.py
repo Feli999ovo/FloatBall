@@ -371,25 +371,31 @@ async def test_chat(orb_page):
     check("后台写一首诗" not in stored and all("后台写一首诗" not in str(c) for c in hist), "后台临时任务完成也不保存历史")
 
     # 9b 截图开头的新对话：卡片标题照原型 syncChat 用「截图 宽×高」（不是「新对话」），发出问题后也不变
+    # #92 起 grab:done 只受理本对话发起的选区：先从菜单开选区（grab_start），再回传选好的图
+    async def grab_ask(w, h, title):
+        n = await pg.evaluate("__mock.grabStarted || 0")
+        await pg.evaluate("__emit('menu','capture')")
+        await pg.wait_for_function("n => (__mock.grabStarted || 0) > n", arg=n)
+        await pg.evaluate("([w, h, title]) => __emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w, h, title, fly: false })", [w, h, title])
     await pg.click("#newBtn"); await pg.wait_for_timeout(150)
-    await pg.evaluate("__emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w: 640, h: 360, title: '', fly: false })")
+    await grab_ask(640, 360, '')
     await pg.wait_for_timeout(500)
     check(await pg.text_content("#title") == "截图 640×360", f"截图等提问时标题是「截图 宽×高」 {await pg.text_content('#title')}")
     await pg.click(".m.user.stage .x-grab-x"); await pg.wait_for_timeout(100)
     check(await pg.text_content("#title") == "新对话", "不要这张截图：标题回到「新对话」")
-    await pg.evaluate("__emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w: 640, h: 360, title: '', fly: false })")
+    await grab_ask(640, 360, '')
     await pg.wait_for_timeout(500)
     await pg.fill("#ask", "这是哪里"); await pg.press("#ask", "Enter"); await pg.wait_for_timeout(300)
     check(await pg.text_content("#title") == "截图 640×360", f"发出问题后标题仍是「截图 宽×高」 {await pg.text_content('#title')}")
     # 单击窗口截的图：标题照原型 afterShot 的 um.title 是窗口标题本身（小卡标签仍是「窗口 · 标题」）
     await pg.click("#newBtn"); await pg.wait_for_timeout(150)
-    await pg.evaluate("__emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w: 500, h: 360, title: '记事本', fly: false })")
+    await grab_ask(500, 360, '记事本')
     await pg.wait_for_timeout(500)
     check(await pg.text_content("#title") == "记事本", f"窗口截图等提问时标题是窗口标题 {await pg.text_content('#title')}")
     check(await pg.text_content(".m.user.stage .x-grab-q") == "窗口 · 记事本×", f"小卡标签「窗口 · 标题」 {await pg.text_content('.m.user.stage .x-grab-q')}")
     await pg.click(".m.user.stage .x-grab-x"); await pg.wait_for_timeout(100)
     # 标题照原型 syncChat 最多 16 个字：长窗口标题截到 16 个字加「…」，小卡标签不截
-    await pg.evaluate("__emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w: 500, h: 360, title: '季度复盘会议纪要（第三版）— 记事本', fly: false })")
+    await grab_ask(500, 360, '季度复盘会议纪要（第三版）— 记事本')
     await pg.wait_for_timeout(500)
     check(await pg.text_content("#title") == "季度复盘会议纪要（第三版）— 记…", f"长窗口标题截到 16 个字加「…」 {await pg.text_content('#title')}")
     cl = await pg.get_attribute("#orb", "class")
