@@ -30,3 +30,26 @@ async def enable_model(page):
         __emit("config");
     }''')
     await page.wait_for_timeout(200)
+
+
+def capsule_sent(name):
+    return f"(__mock.emitted || []).filter(e => e[0] === 'sharecap' && e[1] === '{name}').map(e => e[2])"
+
+
+async def ready_capsule(pg):
+    # 主窗口桩不启动第二个 webview：模拟药丸上报尺寸，等窗口显示且本次绑定已布局、淡入再回执。
+    binding = await pg.evaluate(f"{capsule_sent('cap:state')}.at(-1).binding")
+    await pg.evaluate("binding => __emit('cap:size', {binding, pw: 330, ph: 38, qw: 0, qh: 0})", binding)
+    await pg.wait_for_function(f"""binding => {{
+        const win = __mock.wins?.sharecap;
+        return win?.shown && win.size?.w >= 330 && win.size?.h >= 38 &&
+            {capsule_sent('cap:place')}.at(-1)?.binding === binding &&
+            {capsule_sent('cap:in')}.at(-1)?.binding === binding;
+    }}""", arg=binding)
+    await pg.evaluate("binding => __emit('cap:ready', {binding})", binding)
+    return binding
+
+
+async def capsule_action(pg, action, instr=None):
+    await pg.evaluate(f"p => __emit('cap:act', {{...p, binding: {capsule_sent('cap:state')}.at(-1).binding}})",
+                      {"a": action, "instr": instr})
