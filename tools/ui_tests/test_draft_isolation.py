@@ -204,10 +204,15 @@ async def check_grab_owner_on_switch(orb_page, act):
         await wait_chat(pg, i)
         await finish_chat(pg)
 
-    # 使用短文件名，让这组归属测试不受窄胶囊的附件占宽影响。
-    name, draft = "B.txt", "海王星待发草稿"
+    name, draft = "海王星备忘.txt", "海王星待发草稿"
     await drop_file(pg, name)
-    await pg.locator("#ask").fill(draft)
+    ask = pg.locator("#ask")
+    remove = pg.locator("#attach").get_by_role("button", name="移除", exact=True)
+    check(await ask.is_visible() and await ask.evaluate("el => el.getBoundingClientRect().width > 0")
+          and await remove.is_visible() and await remove.is_enabled(),
+          "附件显示时输入框仍有可见宽度，移除按钮仍可用")
+    await remove.click(trial=True)
+    await ask.fill(draft)
     await open_task(pg, titles[0])
     a_draft = "木星待发草稿"
     await pg.locator("#ask").fill(a_draft)
