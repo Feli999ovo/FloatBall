@@ -245,10 +245,13 @@ export async function winPos() {
 // 程序主线程被占住时（等确认的卡片、截图锁）窗口调用可能迟迟不返回：最多等 ms，过了就当已经生效，别让内容一直藏着
 // 返回 true = 调用真的回来了（成功或出错），false = 超时
 function soon(p, ms = 400) {
-  return Promise.race([p.then(
-    () => true,
-    () => true,
-  ), new Promise((r) => setTimeout(() => r(false), ms))]);
+  return Promise.race([
+    p.then(
+      () => true,
+      () => true,
+    ),
+    new Promise((r) => setTimeout(() => r(false), ms)),
+  ]);
 }
 
 // 等网页拿到新的窗口尺寸，最多 300 毫秒

@@ -573,12 +573,12 @@ pub fn export_ipc(path: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-/* Windows：小球窗口不进「按一下 Alt 激活菜单」的模式。
-   唤起 / 收起快捷键带 Alt（默认 Alt+Space）：RegisterHotKey 吃掉了空格，松开 Alt 时系统当成单按了一下 Alt，
-   给有焦点的窗口发 WM_SYSCOMMAND / SC_KEYMENU，DefWindowProc 进菜单的模态循环（小球没有菜单栏，看不见）。
-   这个循环是在 WebView2 转交按键的回调里开的，WebView2 的事件不重入，网页发来的程序调用全部排着不处理，
-   直到下一次按键或点击 —— 真机审计 s15b（确认卡有焦点时 Alt+Space 收起）：形变放完了，挪窗口、换回小球大小的调用一直不返回，
-   窗口停在 364×414。小球窗口没有系统菜单可用，这里直接把 SC_KEYMENU 吞掉（Alt+F4 等别的系统命令照旧）。 */
+// Windows：小球窗口不进「按一下 Alt 激活菜单」的模式。
+// 唤起 / 收起快捷键带 Alt（默认 Alt+Space）：RegisterHotKey 吃掉了空格，松开 Alt 时系统当成单按了一下 Alt，
+// 给有焦点的窗口发 WM_SYSCOMMAND / SC_KEYMENU，DefWindowProc 进菜单的模态循环（小球没有菜单栏，看不见）。
+// 这个循环是在 WebView2 转交按键的回调里开的，WebView2 的事件不重入，网页发来的程序调用全部排着不处理，
+// 直到下一次按键或点击 —— 真机审计 s15b（确认卡有焦点时 Alt+Space 收起）：形变放完了，挪窗口、换回小球大小的调用一直不返回，
+// 窗口停在 364×414。小球窗口没有系统菜单可用，这里直接把 SC_KEYMENU 吞掉（Alt+F4 等别的系统命令照旧）。
 #[cfg(windows)]
 fn no_alt_menu(w: &tauri::WebviewWindow) {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};

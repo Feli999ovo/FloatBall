@@ -1285,14 +1285,20 @@
     scaleFactor: async () => 2,
     // __mock.winDelay：模拟真窗口改大小 / 位置要过一会儿才生效（毫秒）；__mock.winHang：设着就一直不返回，去掉后才返回（程序主线程被占住）
     setSize: async (s) => {
-      if (st.winHang) await new Promise((r) => { const t = setInterval(() => st.winHang || (clearInterval(t), r()), 20); });
+      if (st.winHang)
+        await new Promise((r) => {
+          const t = setInterval(() => st.winHang || (clearInterval(t), r()), 20);
+        });
       if (st.winDelay) await new Promise((r) => setTimeout(r, st.winDelay));
       st.resizeCount = (st.resizeCount || 0) + 1;
       st.size = { w: s.width, h: s.height };
       if (window.__resize) await window.__resize(s.width, s.height);
     },
     setPosition: async (p) => {
-      if (st.winHang) await new Promise((r) => { const t = setInterval(() => st.winHang || (clearInterval(t), r()), 20); });
+      if (st.winHang)
+        await new Promise((r) => {
+          const t = setInterval(() => st.winHang || (clearInterval(t), r()), 20);
+        });
       if (st.winDelay) await new Promise((r) => setTimeout(r, st.winDelay));
       st.pos = p.phys ? { x: p.x / 2, y: p.y / 2 } : { x: p.x, y: p.y };
       (st.posLog ||= []).push(st.pos);
