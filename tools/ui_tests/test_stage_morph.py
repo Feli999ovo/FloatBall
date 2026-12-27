@@ -2,7 +2,7 @@
 
 import pytest_asyncio
 
-from ui_support import enable_model
+from ui_support import capsule_action, enable_model, ready_capsule
 
 
 @pytest_asyncio.fixture
@@ -186,8 +186,9 @@ async def test_share_excludes_both_masks_then_observes_uncovered_cells(stage_pag
       __mock.sig = Array(576).fill(100);
       __mock.mask = __mock.sig.map((_,i) => i < 12);
       __mock.sig.fill(0, 0, 12);
-      __emit('cap:act', {a:'auto', instr:'mock'});
     }''')
+    await ready_capsule(pg)
+    await capsule_action(pg, 'auto', 'mock')
     await pg.wait_for_function('share.base && share.base[0] === null')
     await pg.evaluate('''() => {
       __mock.mask = __mock.sig.map((_,i) => i >= 12 && i < 24);

@@ -32,7 +32,13 @@ const ease = bezier(0.23, 1, 0.32, 1);
 
 export const cap = {
   conv: null, // 胶囊管的是哪个对话的共享
+  share: null,
+  binding: 0, // 每次换绑唯一；胶囊回报尺寸、就绪和按钮动作时带回来
+  ready: false,
+  frame: 0, // 窗口显示 / 退出的代次，不随原位换绑变化
   shown: false,
+  visible: false,
+  decorated: false,
   win: null,
   size: null, // 胶囊（和指令小浮窗）的大小，胶囊窗口量好发回来
   rect: null, // 胶囊窗口现在的位置大小（逻辑像素）
@@ -41,9 +47,10 @@ export const cap = {
   poll: 0,
   tick: 0,
   probe: 0,
+  run: 0, // 自动探测/截图在途时，暂停、停止或换绑会废掉这个代次
   glance: 0,
-  bd: null,
-  bye: false,
+  bye: 0,
+  byeTimer: 0,
 };
 
 function bezier(x1, y1, x2, y2) {
@@ -71,9 +78,9 @@ async function capWin() {
 const emit = (name, payload) => T.event.emitTo(LABEL, name, payload).catch(() => {});
 
 // 胶囊管哪个共享：当前对话在共享就管它，否则管别的还在共享的对话
-function capConv() {
-  if (activeShare(S.conv)) return S.conv;
-  for (const c of sharingConvs.keys()) if (activeShare(c)) return c;
+function capConv(except = null) {
+  if (S.conv !== except && activeShare(S.conv)) return S.conv;
+  for (const c of sharingConvs.keys()) if (c !== except && activeShare(c)) return c;
   return null;
 }
 
@@ -146,24 +153,43 @@ export function syncCap() {
   const conv = capConv();
   const share = conv && activeShare(conv);
   if (!share) {
+    stopProbe();
+    cap.conv = cap.share = null;
     if (cap.shown && !cap.bye) hideCap();
-    cap.conv = null;
     return;
   }
-  cap.conv = conv;
-  const st = stateOf(share);
+  if (cap.bye) {
+    // 最后一条退场尚未结束时又开启共享：让旧动画、布局和兜底全部失效。
+    cap.bye = 0;
+    clearTimeout(cap.byeTimer);
+    cap.frame++;
+    cap.visible = false;
+    cap.rect = null;
+  }
+  if (conv !== cap.conv || share !== cap.share) {
+    stopProbe();
+    cap.conv = conv;
+    cap.share = share;
+    cap.binding++;
+    cap.ready = false;
+    cap.size = null;
+    cap.to = null;
+    cancelAnimationFrame(cap.tween);
+  }
+  const st = { ...stateOf(share), binding: cap.binding };
   const key = JSON.stringify(st);
-  if (key !== cap.sent) {
+  // 事件发送成功不代表另一窗口已经监听。未就绪时随计时重发状态，不盲目开探测。
+  if (!cap.ready || key !== cap.sent) {
     cap.sent = key;
     emit("cap:state", st);
   }
   if (!cap.shown) showCap();
-  share.mode === "auto" && !share.paused ? startProbe() : stopProbe();
+  syncProbe();
 }
 
 async function showCap() {
   cap.shown = true;
-  cap.bye = false;
+  const frame = ++cap.frame;
   cap.rect = null;
   cap.pill = null;
   clearInterval(cap.tick);
@@ -173,57 +199,64 @@ async function showCap() {
   clearInterval(cap.glance);
   cap.glance = setInterval(glance, 5200);
   // 玻璃底：先截一次整块屏幕（胶囊还没出来），胶囊按自己的位置露出对应的那块；拖到别处也对得上
-  cap.bd = null;
-  try {
+  const backdrop = async () => {
     const m = await T.window.currentMonitor();
-    if (m) {
-      const s = m.scaleFactor || 1;
-      const url = await Promise.race([
-        invoke("backdrop", {
-          px: Math.round(m.position.x + m.size.width / 2),
-          py: Math.round(m.position.y + m.size.height / 2),
-          x: 0,
-          y: 0,
-          w: m.size.width,
-          h: m.size.height,
-        }).catch(() => null),
-        new Promise((r) => setTimeout(() => r(null), 400)),
-      ]);
-      if (url) cap.bd = { url, x: m.position.x / s, y: m.position.y / s, w: m.size.width / s, h: m.size.height / s };
-    }
-  } catch (_) {}
-  if (!cap.shown) return;
-  emit("cap:show", { bd: cap.bd, tint: getComputedStyle(document.documentElement).getPropertyValue("--tint").trim() });
-  cap.sent = "";
-  syncCap();
+    if (!m || cap.frame !== frame || cap.decorated) return null;
+    const s = m.scaleFactor || 1;
+    const url = await invoke("backdrop", {
+      px: Math.round(m.position.x + m.size.width / 2),
+      py: Math.round(m.position.y + m.size.height / 2),
+      x: 0,
+      y: 0,
+      w: m.size.width,
+      h: m.size.height,
+    });
+    return url ? { url, x: m.position.x / s, y: m.position.y / s, w: m.size.width / s, h: m.size.height / s } : null;
+  };
+  const bd = await Promise.race([backdrop().catch(() => null), new Promise((r) => setTimeout(() => r(null), 400))]);
+  if (cap.frame !== frame) return;
+  cap.decorated = true;
+  emit("cap:show", { bd, tint: getComputedStyle(document.documentElement).getPropertyValue("--tint").trim() });
+  place();
 }
 
 function hideCap() {
-  cap.shown = false;
-  cap.visible = false;
+  cap.frame++;
+  cap.shown = cap.visible = cap.ready = cap.decorated = false;
   clearInterval(cap.tick);
   clearInterval(cap.poll);
   clearInterval(cap.glance);
   cancelAnimationFrame(cap.tween);
   stopProbe();
   cap.sent = "";
-  capWin().then((w) => w && w.hide().catch(() => {}));
+  cap.win?.hide().catch(() => {});
 }
 
-// 停止共享：胶囊缩进球心（原型 shStop：380ms cubic-bezier(.5,0,.75,0)），然后藏起窗口
+function finishBye(binding) {
+  if (!binding || cap.bye !== binding) return;
+  if (capConv()) {
+    syncCap();
+    return;
+  }
+  cap.bye = 0;
+  clearTimeout(cap.byeTimer);
+  hideCap();
+}
+
+// attach.js 在删除记录前调用：仍有共享就让随后的 syncCap 原位换绑；最后一条才播放退场。
 export async function capStop(conv) {
-  if (!cap.shown || cap.bye || cap.conv !== conv) return;
-  cap.bye = true;
-  clearInterval(cap.tick);
-  clearInterval(cap.poll);
-  clearInterval(cap.glance);
+  if (!cap.visible || cap.bye || cap.conv !== conv || capConv(conv)) return;
+  const binding = (cap.bye = cap.binding);
+  cap.frame++;
+  cap.ready = false;
   cancelAnimationFrame(cap.tween);
   stopProbe();
+  cap.byeTimer = setTimeout(() => finishBye(binding), 520);
   const o = await orbRect(),
     r = cap.rect;
+  if (cap.bye !== binding) return;
   if (!r || !o) {
-    cap.bye = false;
-    hideCap();
+    finishBye(binding);
     return;
   }
   // 窗口长到把球心包进来，胶囊才能一路缩进球里
@@ -231,21 +264,11 @@ export async function capStop(conv) {
     y = Math.min(r.y, o.cy - 4),
     w = Math.max(r.x + r.w, o.cx + 4) - x,
     h = Math.max(r.y + r.h, o.cy + 4) - y;
-  emit("cap:bye", { x, y, cx: o.cx, cy: o.cy });
-  const win = await capWin();
-  if (win) {
-    // 先改大小（左上角不动，胶囊不跳），再挪左上角：胶囊页面看着窗口挪了就把胶囊往回补
-    await win.setSize(new LogicalSize(w, h)).catch(() => {});
-    await win.setPosition(new LogicalPosition(x, y)).catch(() => {});
-  }
-  cap.rect = { x, y, w, h };
-  setTimeout(() => {
-    if (cap.bye) {
-      cap.bye = false;
-      if (!capConv()) hideCap();
-      else syncCap();
-    }
-  }, 520);
+  emit("cap:bye", { binding, x, y, cx: o.cx, cy: o.cy });
+  // 先改大小（左上角不动，胶囊不跳），再挪左上角：胶囊页面看着窗口挪了就把胶囊往回补
+  await cap.win.setSize(new LogicalSize(w, h)).catch(() => {});
+  if (cap.bye !== binding) return;
+  await cap.win.setPosition(new LogicalPosition(x, y)).catch(() => {});
 }
 
 async function orbRect() {
@@ -266,13 +289,26 @@ async function orbRect() {
 }
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const succeeded = (p) => p.then(() => true).catch(() => false);
+
+let placing = false;
+export async function place() {
+  if (placing || !cap.shown || !cap.decorated || cap.bye || !cap.size) return;
+  const { frame, binding } = cap;
+  const current = () => cap.frame === frame && cap.binding === binding;
+  placing = true;
+  try {
+    await placeCap(current, binding);
+  } finally {
+    placing = false;
+  }
+}
 
 // 照原型 shPlace 算胶囊（和指令小浮窗）该放哪，再把透明窗口摆过去
-export async function place() {
-  if (!cap.shown || cap.bye || !cap.size) return;
+async function placeCap(current, binding) {
   const o = await orbRect(),
     a = await monitorArea();
-  if (!o || !cap.shown || cap.bye) return;
+  if (!o || !current()) return;
   const { pw, ph, qw, qh } = cap.size;
   const H = a.y + a.h,
     top = a.y + 10;
@@ -342,32 +378,38 @@ export async function place() {
     x: rect.x,
     y: rect.y,
   };
-  const win = await capWin();
-  if (!win || !cap.shown || cap.bye) return;
+  const win = await capWin().catch(() => null);
+  if (!win || !current()) return;
   const old = cap.rect,
     from = cap.pill;
   const apply = async (x, y) => {
-    cap.rect = { ...rect, x, y };
-    await win.setPosition(new LogicalPosition(x, y)).catch(() => {});
-    emit("cap:at", { x, y });
+    const moved = await succeeded(win.setPosition(new LogicalPosition(x, y)));
+    if (!moved || !current()) return false;
+    cap.rect = { ...rect, x, y, ox: lay.ox, oy: lay.oy };
+    emit("cap:at", { x, y, binding });
+    return true;
   };
   if (!old || old.w !== rect.w || old.h !== rect.h || old.ox !== lay.ox || old.oy !== lay.oy) {
     // 大小或胶囊在窗口里的位置变了（打开指令小浮窗、换到球的另一侧）：先换好，窗口左上角按胶囊现在的位置算，胶囊不跳
     cancelAnimationFrame(cap.tween);
     cap.to = null;
-    emit("cap:place", lay);
-    await win.setSize(new LogicalSize(rect.w, rect.h)).catch(() => {});
+    emit("cap:place", { ...lay, binding });
+    const sized = await succeeded(win.setSize(new LogicalSize(rect.w, rect.h)));
+    if (!sized || !current()) return;
     const at = cap.visible && from ? from : { x: px, y: py };
-    await apply(Math.round(at.x - lay.ox), Math.round(at.y - lay.oy));
-    cap.rect.ox = lay.ox;
-    cap.rect.oy = lay.oy;
-    if (!cap.visible) {
-      cap.visible = true;
-      cap.pill = { x: px, y: py };
-      await win.show().catch(() => {});
-      emit("cap:in", {});
-      return;
-    }
+    if (!(await apply(Math.round(at.x - lay.ox), Math.round(at.y - lay.oy))) || !current()) return;
+  }
+  if (!cap.visible) {
+    if (!(await appWin.isVisible().catch(() => false)) || !current()) return;
+    const shown = await succeeded(win.show());
+    if (!shown || !current()) return;
+    cap.visible = true;
+    cap.pill = { x: px, y: py };
+  }
+  if (!cap.ready) {
+    // 即使尺寸和上一次相同，也要让新绑定确认当前布局已应用、按钮可点。
+    emit("cap:place", { ...lay, x: cap.rect.x, y: cap.rect.y, binding });
+    emit("cap:in", { binding });
   }
   if (cap.pill.x === px && cap.pill.y === py) return;
   if (cap.to && cap.to.x === px && cap.to.y === py) return;
@@ -377,6 +419,7 @@ export async function place() {
     t0 = performance.now();
   cap.to = { x: px, y: py };
   const step = () => {
+    if (!current()) return;
     const k = clamp((performance.now() - t0) / 280, 0, 1),
       e = ease(k);
     cap.pill = { x: p0.x + (px - p0.x) * e, y: p0.y + (py - p0.y) * e };
@@ -424,31 +467,53 @@ export const differ = (a, b) => {
 };
 export const CHANGED = 6; // 32×18 里有 6 格以上明显变了才算画面变了（光标闪、时钟跳一下不算）
 
-function startProbe() {
-  if (cap.probe) return;
-  cap.probe = setInterval(probe, 1500);
-  probe();
-}
-function stopProbe() {
-  clearInterval(cap.probe);
-  cap.probe = 0;
+function canAuto(conv, share, run) {
+  return (
+    cap.ready &&
+    cap.visible &&
+    cap.conv === conv &&
+    cap.run === run &&
+    share &&
+    activeShare(conv) === share &&
+    share.mode === "auto" &&
+    !share.paused
+  );
 }
 
+function syncProbe() {
+  if (!canAuto(cap.conv, cap.share, cap.run)) {
+    stopProbe();
+  } else if (!cap.probe) {
+    cap.probe = setInterval(probe, 1500);
+    probe();
+  }
+}
+
+function stopProbe() {
+  if (!cap.probe) return;
+  clearInterval(cap.probe);
+  cap.probe = 0;
+  cap.run++;
+  cap.share.base = cap.share.last = null;
+}
+
+const capIsVisible = () => cap.win?.isVisible?.().catch(() => false);
+
 async function probe() {
-  const conv = cap.conv,
-    share = conv && activeShare(conv);
-  if (!share || share.paused || share.mode !== "auto" || share.probing) return;
+  const { conv, share, run } = cap;
+  if (!canAuto(conv, share, run) || share.probing) return;
   share.probing = true;
-  let got = null;
+  let got, s;
   try {
+    if (!(await capIsVisible()) || !canAuto(conv, share, run)) return;
     got = await invoke("share_probe", { target: share.target });
+    s = await appWin.scaleFactor().catch(() => 1);
   } catch (_) {
-    got = null;
+    return;
   } finally {
     share.probing = false;
   }
-  if (!got || activeShare(conv) !== share || share.paused || share.mode !== "auto") return;
-  const s = await appWin.scaleFactor().catch(() => 1);
+  if (!got || !canAuto(conv, share, run)) return;
   share.at = { x: (got.x + got.w / 2) / s, y: (got.y + got.h / 2) / s };
   const prev = share.last;
   const now = got.sig.map((v, i) => (got.mask?.[i] ? null : v));
@@ -473,6 +538,9 @@ async function probe() {
 }
 
 export async function autoAsk(conv, share) {
+  const { run } = cap;
+  const current = () => canAuto(conv, share, run) && !conv.busy;
+  if (!current() || !(await capIsVisible()) || !current()) return;
   const limited = autoLimitReason(share);
   if (limited) {
     stopAutoForLimit(share, limited);
@@ -485,7 +553,13 @@ export async function autoAsk(conv, share) {
   } catch (_) {
     url = null;
   }
-  if (!url || activeShare(conv) !== share || share.paused || share.mode !== "auto" || conv.busy) {
+  let visible = url && current() && (await capIsVisible());
+  // 整屏截图临时藏起小球和胶囊；ball:shown 与截图结果没有固定到达顺序。
+  if (!visible && url && current() && share.target.kind === "screen") {
+    await new Promise((r) => setTimeout(r, 150));
+    visible = await capIsVisible();
+  }
+  if (!visible || !current()) {
     if (conv === S.conv && !conv.busy) mood("idle");
     return;
   }
@@ -519,6 +593,7 @@ function setMode(mode, instr) {
       stopAutoForLimit(share, limited);
       return;
     }
+    stopProbe(); // 重新确认指令时，不沿用旧指令在途的截图。
     share.mode = "auto";
     share.instr = instr || DEF_INSTR;
     share.base = share.last = null;
@@ -531,30 +606,31 @@ function setMode(mode, instr) {
 }
 
 export function initShareCap() {
-  cap.visible = false;
   T.event.listen("cap:size", (e) => {
+    const { binding, pw, ph } = e.payload || {};
+    if (binding !== cap.binding || !cap.share || cap.bye || !(pw > 0 && ph > 0)) return;
     cap.size = e.payload;
     place();
   });
+  T.event.listen("cap:ready", (e) => {
+    if (e.payload?.binding !== cap.binding || !cap.visible || !cap.share || cap.bye) return;
+    cap.ready = true;
+    syncProbe();
+  });
   T.event.listen("cap:act", (e) => {
-    const { a, instr } = e.payload || {};
+    const { a, instr, binding } = e.payload || {};
     const conv = cap.conv;
-    if (!conv) return;
+    if (!conv || activeShare(conv) !== cap.share || binding !== cap.binding || cap.bye) return;
     if (a === "stop") stopSharing(conv);
     else if (a === "pause") pauseShare(conv);
     else if (a === "auto") setMode("auto", (instr || "").trim());
     else if (a === "ask") setMode("ask");
   });
-  T.event.listen("cap:gone", () => {
-    if (!cap.bye) return;
-    cap.bye = false;
-    cap.visible = false;
-    if (!capConv()) hideCap();
-    else syncCap();
-  });
+  T.event.listen("cap:gone", (e) => finishBye(e.payload?.binding));
   // 小球被藏起来又回来（隐藏小球、截图时让开）：胶囊跟着回来
   T.event.listen("ball:shown", () => {
-    if (cap.shown && cap.visible) capWin().then((w) => w && w.show().catch(() => {}));
+    if (cap.visible && !cap.bye) cap.win?.show().catch(() => {});
+    else place();
   });
   appWin.onMoved(() => place());
 }
