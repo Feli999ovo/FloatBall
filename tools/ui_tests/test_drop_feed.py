@@ -20,7 +20,7 @@ SLOW = """(lag) => { const w = __TAURI__.window.getCurrentWindow();
 # 每帧记下：内容藏着没有、小球中心在屏幕上的位置（窗口位置 + 窗口里的位置）。没藏着的帧里小球跳到别处 = 真机上的闪烁
 REC = """(() => { const o = document.querySelector('#orb'), a = document.querySelector('#app'), c = document.querySelector('#feedCard');
     window.__rec = []; const f = (t) => { if (!window.__rec) return;
-    const r = o.getBoundingClientRect(); __rec.push({ t, hid: document.body.classList.contains('resizing'),
+    const r = o.getBoundingClientRect(); __rec.push({ t, hid: document.body.classList.contains('resizing') || (__mock.hitRegion?.top === 0 && __mock.hitRegion?.bottom === 1),  // Windows 用窗口区域藏
       op: getComputedStyle(a).opacity, cv: getComputedStyle(c).visibility,
       x: __mock.pos.x + r.left + r.width / 2, y: __mock.pos.y + r.top + r.height / 2 });
     requestAnimationFrame(f); }; requestAnimationFrame(f); })()"""

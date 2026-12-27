@@ -377,17 +377,22 @@ export async function refreshLens(force) {
 
 let soonT = 0;
 // 停稳（settle）、收起（collapse）之后：等吸边动画停下再强制截一次
-export function lensSoon(ms = 150) {
+export function lensSoon(ms = 150, force = true) {
   clearTimeout(soonT);
-  soonT = setTimeout(() => refreshLens(true), ms);
+  soonT = setTimeout(() => refreshLens(force), ms);
 }
 
 // 胶囊的底图：展开前截胶囊将要盖住的那一条（r 是桌面上的逻辑像素，k 是缩放），和小球一样用 lens_backdrop：
 // 窗口临时不进截图，截到的是清晰的桌面，原型的胶囊就是这样透出壁纸再折射。拿不到返回空
+// 上一次胶囊底图截的哪块（物理像素）、它的指纹：同一块、桌面没变就不再截（不用把窗口设成不进截图，别人的录屏里小球不闪），
+// 这时返回 { same: true }，接着用手上那张
+let capShot = null;
 export async function grabCapLens(r, k) {
   try {
     const ball = stage.host && stage.screenBall();
     const [p, sz] = ball ? [ball, ball] : await Promise.all([appWin.outerPosition(), appWin.outerSize()]);
+    const rect = [r.x, r.y, r.w, r.h].map((v) => Math.round(v * k)).join(),
+      known = capShot && capShot.rect === rect && capBd ? capShot.sig : null;
     const shot = invoke("lens_backdrop", {
       x: Math.round(r.x * k),
       y: Math.round(r.y * k),
@@ -397,10 +402,12 @@ export async function grabCapLens(r, k) {
       wy: p.y,
       ww: sz.width,
       wh: sz.height,
-      knownSig: null,
+      knownSig: known,
     }).catch(() => null);
     // 平常 100ms 左右；截屏提问正占着截图锁之类的情况别让展开干等
     const res = await Promise.race([shot, new Promise((ok) => setTimeout(() => ok(null), 500))]);
+    if (res && !res.url && known !== null && res.sig === known) return { same: true };
+    if (res && res.url) capShot = { rect, sig: res.sig };
     return res && res.url ? res : null;
   } catch (_) {
     return null;

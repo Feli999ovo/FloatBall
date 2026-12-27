@@ -285,20 +285,29 @@ export async function reshape(w, h, x, y, hide, relayout) {
     relayout();
     return;
   }
-  const grow = w >= innerWidth && h >= innerHeight;
+  const grow = w >= innerWidth && h >= innerHeight,
+    // Windows：用窗口区域（SetWindowRgn，系统合成那一层当场生效）藏，不等网页把 opacity: 0 画出来（要两帧），藏着的时间短一大截；
+    // 也不会像以前那样整块窗口没了区域、透明内容外露出一圈窗口边框（真机 s04 / s14 / s15b 收起时录到过）
+    viaRegion = S.cfg?.platform === "windows",
+    keep = regionTB;
   try {
     if (grow) {
       await soon(appWin.setSize(new LogicalSize(w, h)));
       await sized(w, h);
     }
-    body.classList.add("resizing");
-    await frame();
-    await frame(); // 等两帧：只等一帧时隐藏还没画出来，小球会在新窗口顶上闪一下（真机截图里见过）
+    if (viaRegion) await regionNow(0, 1);
+    else {
+      body.classList.add("resizing");
+      await frame();
+      await frame(); // 等两帧：只等一帧时隐藏还没画出来，小球会在新窗口顶上闪一下（真机截图里见过）
+    }
     await soon(appWin.setPosition(new LogicalPosition(x, y)));
     relayout();
     await frame();
+    if (viaRegion) await frame(); // 新版面画出来再露
   } finally {
     body.classList.remove("resizing");
+    if (viaRegion) await regionNow(...keep);
   }
   if (!grow) {
     await soon(appWin.setSize(new LogicalSize(w, h)));
@@ -370,7 +379,9 @@ async function stageBackdrop(box) {
     grabCapLens({ x: x - side / 2, y: S.anchor.y - side / 2, w: BIG_W + side, h: side * 2 }, k),
   ]);
   if (!stage.host || !S.open || box !== cardBox) return;
-  if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
+  if (cl?.same) {
+    // 胶囊身后的桌面和上次一样：接着用手上那张
+  } else if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
   else
     setCapBackdrop(bd, { x: Math.round(x * k), y: Math.round(y * k), w: Math.round(BIG_W * k), h: Math.round(h * k) });
   if (bd) {
@@ -439,7 +450,7 @@ async function changeStage(open, view, from) {
     $("#card").style.height = "";
     stage.small(S.anchor);
     syncHover();
-    lensSoon();
+    lensSoon(150, false);
     if (S.redock) {
       S.redock = 0;
       await settle();
@@ -647,7 +658,9 @@ async function expandNow(view, from) {
     fitNow();
     Promise.all([bdP, clP]).then(([bd, cl]) => {
       if (S.bdTok !== tok || !S.open) return;
-      if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
+      if (cl?.same) {
+        // 胶囊身后的桌面和上次一样：接着用手上那张
+      } else if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
       else
         setCapBackdrop(bd, {
           x: Math.round(x * k),
@@ -721,7 +734,9 @@ export async function collapse() {
     mutable.morphing = false;
   }
   syncHover();
-  lensSoon(); // 收起后重截球身后的桌面（展开期间可能变了）
+  // 收起后看一眼球身后的桌面变没变（展开期间可能变了）：不强制重截 —— 回到原位、桌面没变时只比指纹，
+  // 不用把窗口设成「不进截图」，别人的录屏 / 共享屏幕里小球不会闪没一下（真机 s14 / s15b 收起后 +800ms 那一帧）
+  lensSoon(150, false);
   if (S.redock) {
     S.redock = 0;
     settle();
@@ -803,13 +818,22 @@ function solid(card, h) {
   return [0, Math.min(innerHeight, card.offsetTop + h + PAD + lead)];
 }
 
-let cardRegion = "";
+let cardRegion = "",
+  regionTB = [0, 0];
 function setRegion(top, bottom) {
   const key = top + "/" + bottom;
   cardRegion = S.card ? key : "";
+  regionTB = [top, bottom];
   if (key === region) return;
   region = key;
   invoke("stage_hit", { frame: null, strip: [top, bottom] }).catch(() => {});
+}
+
+// 等程序设好区域再往下走（reshape 拿它藏 / 露窗口；藏用的 0/1 不记成「原来的区域」）
+function regionNow(top, bottom) {
+  region = top + "/" + bottom;
+  cardRegion = S.card ? region : "";
+  return soon(invoke("stage_hit", { frame: null, strip: [top, bottom] }), 200);
 }
 
 function glassPos(card) {
