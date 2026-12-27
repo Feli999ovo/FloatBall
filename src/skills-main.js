@@ -123,7 +123,9 @@ function dropNew() {
   if (fresh && lbSel === fresh.id) lbSel = saved()[0] && saved()[0].id;
   fresh = null;
 }
+let lbRenderedAt = 0;
 function lbRender() {
+  lbRenderedAt = Date.now();
   lbList();
   lbDoc();
 }
@@ -825,7 +827,7 @@ T.event.listen("config", async () => {
   if (!lbEd && !lbMode) lbRender();
 });
 T.event.listen("skills:goto", (e) => select(e.payload));
-T.event.listen("skills:open", () => openLib());
+T.event.listen("skills:open", (e) => openLib(e.payload || null));
 T.event.listen("skills:hide", () => closeLib());
 // Alt+F4 / 系统关闭：同「×」，只藏起来
 try {
@@ -851,38 +853,69 @@ const frame = () =>
   });
 let opening = null;
 let shown = false;
-function openLib() {
-  if (!opening) opening = doOpen().finally(() => (opening = null));
+// ev：Rust 在 skills:open 里带来的 { bd, goto, x, y, scale }；没有（页面刚加载完）就自己去取
+function openLib(ev) {
+  // 正在预排或打开：等它完了再处理这次（页面刚加载时取「要打开」可能早于 Rust 发事件）
+  if (opening) return ev ? opening.then(() => openLib(ev)) : opening;
+  if (ev && shown) return null;
+  opening = doOpen(ev).finally(() => (opening = null));
   return opening;
 }
-async function doOpen() {
+// 藏着的时候先按配置把列表和第一个技能排好，打开时就不用现排
+async function prepare() {
+  if (!cfg) {
+    try {
+      await reload();
+    } catch (e) {
+      jslog("预排：" + e);
+      return;
+    }
+  }
+  document.body.classList.toggle("fx", cfg.fx === true);
+  document.body.classList.toggle("win", cfg.platform === "windows");
+  dropNew();
+  lbEd = null;
+  lbMode = "";
+  lbSearch.value = "";
+  if (!skOf(lbSel)) lbSel = saved()[0] && saved()[0].id;
+  lbRender();
+}
+async function doOpen(ev) {
   const t0 = performance.now();
-  // 没有要打开的（重复的事件、或只是预先建好）：不动
-  const want = await invoke("skills_take_open").catch(() => true);
-  if (!want) return;
-  let t1 = t0;
-  try {
-    // 配置、底图、要选中的技能、窗口缩放和位置一起取，不一个等一个（Windows 上每次来回都要几毫秒）
+  let d = ev;
+  if (d) {
+    // 事件里都带齐了：Rust 为「页面还没加载完」留的那份顺手清掉，不用等
+    for (const c of ["skills_take_open", "skills_backdrop", "skills_goto"]) invoke(c).catch(() => {});
+  } else {
+    // 没有要打开的（只是预先建好）：先排好，等打开
+    const want = await invoke("skills_take_open").catch(() => true);
+    if (!want) return prepare();
     const ok = (p) => Promise.resolve(p).catch(() => null);
-    const [c, bd, goto, sf, pos] = await Promise.all([
-      invoke("get_config"),
+    const [bd, goto, scale, pos] = await Promise.all([
       ok(invoke("skills_backdrop")),
       ok(invoke("skills_goto")),
       ok(win.scaleFactor()),
       ok(win.outerPosition()),
     ]);
-    t1 = performance.now();
-    cfg = c;
-    document.body.classList.toggle("fx", cfg.fx === true);
-    document.body.classList.toggle("win", cfg.platform === "windows");
-    if (!cfg.fx) await initBackdrop([bd, sf, pos]);
+    d = { bd, goto, scale, x: pos?.x, y: pos?.y };
+  }
+  const t1 = performance.now();
+  try {
+    if (!cfg) await prepare();
+    if (!cfg.fx) await initBackdrop([d.bd, d.scale, d.x == null ? null : { x: d.x, y: d.y }]);
     else document.body.classList.remove("bd");
-    dropNew();
-    lbEd = null;
-    lbMode = "";
-    lbSearch.value = "";
-    lbSel = (goto && skOf(goto) ? goto : null) || (skOf(lbSel) ? lbSel : saved()[0] && saved()[0].id);
-    select(null);
+    const sel = (d.goto && skOf(d.goto) ? d.goto : null) || (skOf(lbSel) ? lbSel : saved()[0] && saved()[0].id);
+    // 关掉时已经复位排好（closeLib）；只有要换选中的、或排好超过一分钟（「上次 昨天」这类时间会变）才重排
+    if (sel !== lbSel || lbEd || lbMode || fresh || lbSearch.value || Date.now() - lbRenderedAt > 60000) {
+      dropNew();
+      lbEd = null;
+      lbMode = "";
+      lbSearch.value = "";
+      lbSel = sel;
+      lbRender();
+    }
+    const c = lbListEl.querySelector("[aria-current=true]");
+    (c || lbSearch).focus({ preventScroll: true });
   } catch (e) {
     jslog("打开：" + e);
   }
@@ -900,6 +933,14 @@ async function doOpen() {
   jslog(
     `打开：取数据 ${Math.round(t1 - t0)} ms，排好 ${Math.round(t2 - t0)} ms，淡入 ${Math.round(performance.now() - t0)} ms`,
   );
+  // 淡入以后再对一次配置（用过几次、上次什么时候），有变化且没在编辑就重排
+  const before = JSON.stringify(cfg);
+  try {
+    await reload();
+  } catch (_) {
+    return;
+  }
+  if (JSON.stringify(cfg) !== before && !lbEd && !lbMode) lbRender();
 }
 async function closeLib() {
   if (!shown) return;
@@ -914,6 +955,8 @@ async function closeLib() {
   try {
     await win.hide();
   } catch (_) {}
+  // 藏好以后复位排好，下次打开直接淡入
+  if (!shown && !opening) prepare();
 }
 // 页面加载完：Rust 可能已经发过 skills:open（预先建窗口之前就点了）
 openLib();

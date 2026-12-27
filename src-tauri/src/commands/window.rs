@@ -29,6 +29,17 @@ pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
 /// Windows 真机约 0.5 秒，还会先闪一帧白框），所以窗口在启动后预先建好藏着（prewarm_skills_window），
 /// 关掉也只是藏起来；打开时只挪位置、换底图、让页面重排一遍再淡入。
 const SKILLS_SIZE: (f64, f64) = (780.0, 560.0);
+
+/// skills:open 事件带给技能库页面的东西（x、y 是窗口左上角的物理像素）
+#[derive(serde::Serialize, Clone)]
+struct SkillsOpen {
+    bd: Option<capture::ScreenBackdrop>,
+    goto: Option<String>,
+    x: i32,
+    y: i32,
+    scale: f64,
+}
+
 pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -45,8 +56,8 @@ pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
         // Windows：玻璃底图。右键菜单弹出时已经从按下那一刻的截屏算好了一张（menu_backdrop），直接用；
         // 从别处打开（托盘、设置里的「技能库 ›」、对话里「存为技能」）才现截
         #[cfg(windows)]
-        if system_glass() {
-            let bd = take_menu_backdrop().or_else(|| {
+        let bd = if system_glass() {
+            take_menu_backdrop().or_else(|| {
                 let at = app
                     .cursor_position()
                     .map(|p| (p.x as i32, p.y as i32))
@@ -54,33 +65,55 @@ pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
                 capture::screen_backdrop(at.0, at.1)
                     .map_err(|e| log::warn!("技能库窗口底图：{e}"))
                     .ok()
-            });
-            if let Some(st) = app.try_state::<AppState>() {
-                *st.skills_bd.lock().unwrap() = bd;
-            }
-        }
+            })
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let bd: Option<capture::ScreenBackdrop> = None;
         let t_bd = t0.elapsed();
         // 照原型 avoidWin：默认居中；压到小球（外扩 12）就往远离球的一侧平移，留 16 边
-        match glass_win_rect(&app, SKILLS_SIZE) {
-            Some((x, y, ww, wh)) => {
+        let (x, y, scale) = match glass_win_rect(&app, SKILLS_SIZE) {
+            Some((x, y, ww, wh, sf)) => {
                 let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
                 let _ = w.set_size(tauri::PhysicalSize::new(ww, wh));
+                (x, y, sf)
             }
             None => {
                 let _ = w.center();
+                let p = w.outer_position().unwrap_or_default();
+                (p.x, p.y, w.scale_factor().unwrap_or(1.0))
             }
-        }
-        if let Some(st) = app.try_state::<AppState>() {
-            *st.skills_open.lock().unwrap() = true;
-        }
-        // 页面收到后换底图、重排、淡入（原型 .x-win 的 scale .94→1）；还没加载完的话，它加载完自己来取（skills_take_open）
-        let _ = app.emit_to("skills", "skills:open", ());
-        // Windows：窗口是透明无阴影的，页面淡入前什么都看不见，直接显示，省掉页面再回调一次（同右键菜单）
+        };
+        // 页面还没加载完时收不到事件：底图、要打开都留一份，它加载完自己来取（skills_backdrop / skills_take_open）
+        let goto = match app.try_state::<AppState>() {
+            Some(st) => {
+                *st.skills_bd.lock().unwrap() = bd.clone();
+                *st.skills_open.lock().unwrap() = true;
+                st.skills_goto.lock().unwrap().clone()
+            }
+            None => None,
+        };
+        // Windows：窗口是透明无阴影的，页面淡入前什么都看不见，先显示再发打开：
+        // 藏着的 WebView 收到事件后处理得慢（实测取数据要 50 多毫秒），显示了再处理就不被节流
         #[cfg(windows)]
         {
             let _ = w.show();
             let _ = w.set_focus();
         }
+        // 页面要的东西（底图、窗口位置和缩放、要选中的技能）直接带在事件里，不用再一样一样来取；
+        // 收到后换底图、淡入（原型 .x-win 的 scale .94→1）
+        let _ = app.emit_to(
+            "skills",
+            "skills:open",
+            SkillsOpen {
+                bd,
+                goto,
+                x,
+                y,
+                scale,
+            },
+        );
         log::info!(
             "技能库打开：取窗口 {} ms，底图 {} ms，发出打开 {} ms",
             t_build.as_millis(),
@@ -285,9 +318,8 @@ fn glass_win_pos<R: Runtime>(app: &AppHandle<R>, size: (f64, f64)) -> Option<(f6
 fn glass_win_rect<R: Runtime>(
     app: &AppHandle<R>,
     size: (f64, f64),
-) -> Option<(i32, i32, u32, u32)> {
-    let (x, y, w, h, _) = glass_win_place(app, size)?;
-    Some((x, y, w, h))
+) -> Option<(i32, i32, u32, u32, f64)> {
+    glass_win_place(app, size)
 }
 
 fn glass_win_place<R: Runtime>(

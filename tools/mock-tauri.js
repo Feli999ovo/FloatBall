@@ -1299,6 +1299,10 @@
       st.focused = true;
     },
     isVisible: async () => st.visible !== false,
+    hide: async () => {
+      st.visible = false;
+      st.hidden = (st.hidden || 0) + 1;
+    },
     show: async () => {
       st.visible = true;
       st.shown = (st.shown || 0) + 1;
