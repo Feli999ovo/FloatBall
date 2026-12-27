@@ -1,5 +1,11 @@
 export const mutable = {};
 
+// 对话卡片标题（原型 syncChat）：按码位截取，最多 16 个字，只有真的截断才加「…」
+export const chatTitle = (s) => {
+  const a = Array.from(s || "");
+  return a.length > 16 ? a.slice(0, 16).join("") + "…" : s || "";
+};
+
 export let T,
   invoke,
   Channel,

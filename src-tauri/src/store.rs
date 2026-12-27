@@ -47,8 +47,9 @@ fn now() -> i64 {
 
 fn make_title(text: &str) -> String {
     let t: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut s: String = t.chars().take(24).collect();
-    if t.chars().count() > 24 {
+    // 照原型 syncChat：最多 16 个字，真的截断才加「…」（历史列表的标题就是当时卡片上的标题）
+    let mut s: String = t.chars().take(16).collect();
+    if t.chars().count() > 16 {
         s.push('…');
     }
     if s.is_empty() {
@@ -323,6 +324,7 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].id, id2);
         assert!(l[1].title.ends_with('…'));
+        assert_eq!(l[1].title.chars().count(), 17, "最多 16 个字 + 「…」");
         assert_eq!(l[1].count, 2);
         let loaded = s.load(id).unwrap();
         assert_eq!(loaded.len(), 2);

@@ -3,7 +3,7 @@ import { run } from "./chat.js";
 import { saveMsg, scrollEnd, updateEmpty } from "./conversation.js";
 import { autosize } from "./input.js";
 import { mood } from "./orb.js";
-import { $, appWin, ask, invoke, listen, S } from "./state.js";
+import { $, appWin, ask, chatTitle, invoke, listen, S } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
 import { expand, focusAsk } from "./window.js";
@@ -76,7 +76,8 @@ export async function selAct({ act, text }) {
   const c = S.conv;
   saveMsg(c, "user", label + " · " + t).catch(() => {});
   if (c.msgs.length === 1) {
-    c.title = (label + " · " + t.replace(/\s+/g, " ")).slice(0, 24);
+    // 原型 selReply / selSkill 的 u.title：「动作：原文」（技能是「技能名：原文」，不带 ✦），再照 syncChat 截到 16 个字
+    c.title = chatTitle((sk ? sk.name : label) + "：" + t.replace(/\s+/g, " "));
     $("#title").textContent = c.title;
   }
   run();
