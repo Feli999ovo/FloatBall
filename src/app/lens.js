@@ -282,12 +282,33 @@ function decode(url, rect) {
 
 let orbCv,
   capCv,
-  drawQ = 0;
+  drawQ = 0,
+  core = null; // 形变途中的材质参数（原型 coreK，球 1 → 胶囊 0），null = 不在形变里
 const draw = () => {
   drawQ = 0;
+  if (core !== null) {
+    if (orbCv && core.xf < 1) renderOrb(orbCv, core.k);
+    if (capCv && core.xf > 0) renderCap(capCv, core.k);
+    return;
+  }
   if (orbCv && !S.open) renderOrb(orbCv, 1);
   if (capCv && S.open) renderCap(capCv, 0);
 };
+
+// 展开 / 收起形变（morph.js）每帧报来 coreK 和胶囊淡入量 xf：照原型球和胶囊都按同一个 coreK 画（球拉伸时由暗心渐清）。
+// 逐像素重画不便宜，k 按 0.05 取整，一次形变最多重画二十来次；k = null 形变结束，回到球 1 / 胶囊 0
+export function lensCore(k, xf = 0) {
+  if (k === null) {
+    if (core === null) return;
+    core = null;
+    draw();
+    return;
+  }
+  const q = Math.round(k * 20) / 20,
+    was = core;
+  core = { k: q, xf };
+  if (!was || was.k !== q || was.xf > 0 !== xf > 0 || was.xf < 1 !== xf < 1) draw();
+}
 // 拖动中：用最后一张底图加上窗口的偏移，一帧最多画一次
 const drawSoon = () => {
   if (!drawQ) drawQ = requestAnimationFrame(draw);
