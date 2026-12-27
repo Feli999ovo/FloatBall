@@ -1342,6 +1342,7 @@
               w.pos = { x: p.x, y: p.y };
               w.log.push(["pos", p.x, p.y]);
             },
+            isVisible: async () => w.shown,
             show: async () => {
               w.shown = true;
               w.log.push(["show"]);
