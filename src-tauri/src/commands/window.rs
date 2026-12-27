@@ -24,19 +24,130 @@ pub(crate) fn open_settings_window<R: Runtime>(app: &AppHandle<R>) {
     );
 }
 
-/// 技能库（原型右键「技能」）：和设置窗口同一族的独立窗口，原型 .x-lbw 780×560
+/// 技能库（原型右键「技能」）：和设置窗口同一族的独立窗口，原型 .x-lbw 780×560。
+/// 原型里它是页面上的浮层，点下去当帧就出来；这里要是点了才新建系统窗口（截底图 + 建 WebView + 加载页面，
+/// Windows 真机约 0.5 秒，还会先闪一帧白框），所以窗口在启动后预先建好藏着（prewarm_skills_window），
+/// 关掉也只是藏起来；打开时只挪位置、换底图、让页面重排一遍再淡入。
+const SKILLS_SIZE: (f64, f64) = (780.0, 560.0);
 pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
-    open_glass_window(
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let t0 = std::time::Instant::now();
+        let Some(w) = skills_window(&app) else {
+            return;
+        };
+        let t_build = t0.elapsed();
+        if w.is_visible().unwrap_or(false) {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+            return;
+        }
+        // Windows：玻璃底图。右键菜单弹出时已经从按下那一刻的截屏算好了一张（menu_backdrop），直接用；
+        // 从别处打开（托盘、设置里的「技能库 ›」、对话里「存为技能」）才现截
+        #[cfg(windows)]
+        if system_glass() {
+            let bd = take_menu_backdrop().or_else(|| {
+                let at = app
+                    .cursor_position()
+                    .map(|p| (p.x as i32, p.y as i32))
+                    .unwrap_or((0, 0));
+                capture::screen_backdrop(at.0, at.1)
+                    .map_err(|e| log::warn!("技能库窗口底图：{e}"))
+                    .ok()
+            });
+            if let Some(st) = app.try_state::<AppState>() {
+                *st.skills_bd.lock().unwrap() = bd;
+            }
+        }
+        let t_bd = t0.elapsed();
+        // 照原型 avoidWin：默认居中；压到小球（外扩 12）就往远离球的一侧平移，留 16 边
+        match glass_win_rect(&app, SKILLS_SIZE) {
+            Some((x, y, ww, wh)) => {
+                let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+                let _ = w.set_size(tauri::PhysicalSize::new(ww, wh));
+            }
+            None => {
+                let _ = w.center();
+            }
+        }
+        if let Some(st) = app.try_state::<AppState>() {
+            *st.skills_open.lock().unwrap() = true;
+        }
+        // 页面收到后换底图、重排、淡入（原型 .x-win 的 scale .94→1）；还没加载完的话，它加载完自己来取（skills_take_open）
+        let _ = app.emit_to("skills", "skills:open", ());
+        // Windows：窗口是透明无阴影的，页面淡入前什么都看不见，直接显示，省掉页面再回调一次（同右键菜单）
+        #[cfg(windows)]
+        {
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        log::info!(
+            "技能库打开：取窗口 {} ms，底图 {} ms，发出打开 {} ms",
+            t_build.as_millis(),
+            (t_bd - t_build).as_millis(),
+            t0.elapsed().as_millis()
+        );
+        // 页面万一没能自己显示（脚本出错），1.5 秒后兜底
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        if !w.is_visible().unwrap_or(true) {
+            log::warn!("技能库页面没有自己显示，兜底显示");
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    });
+}
+
+/// 启动后预先把技能库窗口建好藏着（见 open_skills_window）
+pub(crate) fn prewarm_skills_window<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let t0 = std::time::Instant::now();
+        if skills_window(&app).is_some() {
+            log::info!("技能库窗口预先建好：{} ms", t0.elapsed().as_millis());
+        }
+    });
+}
+
+static SKILLS_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 技能库窗口：有就拿来，没有就建一个藏着的
+fn skills_window<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    let _g = SKILLS_BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(w) = app.get_webview_window("skills") {
+        return Some(w);
+    }
+    let b = tauri::WebviewWindowBuilder::new(
         app,
-        GlassWin {
-            label: "skills",
-            url: "skills.html",
-            title: "技能库",
-            size: (780.0, 560.0),
-            min: (600.0, 440.0),
-            wait_ready: true,
-        },
-    );
+        "skills",
+        tauri::WebviewUrl::App("skills.html".into()),
+    )
+    .title("技能库")
+    .inner_size(SKILLS_SIZE.0, SKILLS_SIZE.1)
+    .min_inner_size(600.0, 440.0)
+    .center()
+    .visible(false);
+    // Windows：透明无边框，而且不要系统阴影——有阴影时系统给无边框窗口画方角外框，盖住页面照原型画的 20px 圆角
+    // （同设置窗口的做法，见 skills.css 的 body.win）；窗口之外画不了，原型的外投影没有
+    #[cfg(windows)]
+    let b = b.decorations(false).transparent(true).shadow(false);
+    #[cfg(target_os = "macos")]
+    let b = {
+        let b = b.decorations(false).transparent(true).shadow(true);
+        if system_glass() {
+            use tauri::{utils::config::WindowEffectsConfig, window::Effect};
+            b.effects(WindowEffectsConfig {
+                effects: vec![Effect::HudWindow],
+                radius: Some(12.0),
+                ..Default::default()
+            })
+        } else {
+            b
+        }
+    };
+    b.build()
+        .map_err(|e| log::error!("skills window: {e}"))
+        .ok()
 }
 
 pub(crate) struct GlassWin {
@@ -93,12 +204,9 @@ fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
             Some((x, y)) => b.position(x, y),
             None => b.center(),
         };
-        // Windows 设置窗口不要系统阴影：有阴影时系统给无边框窗口画方角外框，盖不住页面 20px 圆角；技能库仍是直角，保留系统阴影
+        // Windows 不要系统阴影：有阴影时系统给无边框窗口画方角外框，盖不住页面 20px 圆角（技能库另建，见 skills_window）
         #[cfg(windows)]
-        let b = b
-            .decorations(false)
-            .transparent(true)
-            .shadow(spec.label == "skills");
+        let b = b.decorations(false).transparent(true).shadow(false);
         #[cfg(target_os = "macos")]
         let b = b.decorations(false).transparent(true).shadow(true);
         #[cfg(target_os = "macos")]
@@ -169,6 +277,23 @@ fn orb_screen_rect<R: Runtime>(app: &AppHandle<R>) -> Option<(f64, f64, f64, f64
 
 /// 设置 / 技能库窗口的初始位置（逻辑像素）：在鼠标所在屏幕的工作区里居中，再按原型避开小球
 fn glass_win_pos<R: Runtime>(app: &AppHandle<R>, size: (f64, f64)) -> Option<(f64, f64)> {
+    let (x, y, _, _, sf) = glass_win_place(app, size)?;
+    Some((x as f64 / sf, y as f64 / sf))
+}
+
+/// 同上，物理像素的位置和大小（技能库窗口是预先建好的，要按目标屏幕的缩放连大小一起设）
+fn glass_win_rect<R: Runtime>(
+    app: &AppHandle<R>,
+    size: (f64, f64),
+) -> Option<(i32, i32, u32, u32)> {
+    let (x, y, w, h, _) = glass_win_place(app, size)?;
+    Some((x, y, w, h))
+}
+
+fn glass_win_place<R: Runtime>(
+    app: &AppHandle<R>,
+    size: (f64, f64),
+) -> Option<(i32, i32, u32, u32, f64)> {
     let c = app.cursor_position().ok()?;
     let mon = app
         .monitor_from_point(c.x, c.y)
@@ -178,14 +303,14 @@ fn glass_win_pos<R: Runtime>(app: &AppHandle<R>, size: (f64, f64)) -> Option<(f6
     let sf = mon.scale_factor();
     let (wp, wz) = (mon.work_area().position, mon.work_area().size);
     let work = (wp.x as f64, wp.y as f64, wz.width as f64, wz.height as f64);
-    let (ww, wh) = (size.0 * sf, size.1 * sf);
-    let wl = work.0 + ((work.2 - ww) / 2.0).max(0.0);
-    let wt = work.1 + ((work.3 - wh) / 2.0).max(0.0);
+    let (ww, wh) = ((size.0 * sf).round(), (size.1 * sf).round());
+    let wl = (work.0 + ((work.2 - ww) / 2.0).max(0.0)).round();
+    let wt = (work.1 + ((work.3 - wh) / 2.0).max(0.0)).round();
     let dx = match orb_screen_rect(app) {
         Some(o) => win_avoid((wl, wt, ww, wh), o, 12.0 * sf, 16.0 * sf, work),
         None => 0.0,
     };
-    Some(((wl + dx) / sf, wt / sf))
+    Some(((wl + dx) as i32, wt as i32, ww as u32, wh as u32, sf))
 }
 
 /// 原型 avoidWin 的平移量：窗口 (l,t,w,h) 压到小球外扩 m 的范围时，往远离球的一侧挪，离工作区边留 edge；
@@ -275,13 +400,19 @@ pub fn skills_goto(state: State<'_, AppState>) -> Option<String> {
     state.skills_goto.lock().unwrap().take()
 }
 
+/// 技能库页面取走「要打开」：Rust 发 skills:open 时页面可能还没加载完，加载完再来取；取过就清掉，不会重复打开
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn skills_take_open(state: State<'_, AppState>) -> bool {
+    std::mem::take(&mut *state.skills_open.lock().unwrap())
+}
+
 /// 技能库「在对话里试试」：关掉技能库，展开对话，输入框里带上这个技能
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn skill_try(app: AppHandle, name: String) {
-    if let Some(w) = app.get_webview_window("skills") {
-        let _ = w.close();
-    }
+    // 技能库窗口不关，页面自己淡出再藏起来（下次打开不用重建）
+    let _ = app.emit_to("skills", "skills:hide", ());
     show_ball(&app);
     let _ = app.emit_to("main", "skill:try", name);
 }
@@ -641,6 +772,7 @@ pub async fn show_context_menu(
         let shot = tauri::async_runtime::spawn_blocking(move || {
             if let Some((_, rx)) = pre {
                 if let Ok(Ok((ox, oy, img))) = rx.recv_timeout(wait) {
+                    stash_menu_backdrop(ox, oy, img.clone());
                     if let Ok(url) = capture::blur_region(img, fx - ox, fy - oy, bw, bh) {
                         return Ok(url);
                     }
@@ -675,6 +807,33 @@ type CtxShot = (
 );
 #[cfg(windows)]
 static CTX_SHOT: std::sync::Mutex<Option<CtxShot>> = std::sync::Mutex::new(None);
+
+/// 菜单里点「技能」「设置」时要的整屏玻璃底图：菜单弹出后在后台用按下右键那一刻的截屏算好
+/// （那时菜单还没出来，图里没有菜单），点下去就不用再截屏、模糊
+#[cfg(windows)]
+static MENU_BD: std::sync::Mutex<Option<(std::time::Instant, capture::ScreenBackdrop)>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+fn stash_menu_backdrop(ox: i32, oy: i32, img: image::DynamicImage) {
+    *MENU_BD.lock().unwrap() = None;
+    std::thread::spawn(move || {
+        if let Ok(bd) = capture::screen_backdrop_of(ox, oy, img) {
+            *MENU_BD.lock().unwrap() = Some((std::time::Instant::now(), bd));
+        }
+    });
+}
+
+/// 取走菜单算好的整屏底图（10 秒内的才用，旧了桌面可能已经变了）
+#[cfg(windows)]
+fn take_menu_backdrop() -> Option<capture::ScreenBackdrop> {
+    MENU_BD
+        .lock()
+        .unwrap()
+        .take()
+        .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(10))
+        .map(|(_, bd)| bd)
+}
 
 /// 右键在小球上按下：菜单要等松手才弹，先在后台把鼠标所在的屏幕截下来备着（Windows 的玻璃底图），
 /// 菜单就不用松手后再等截屏

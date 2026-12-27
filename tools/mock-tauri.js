@@ -257,6 +257,11 @@
         st.skillsBd = null;
         return b;
       }
+      case "skills_take_open": {
+        const o = st.skillsOpen !== false;
+        st.skillsOpen = false;
+        return o;
+      }
       case "skill_try":
         st.skillTry = a.name;
         return null;
