@@ -204,7 +204,8 @@ async def check_grab_owner_on_switch(orb_page, act):
         await wait_chat(pg, i)
         await finish_chat(pg)
 
-    name, draft = "海王星备忘.txt", "海王星待发草稿"
+    # 使用短文件名，让这组归属测试不受窄胶囊的附件占宽影响。
+    name, draft = "B.txt", "海王星待发草稿"
     await drop_file(pg, name)
     await pg.locator("#ask").fill(draft)
     await open_task(pg, titles[0])
