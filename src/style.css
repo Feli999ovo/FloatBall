@@ -942,6 +942,10 @@ body:not(.collapsed) #vcBub, body:not(.collapsed) #vcRip { display: none; }
 #vHo.x-sk{position:absolute;left:8px;right:8px;bottom:8px;z-index:3;max-height:calc(100% - 16px);box-sizing:border-box;padding:12px 14px;border-radius:16px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.22),0 10px 30px rgba(0,0,0,.35);
   animation:x-skin .22s var(--ease-out);display:flex;flex-direction:column;overflow:hidden}
 #vHo .x-skbd{flex:1 1 auto;min-height:0;overflow-y:auto;margin:0 -14px;padding:0 14px 2px}
+/* 面板放不下时要滚：Windows WebView2 默认画白底带箭头的系统滚动条，换成原型细滚动条的样子（同技能库 .x-lbd；只用 ::-webkit-scrollbar，写标准属性会带出箭头） */
+#vHo .x-skbd::-webkit-scrollbar,#vHo textarea::-webkit-scrollbar{width:6px}
+#vHo .x-skbd::-webkit-scrollbar-track,#vHo textarea::-webkit-scrollbar-track{background:transparent}
+#vHo .x-skbd::-webkit-scrollbar-thumb,#vHo textarea::-webkit-scrollbar-thumb{border-radius:6px;background:rgba(255,255,255,.22)}
 #vHo.x-sk .x-wf{flex:none;padding-top:10px;margin-top:0;border-top:1px solid rgba(255,255,255,.12)}
 #vHo.x-sk[hidden]{display:none}
 @keyframes x-skin{from{opacity:0;transform:translateY(10px)}}

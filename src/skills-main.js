@@ -755,9 +755,9 @@ function select(id) {
 
 // ── Windows 的玻璃：同设置窗口（settings/startup.js 的 placeBackdrop）──
 let sbd = null;
-async function placeBackdrop(pos) {
+async function placeBackdrop(pos, sf) {
   if (!sbd) return;
-  const s = await win.scaleFactor();
+  const s = sf || (await win.scaleFactor());
   const p = pos || (await win.outerPosition());
   const inside = p.x >= sbd.x - 4 && p.y >= sbd.y - 4 && p.x < sbd.x + sbd.w && p.y < sbd.y + sbd.h;
   document.body.classList.toggle("bd", inside);
@@ -768,18 +768,22 @@ async function placeBackdrop(pos) {
   st.setProperty("--sbh", sbd.h / s + "px");
 }
 let movedOn = false;
-async function initBackdrop() {
-  try {
-    sbd = await invoke("skills_backdrop");
-  } catch (_) {
-    sbd = null;
+// got：打开时和配置一起并行取好的 [底图, 缩放, 窗口位置]（省掉一来一回）；没有就自己取
+async function initBackdrop(got) {
+  if (got) sbd = got[0];
+  else {
+    try {
+      sbd = await invoke("skills_backdrop");
+    } catch (_) {
+      sbd = null;
+    }
   }
   if (!sbd) {
     document.body.classList.remove("bd");
     return;
   }
-  document.documentElement.style.setProperty("--sbd", 'url("' + sbd.url + '")');
-  await placeBackdrop();
+  document.documentElement.style.setProperty("--sbd", `url("${sbd.url}")`);
+  await placeBackdrop(got?.[2], got?.[1]);
   if (!movedOn) {
     movedOn = true;
     Promise.resolve(win.onMoved((e) => placeBackdrop(e.payload))).catch(() => {});
@@ -841,8 +845,9 @@ const frame = () =>
     const go = () => {
       if (!done) (done = true), r();
     };
-    requestAnimationFrame(() => requestAnimationFrame(go));
-    setTimeout(go, 50); // 藏着的窗口不出帧，别干等
+    // body 一直停在 .off（加载时、上次关掉时），样式早就算好了：等一帧排好版就能开始淡入，不必等两帧
+    requestAnimationFrame(go);
+    setTimeout(go, 34); // 藏着的窗口不出帧，别干等
   });
 let opening = null;
 let shown = false;
@@ -855,25 +860,36 @@ async function doOpen() {
   // 没有要打开的（重复的事件、或只是预先建好）：不动
   const want = await invoke("skills_take_open").catch(() => true);
   if (!want) return;
+  let t1 = t0;
   try {
-    await reload();
+    // 配置、底图、要选中的技能、窗口缩放和位置一起取，不一个等一个（Windows 上每次来回都要几毫秒）
+    const ok = (p) => Promise.resolve(p).catch(() => null);
+    const [c, bd, goto, sf, pos] = await Promise.all([
+      invoke("get_config"),
+      ok(invoke("skills_backdrop")),
+      ok(invoke("skills_goto")),
+      ok(win.scaleFactor()),
+      ok(win.outerPosition()),
+    ]);
+    t1 = performance.now();
+    cfg = c;
     document.body.classList.toggle("fx", cfg.fx === true);
     document.body.classList.toggle("win", cfg.platform === "windows");
-    if (!cfg.fx) await initBackdrop();
+    if (!cfg.fx) await initBackdrop([bd, sf, pos]);
     else document.body.classList.remove("bd");
     dropNew();
     lbEd = null;
     lbMode = "";
     lbSearch.value = "";
-    const goto = await invoke("skills_goto").catch(() => null);
     lbSel = (goto && skOf(goto) ? goto : null) || (skOf(lbSel) ? lbSel : saved()[0] && saved()[0].id);
     select(null);
   } catch (e) {
     jslog("打开：" + e);
   }
-  const t1 = performance.now();
+  const t2 = performance.now();
   try {
-    if (!(await win.isVisible())) {
+    // Windows 上 Rust 已经先显示了窗口（页面淡入前是透明的），不用再问一次
+    if (cfg?.platform !== "windows" && !(await win.isVisible())) {
       await win.show();
       await win.setFocus();
     }
@@ -881,7 +897,9 @@ async function doOpen() {
   await frame();
   document.body.classList.remove("off");
   shown = true;
-  jslog(`打开：排好 ${Math.round(t1 - t0)} ms，淡入 ${Math.round(performance.now() - t0)} ms`);
+  jslog(
+    `打开：取数据 ${Math.round(t1 - t0)} ms，排好 ${Math.round(t2 - t0)} ms，淡入 ${Math.round(performance.now() - t0)} ms`,
+  );
 }
 async function closeLib() {
   if (!shown) return;
