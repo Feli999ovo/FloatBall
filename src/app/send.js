@@ -58,19 +58,46 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
   run(shared ? buildContent(text, shown) : undefined, conv, plan, [], null, onDone);
 }
 
-export async function send(textArg) {
-  const text = (textArg ?? ask.value).trim();
-  if ((!text && !S.attach.length) || S.sending) return;
-  const c = S.conv,
-    plan = c.plan,
-    temporary = c.tmp || c.tmpChanging;
-  if (c.busy && c.queue.length >= 3) {
-    toast("最多排队 3 条消息");
+function canSend(conv) {
+  if (!conv.busy || conv.queue.length < 3) return true;
+  toast("最多排队 3 条消息");
+  return false;
+}
+
+function dispatchPrompt(conv, prompt) {
+  if (conv === S.conv) showView("chat");
+  if (!conv.busy) {
+    submitPrompt(conv, prompt);
     return;
   }
+  const el = addUserBubble(prompt.text, prompt.attach, conv);
+  el.classList.add("queued");
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  el.appendChild(meta);
+  conv.queue.push({ ...prompt, el, meta, paused: false });
+  renderQueue(conv);
+  if (conv === S.conv) scrollEnd();
+}
+
+// 截图提取/翻译只提交显式内容：不读取、清空草稿，也不自动附加共享画面。
+export function sendExplicit(conv, text, attach) {
+  if (!canSend(conv)) return;
+  dispatchPrompt(conv, { text, attach, plan: conv.plan, temporary: conv.tmp || conv.tmpChanging });
+}
+
+export async function send(textArg) {
+  const c = S.conv,
+    draft = ask.value,
+    text = (textArg ?? draft).trim(),
+    attach = c.attach,
+    plan = c.plan,
+    temporary = c.tmp || c.tmpChanging;
+  if ((!text && !attach.length) || S.sending || !canSend(c)) return;
   let share = c.busy ? null : activeShare(c);
   if (share?.paused) share = null; // 暂停共享：这次不截图，照常回答
-  const draft = ask.value;
+  // 在途时只允许提交用户点发送时确认的草稿（包括附件）。
+  const unchanged = () => S.conv === c && ask.value === draft && c.attach === attach && !c.busy;
   let shared;
   if (share) {
     if (S.cfg?.lead_vision !== true) toast("当前模型不支持图片，这次不会截图");
@@ -78,11 +105,11 @@ export async function send(textArg) {
       S.sending = true;
       try {
         const url = await invoke("capture_shared", { target: share.target });
-        if (S.conv !== c || ask.value !== draft || c.busy) return;
+        if (!unchanged()) return;
         if (!url) toast("当前模型不支持图片，这次不会截图");
         else if (activeShare(c) === share) shared = { kind: "image", url };
       } catch (e) {
-        if (S.conv !== c || ask.value !== draft || c.busy) return;
+        if (!unchanged()) return;
         if (isScreenPermission(e)) {
           await sharePermission();
           return;
@@ -93,24 +120,12 @@ export async function send(textArg) {
       }
     }
   }
-  const attach = S.attach.splice(0);
-  renderAttach();
+  c.attach = [];
   ask.value = "";
   autosize();
-  showView("chat");
+  renderAttach();
   mutable.historyIndex = -1;
-  if (c.busy) {
-    const el = addUserBubble(text, attach, c);
-    el.classList.add("queued");
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    el.appendChild(meta);
-    c.queue.push({ text, attach, plan, temporary, el, meta, paused: false });
-    renderQueue(c);
-    scrollEnd();
-  } else {
-    submitPrompt(c, { text, attach, shared, plan, temporary });
-  }
+  dispatchPrompt(c, { text, attach, shared, plan, temporary });
 }
 
 export function initSend() {
