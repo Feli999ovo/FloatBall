@@ -1,7 +1,7 @@
 // 共享控制胶囊窗口（照原型 shStart 里的 .x-shpill 和 shAutoPop 的 .x-shpop）。
 // 小球窗口（app/sharecap.js）发：cap:show（玻璃底图）、cap:state（文字 / 暂停 / 提问方式）、cap:place（胶囊放在窗口里哪）、
 // cap:at（窗口挪到哪，玻璃底跟着对）、cap:in（淡入）、cap:bye（缩进球心）。
-// 这里发回：cap:size（胶囊和浮窗量好的大小）、cap:act（点了什么）、cap:gone（缩完了）。
+// 这里发回：cap:size（大小）、cap:ready（本次换绑已显示）、cap:act（按钮）、cap:gone（缩完了）。
 const T = window.__TAURI__;
 const emit = (name, payload) => T.event.emitTo("main", name, payload).catch(() => {});
 const $ = (s) => document.querySelector(s);
@@ -13,10 +13,17 @@ const pill = $("#pill"),
 const st = { mode: "ask", paused: false, instr: "", instrSet: false };
 const lay = { ox: 0, oy: 0, qx: 0, qy: 0, x: 0, y: 0 };
 let bd = null,
-  bye = null;
+  bye = null,
+  binding = 0,
+  laid = 0,
+  revealed = 0;
+
+const act = (a, payload) => emit("cap:act", { a, ...payload, binding });
 
 function report() {
+  if (!binding || bye) return;
   emit("cap:size", {
+    binding,
     pw: pill.offsetWidth,
     ph: pill.offsetHeight,
     qw: pop.hidden ? 0 : pop.offsetWidth,
@@ -53,48 +60,71 @@ T.event.listen("cap:show", (e) => {
     el.style.setProperty("--bd", bd ? `url("${bd.url}")` : "none");
     el.style.setProperty("--bd-size", bd ? `${bd.w}px ${bd.h}px` : "auto");
   }
-  // 重新开始共享：上一次缩进球里的样子和模式状态清掉（自动提问每次默认关）
-  st.mode = "ask";
-  bye = null;
-  pill.getAnimations().forEach((a) => a.cancel());
-  pill.style.pointerEvents = "";
-  document.body.classList.remove("in");
-  popClose(false);
-  report();
+  glass();
 });
 
 T.event.listen("cap:state", (e) => {
   const p = e.payload || {};
+  if (!p.binding || p.binding < binding || (bye && p.binding === binding)) return;
+  if (p.binding !== binding) {
+    binding = p.binding;
+    // 原位交接：保留可见状态，但放弃上一条共享的动画和指令草稿。
+    bye = null;
+    pill.getAnimations().forEach((a) => a.cancel());
+    pill.style.pointerEvents = "";
+    popClose(false);
+    ta.value = p.instr || "";
+    st.instrSet = ta.value !== "";
+  }
   st.mode = p.mode;
-  st.paused = !!p.paused;
-  if (p.instr) st.instr = p.instr;
+  st.paused = p.paused;
+  st.instr = p.instr || "";
   txt.textContent = p.text || "";
   txt.title = p.title || p.text || "";
   pill.classList.toggle("x-shpause", st.paused);
   pauseB.textContent = st.paused ? "继续" : "暂停";
   for (const b of pill.querySelectorAll("[data-m]")) b.setAttribute("aria-checked", String(b.dataset.m === st.mode));
+  if (revealed !== binding) report();
 });
 
 T.event.listen("cap:place", (e) => {
+  if (e.payload.binding !== binding || bye) return;
+  laid = binding;
   Object.assign(lay, e.payload);
   put();
 });
 T.event.listen("cap:at", (e) => {
+  if (e.payload.binding !== binding || bye) return;
   lay.x = e.payload.x;
   lay.y = e.payload.y;
   glass();
 });
-T.event.listen("cap:in", () => requestAnimationFrame(() => document.body.classList.add("in")));
+T.event.listen("cap:in", (e) => {
+  const id = e.payload.binding;
+  requestAnimationFrame(() => {
+    if (id !== binding || laid !== id || bye) return;
+    document.body.classList.add("in");
+    const ready = () => {
+      if (id !== binding || bye || Number(getComputedStyle(pill).opacity) <= 0) return;
+      revealed = id;
+      emit("cap:ready", { binding: id });
+    };
+    // 原位交接时已可见；首次淡入则等过 .2s，不依赖可能不触发的 transitionend。
+    if (Number(getComputedStyle(pill).opacity) > 0) ready();
+    else setTimeout(ready, 220);
+  });
+});
 
 // 停止：药丸缩进球心（原型 shStop：380ms cubic-bezier(.5,0,.75,0)，缩到 .12、淡出）
 T.event.listen("cap:bye", (e) => {
-  const { x, y, cx, cy } = e.payload;
+  const { binding: id, x, y, cx, cy } = e.payload;
+  if (!id || id !== binding || bye) return;
+  const exit = { x, y, ax: lay.x + lay.ox, ay: lay.y + lay.oy };
+  bye = exit;
   popClose(false);
-  const ax = lay.x + lay.ox,
-    ay = lay.y + lay.oy; // 药丸左上角在屏幕上的位置
+  const { ax, ay } = exit; // 药丸左上角在屏幕上的位置
   const w = pill.offsetWidth,
     h = pill.offsetHeight;
-  bye = { x, y, ax, ay };
   pill.style.pointerEvents = "none";
   if (document.activeElement && pill.contains(document.activeElement)) document.activeElement.blur();
   const an = pill.animate(
@@ -106,18 +136,19 @@ T.event.listen("cap:bye", (e) => {
   );
   // 窗口先长大再挪左上角：看着窗口真的挪了，就把药丸往回补，屏幕上的位置不跳
   const follow = () => {
-    if (!bye) return;
-    const moved = Math.abs(window.screenX - bye.x) < 2 && Math.abs(window.screenY - bye.y) < 2;
-    const ox = bye.ax - (moved ? bye.x : lay.x),
-      oy = bye.ay - (moved ? bye.y : lay.y);
+    if (bye !== exit) return;
+    const moved = Math.abs(window.screenX - x) < 2 && Math.abs(window.screenY - y) < 2;
+    const ox = ax - (moved ? x : lay.x),
+      oy = ay - (moved ? y : lay.y);
     pill.style.left = ox + "px";
     pill.style.top = oy + "px";
     if (an.playState === "running") requestAnimationFrame(follow);
   };
   requestAnimationFrame(follow);
   an.onfinish = () => {
+    if (bye !== exit) return;
     document.body.classList.remove("in");
-    emit("cap:gone", {});
+    emit("cap:gone", { binding: id });
   };
 });
 
@@ -144,22 +175,22 @@ function popClose(refocus) {
 
 pill.addEventListener("click", (e) => {
   const b = e.target.closest("button");
-  if (!b) return;
+  if (!b || bye || revealed !== binding) return;
   if (b.dataset.m) {
     if (b.dataset.m === "auto") popOpen();
     else {
       popClose(false);
-      if (st.mode !== "ask") emit("cap:act", { a: "ask" });
+      if (st.mode !== "ask") act("ask");
     }
     return;
   }
-  emit("cap:act", { a: b.dataset.a });
+  act(b.dataset.a);
 });
 pop.querySelector("[data-b=no]").addEventListener("click", () => popClose(true));
 pop.querySelector("[data-b=go]").addEventListener("click", () => {
   const v = ta.value.trim();
   if (v) st.instrSet = true;
-  emit("cap:act", { a: "auto", instr: v });
+  act("auto", { instr: v });
   popClose(true);
 });
 pop.addEventListener("keydown", (e) => {
