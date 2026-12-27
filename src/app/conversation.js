@@ -1,6 +1,7 @@
 import { needOn } from "./agents.js";
 import { msgsEl, needsSetup } from "./appearance.js";
-import { syncShare } from "./attach.js";
+import { renderAttach, syncShare } from "./attach.js";
+import { autosize } from "./input.js";
 import { moreBtn, moreDd } from "./peek.js";
 import { closeChange, historyText } from "./receipt.js";
 import { $, ask, invoke, mutable, orb, S } from "./state.js";
@@ -41,6 +42,8 @@ export function Conv(id, title) {
     id,
     title: title || "新对话",
     msgs: [],
+    draft: "",
+    attach: [], // 未发送附件 {kind: 'image' | 'file', url | name, text}
     dom: document.createDocumentFragment(),
     busy: null,
     stop: null,
@@ -172,7 +175,10 @@ export function showConv(c) {
   mutable.historyIndex = -1;
   if (o) {
     o.msgs = S.msgs;
-    o.title = $("#title").textContent;
+    // 截图待发时标题临时显示「截图 宽×高」（shotStage），不是对话自己的标题，别存回去
+    if (!msgsEl.querySelector(".m.user.stage")) o.title = $("#title").textContent;
+    o.draft = ask.value;
+    msgsEl.querySelector(".m.user.stage")?.remove(); // 截图待发卡由附件重新渲染，不是已发送消息
     o.dom.append(...msgsEl.childNodes);
   }
   S.conv = c;
@@ -184,11 +190,13 @@ export function showConv(c) {
   msgsEl.append(...c.dom.childNodes);
   $("#title").textContent = c.title;
   $("#stopRow").hidden = !c.busy;
+  ask.value = c.draft;
+  autosize();
+  renderAttach();
   needOn(pendingCards.size > 0);
   seen(c);
   syncTmp();
   syncShare();
-  updateEmpty();
   scrollEnd();
 }
 

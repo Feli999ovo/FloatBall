@@ -72,7 +72,9 @@ export function initState() {
     convId: null, // 历史里的对话 id
     msgs: [], // 发给模型的消息 {role, content}
     conv: null, // 当前对话（见 Conv，启动时建一个空的）。切走时它的气泡收进 conv.dom，在后台接着生成
-    attach: [], // 待发送的附件 {kind:'image'|'file', url|name,text}
+    get attach() {
+      return this.conv.attach; // 当前会话的附件（供窗口失焦判断等只读调用）
+    },
     anchor: null, // 收起时小球窗口左上角（逻辑坐标）
     cfg: null,
     lastActive: Date.now(),
