@@ -11,7 +11,8 @@ import { $, body, CAP_H, CAP_W, mutable, orb } from "./state.js";
    展开按 1 倍速正放（900ms），收起按 1.5 倍速倒放（600ms）；中途反向就从当前 T 接着走。走到头后照原型落定晃动一下。
    往左长（小球在屏幕右半边）时以右端为锚，往右长以左端为锚。减少动态效果时直接跳到头。
    两条路径共用：改真窗口（默认）时 window.js 的 expand / collapse 调 morphTo；舞台窗口（FLOATBALL_STAGE_V2=1）时 changeStage 调 morph，
-   每帧再把版面告诉程序（paint）。舞台往左长时小球留在右端（#88 的镜像胶囊，眼睛在右端圆帽，mirror）。
+   每帧再把版面告诉程序（paint）。两条路径往左长时都照原型：胶囊以右端为锚往左长，小球（眼睛）跟着胶囊左端走、停在左端圆帽里
+   （#88 的舞台原来是镜像胶囊、小球留在右端，和原型不一致，已改掉）。
    程序的结构和原型不同（胶囊是 #bar 里单独的 .cap，球的底和玻璃是 .body / .glass），这里每帧把同样的数值写到对应的元素上；
    走到头后去掉这些行内样式，交给 CSS 的展开 / 收起终态（两者数值相同，不会跳）。 */
 
@@ -52,11 +53,8 @@ function parts() {
   return els;
 }
 
-// 舞台往左长：小球留在右端，眼睛在胶囊右端的圆帽里（#88 的镜像版面）
-const mirrored = () => body.classList.contains("stage") && body.classList.contains("flip-x");
-
-// 这一帧的数值（导出给测试核对曲线）。mirror：舞台的镜像版面
-export function frameAt(T, S, dir, mirror = false) {
+// 这一帧的数值（导出给测试核对曲线）
+export function frameAt(T, S, dir) {
   const Wt = CAP_W,
     moving = T > 0;
   const q = T < 250 ? Math.sin((Math.PI * T) / 250) : 0;
@@ -71,11 +69,11 @@ export function frameAt(T, S, dir, mirror = false) {
   const xf = clamp((T - 430) / 120, 0, 1),
     mm = 1 - (1 - v) ** 3;
   // 眼睛跟着玻璃左端：往左长时，球拉伸后的左端 → 胶囊起始宽的左端（交叉淡入时插值）；之后小球本身就在胶囊左端，
-  // 胶囊弹开时两眼中心随 mm 挪到左端圆帽中心（原型 37 = 胶囊高 / 2；小球中心在 S / 2）。镜像版面里眼睛留在右端、挪到右端圆帽中心
+  // 胶囊弹开时两眼中心随 mm 挪到左端圆帽中心（原型 37 = 胶囊高 / 2；小球中心在 S / 2）
   const oEdge = S - S * sx,
     cEdge = S - cw0,
     cap = (CAP_H / 2 - S / 2) * mm;
-  const fdx = mirror ? -cap : (moving && dir < 0 && v === 0 ? oEdge + (cEdge - oEdge) * xf : 0) + cap;
+  const fdx = (moving && dir < 0 && v === 0 ? oEdge + (cEdge - oEdge) * xf : 0) + cap;
   const [EKX, EKY] = eyeK(S);
   return {
     moving,
@@ -106,8 +104,7 @@ function apply() {
   const e = parts(),
     S = orb.offsetWidth || 72,
     dir = M.dir,
-    mirror = mirrored(),
-    f = frameAt(M.T, S, dir, mirror),
+    f = frameAt(M.T, S, dir),
     right = dir < 0,
     org = right ? "100% 50%" : "0 50%";
   progress = M.T / T_END;

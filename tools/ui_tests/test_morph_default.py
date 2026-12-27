@@ -26,12 +26,11 @@ REC = """async () => {
     requestAnimationFrame(f);
 }"""
 STOP = "(() => { const r = window.__rec; window.__rec = null; return r; })()"
-FRAME_AT = "async ([T, S, dir, mirror]) => (await import('./app/morph.js')).frameAt(T, S, dir, mirror)"
+FRAME_AT = "async ([T, S, dir]) => (await import('./app/morph.js')).frameAt(T, S, dir)"
 CAP_GEOM = """(() => { const q = (s) => document.querySelector(s), R = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
     const cap = R(q('#bar .cap')), orb = R(q('#orb')), eyes = [...q('#orb').querySelectorAll('.eye')].map(R);
     return { cap, orbCy: orb[1] + orb[3] / 2, capCy: cap[1] + cap[3] / 2, eyes: eyes.map((e) => [e[2], e[3]]),
-        eyeCx: (eyes[0][0] + eyes[1][0] + eyes[1][2]) / 2 - cap[0], eyeCy: (eyes[0][1] * 2 + eyes[0][3]) / 2,
-        mirror: document.body.classList.contains('stage') && document.body.classList.contains('flip-x') }; })()"""
+        eyeCx: (eyes[0][0] + eyes[1][0] + eyes[1][2]) / 2 - cap[0], eyeCy: (eyes[0][1] * 2 + eyes[0][3]) / 2 }; })()"""
 EASE = lambda u: 2 * u * u if u < 0.5 else 1 - (-2 * u + 2) ** 2 / 2  # noqa: E731
 
 
@@ -81,10 +80,9 @@ async def test_timeline_capsule_only(morph_page):
     check(all(f["breathTr"] in ("0s", "0s, 0s") for f in mv), f"[{mode}] 形变期间 .breath 不带 0.4s 过渡 {set(f['breathTr'] for f in mv)}")
     # 胶囊宽、球 / 胶囊交叉淡入每帧都和原型时间轴在同一个 T 上一致
     S = await pg.evaluate("orb.offsetWidth")
-    mirror = await pg.evaluate("document.body.classList.contains('stage') && document.body.classList.contains('flip-x')")
     off = []
     for f in mv[::3]:
-        g = await pg.evaluate(FRAME_AT, [f["T"], S, -1, mirror])
+        g = await pg.evaluate(FRAME_AT, [f["T"], S, -1])
         if abs(f["barW"] - g["gw"]) > 0.6 or abs(f["glass"] - (1 - g["xf"])) > 0.02 or abs(f["cap"] - g["xf"]) > 0.02:
             off.append((round(f["T"]), round(f["barW"], 1), round(g["gw"], 1), f["glass"], f["cap"]))
     check(not off, f"[{mode}] 每帧胶囊宽、交叉淡入照原型时间轴 {off[:3]}")
@@ -105,10 +103,10 @@ async def test_timeline_capsule_only(morph_page):
     check(st == ["ask", "s-idle", False], f"[{mode}] 展开后输入框聚焦、眼睛待机、交给 CSS 终态 {st}")
     await pg.wait_for_timeout(500)
     cg = await pg.evaluate(CAP_GEOM)
-    ex = 288 - 37 if cg["mirror"] else 37
+    ex = 37  # 照原型：两条路径、往哪边长，眼睛都在胶囊左端圆帽中心
     check(abs(cg["cap"][2] - 288) < 0.6 and abs(cg["cap"][3] - 74) < 0.6 and abs(cg["capCy"] - cg["orbCy"]) < 0.6, f"[{mode}] 胶囊 288×74、和小球同一条中线 {cg}")
     check(all(abs(a - 8) < 0.3 and abs(b - 18) < 0.3 for a, b in cg["eyes"]) and abs(cg["eyeCx"] - ex) < 0.8 and abs(cg["eyeCy"] - cg["capCy"]) < 0.8,
-          f"[{mode}] 胶囊里眼睛 8×18、在{'右' if cg['mirror'] else '左'}端圆帽中心、竖直居中 {cg}")
+          f"[{mode}] 胶囊里眼睛 8×18、在左端圆帽中心、竖直居中 {cg}")
     await shot(f"morph_{mode}_capsule")
     # 收起：1.5 倍速倒放
     await pg.evaluate(REC)
@@ -210,10 +208,10 @@ async def test_capsule_fixed_any_orb_size(morph_page, size):
     await pg.wait_for_timeout(500)
     await pg.evaluate("expand('chat')"); await pg.wait_for_timeout(1700)
     cg = await pg.evaluate(CAP_GEOM)
-    ex = 288 - 37 if cg["mirror"] else 37
+    ex = 37  # 照原型：两条路径、往哪边长，眼睛都在胶囊左端圆帽中心
     check(abs(cg["cap"][2] - 288) < 0.6 and abs(cg["cap"][3] - 74) < 0.6 and abs(cg["capCy"] - cg["orbCy"]) < 0.6, f"[{mode}] 球 {size}：胶囊 288×74、同一条中线 {cg}")
     check(all(abs(a - 8) < 0.3 and abs(b - 18) < 0.3 for a, b in cg["eyes"]) and abs(cg["eyeCx"] - ex) < 0.8, f"[{mode}] 球 {size}：眼睛 8×18 在圆帽中心 {cg}")
-    g = await pg.evaluate(FRAME_AT, [550, size, -1, False])
+    g = await pg.evaluate(FRAME_AT, [550, size, -1])
     check(abs(size * 0.97 * g["sy"] - 74) < 0.1, f"球 {size}：拉伸末纵向压到胶囊高 74 sy={g['sy']:.3f}")
     gap = await pg.evaluate("""(() => { const c = document.querySelector('#bar .cap').getBoundingClientRect(), k = document.querySelector('#card').getBoundingClientRect();
         return k.top >= c.bottom ? k.top - c.bottom : c.top - k.bottom; })()""")

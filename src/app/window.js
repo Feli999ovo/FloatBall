@@ -333,18 +333,27 @@ export function grabBackdrop(r, a, wait = 250) {
   return Promise.race([shot, new Promise((res) => setTimeout(() => res(null), wait))]);
 }
 
-// Anchor the orb, not the card box. When growing left, the orb stays at the right end.
+// 按收起后小球的位置（anchor）摆舞台。照原型往左长时胶囊以右端为锚、小球跟着胶囊左端走，收起时回到右端的 anchor。
+// 展开着被拖动（stage.js 的 reposition 调进来，这时已经是 big）：传进来的是小球现在的位置，往左长时收起位置在它右边
+// 「胶囊现在宽 − 球宽」处；换边了（拖过屏幕中线）就按新的一边重算，小球始终在胶囊左端、跟着光标不跳
 let transition = 0,
   cardBox;
-export function stageCard(anchor) {
-  S.anchor = { ...anchor };
+const flipOf = (a, v) => a.x - v.x > v.x + v.w - a.x - mutable.SMALL;
+// 展开时小球在左端，往左长时收起后的位置在右边这么远
+const ballOff = () => Math.max(0, barWidth() - (orb.offsetWidth || 72));
+export function stageCard(p) {
   const v = stage.viewport(),
     side = mutable.SMALL;
-  const left = anchor.x - v.x,
-    right = v.x + v.w - anchor.x - side;
+  let anchor = { ...p };
+  if (body.classList.contains("big")) {
+    const off = ballOff(),
+      at = (f) => ({ x: p.x + (f ? off : 0), y: p.y });
+    anchor = at(flipOf(at(!!cardBox?.flipX), v));
+  }
+  S.anchor = { ...anchor };
   const above = anchor.y + side - v.y,
     below = v.y + v.h - anchor.y;
-  const flipX = left > right,
+  const flipX = flipOf(anchor, v),
     flipY = above >= bigH(CARD_H) + 4 || above > below;
   S.cardMax = Math.min(CARD_MAX, Math.max(1, Math.floor((flipY ? above : below) - bigH(0) - 4)));
   const h = bigH(S.cardMax),
@@ -892,8 +901,9 @@ export async function settle() {
     if (!S.userMoved) return;
     S.userMoved = false;
     if (stage.host) {
-      S.anchor = p;
-      invoke("save_position", p).catch(() => {});
+      // p 是展开时小球（胶囊左端）的位置；往左长时收起位置在胶囊右端
+      S.anchor = { x: p.x + (body.classList.contains("flip-x") ? ballOff() : 0), y: p.y };
+      invoke("save_position", S.anchor).catch(() => {});
       return;
     }
     // 展开时拖动了胶囊上的小球：把收起后的位置也跟着挪

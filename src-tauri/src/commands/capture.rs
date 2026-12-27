@@ -86,7 +86,66 @@ mod lens {
         image: image::RgbaImage,
         masks: Vec<capture::Rect>,
     }
-    static REF: std::sync::Mutex<Option<Reference>> = std::sync::Mutex::new(None);
+    /// 小球、胶囊各截各的一块，参照各留一张（按区域找；最多留 4 张）
+    static REF: std::sync::Mutex<Vec<Reference>> = std::sync::Mutex::new(Vec::new());
+    /// 最近几张干净的截图（只有桌面）：之后截同一带时拿它补上窗口那块，不用再藏窗口（见 capture::fill_from_clean）
+    struct Clean {
+        rect: capture::Rect,
+        image: image::RgbaImage,
+    }
+    static CLEAN: std::sync::Mutex<Vec<Clean>> = std::sync::Mutex::new(Vec::new());
+    /// 补的时候看窗口四周多宽一圈、变了多少算「桌面没动」
+    const FILL_BAND: u32 = 12;
+    const FILL_AREA: f64 = 0.03;
+
+    fn remember(
+        sig: u64,
+        rect: capture::Rect,
+        plain: image::RgbaImage,
+        masks: Vec<capture::Rect>,
+        clean: &image::RgbaImage,
+    ) {
+        let entry = Reference {
+            sig,
+            region: rect,
+            image: plain,
+            masks,
+        };
+        if let Ok(mut g) = REF.lock() {
+            g.retain(|r| r.region != rect);
+            g.insert(0, entry);
+            g.truncate(4);
+        }
+        let shot = Clean {
+            rect,
+            image: clean.clone(),
+        };
+        if let Ok(mut g) = CLEAN.lock() {
+            g.retain(|c| c.rect != rect);
+            g.insert(0, shot);
+            g.truncate(4);
+        }
+    }
+
+    fn fill(
+        plain: &image::RgbaImage,
+        rect: capture::Rect,
+        masks: &[capture::Rect],
+    ) -> Option<image::RgbaImage> {
+        let g = CLEAN.lock().ok()?;
+        g.iter().find_map(|c| {
+            capture::fill_from_clean(
+                plain,
+                rect,
+                masks,
+                &c.image,
+                c.rect,
+                FILL_BAND,
+                CHANGE_TOL,
+                FILL_AREA,
+            )
+        })
+    }
 
     async fn grab(
         region: capture::Rect,
@@ -117,6 +176,7 @@ mod lens {
             return Ok(None);
         };
         let layout = stage::layout()?;
+        let staged = layout.is_some();
         let win_img = capture::win_in_image(
             layout.as_ref().map_or(win, |l| l.orb),
             rect,
@@ -154,13 +214,13 @@ mod lens {
         // 这样慢慢累积的变化也是和同一张比，攒够了照样会重截
         if let Some(k) = known {
             let f = match REF.lock() {
-                Ok(g) => match g.as_ref() {
-                    Some(prev) if prev.sig == k && prev.region == rect => {
+                Ok(g) => match g.iter().find(|r| r.sig == k && r.region == rect) {
+                    Some(prev) => {
                         let mut both = prev.masks.clone();
                         both.extend_from_slice(&masks);
                         capture::changed_outside(&prev.image, &plain, &both, CHANGE_TOL)
                     }
-                    _ => 1.0,
+                    None => 1.0,
                 },
                 Err(_) => 1.0,
             };
@@ -191,6 +251,28 @@ mod lens {
             .into_values()
             .filter(|w| w.is_visible().unwrap_or(false))
             .collect();
+        // 先试着拿之前的干净截图补上窗口那块：不藏窗口，别人的录屏 / 共享屏幕里小球不闪。
+        // 只有一个窗口看得见（或舞台模式下 masks 已经是全部看得见的部分）才补，免得把悬停菜单之类截进底图
+        if !probe && (staged || wins.len() <= 1) {
+            if let Some(img) = fill(&plain, rect, &masks) {
+                remember(sig, rect, plain, masks, &img);
+                let url = capture::encode_png(img)?;
+                log::info!(
+                    "透镜底图 {}×{}：用之前的干净截图补上窗口那块，没藏窗口，共 {}ms",
+                    rect.w,
+                    rect.h,
+                    t0.elapsed().as_millis()
+                );
+                return Ok(Some(capture::LensShot {
+                    url: Some(url),
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: rect.h,
+                    sig,
+                }));
+            }
+        }
         for w in &wins {
             if let Err(e) = w.set_content_protected(true) {
                 for w in &wins {
@@ -224,14 +306,7 @@ mod lens {
             return Ok(None);
         }
         let ball = capture::window_diff(&plain, &img, win_img);
-        if let Ok(mut g) = REF.lock() {
-            *g = Some(Reference {
-                sig,
-                region: rect,
-                image: plain,
-                masks,
-            });
-        }
+        remember(sig, rect, plain, masks, &img);
         let url = capture::encode_png(img)?;
         log::info!(
             "透镜底图 {}×{}：共 {}ms，窗口不进截图 {hidden_ms}ms，窗口那块和带小球的截图差 {ball:.1}，PNG {} KB",
