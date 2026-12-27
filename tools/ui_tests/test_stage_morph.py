@@ -30,7 +30,7 @@ async def test_reversible_reveal_and_reduced_motion(stage_page):
         raf = requestAnimationFrame(sample);
       };
       sample();
-      await expand();
+      await expand('chat');
       const opened = __mock.layout;
       const closing = collapse();
       await new Promise(requestAnimationFrame);

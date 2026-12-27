@@ -62,7 +62,7 @@ async def test_window(orb_page):
     await shot("11a_tasks")
     await pg.click("#tasks .tk"); await pg.wait_for_timeout(150)
     check(await pg.is_visible("#vChat"), "点完成的任务回到对话")
-    await pg.click("#orb"); await pg.wait_for_timeout(800)  # 卡片上不再有 ×（照原型），点小球收起
+    await pg.click("#orb"); await pg.wait_for_timeout(1200)  # 卡片上不再有 ×（照原型），点小球收起（倒放 600ms + 卡片收回）
 
     # 11a2 卡片收起时回复完成：小球旁冒气泡，小球留在原地；点气泡打开对话
     before = await pg.evaluate("__mock.pos")
@@ -76,7 +76,7 @@ async def test_window(orb_page):
     await shot("11a2_peek")
     await pg.click("#peek"); await pg.wait_for_timeout(1000)
     check((await pg.evaluate("__mock"))["size"]["w"] == 364 and await pg.is_visible("#vChat"), "点气泡打开对话")
-    await pg.click("#orb"); await pg.wait_for_timeout(800)  # 卡片上不再有 ×（照原型），点小球收起
+    await pg.click("#orb"); await pg.wait_for_timeout(1200)  # 卡片上不再有 ×（照原型），点小球收起（倒放 600ms + 卡片收回）
     await pg.evaluate("showPeek('好了')"); await pg.wait_for_timeout(600)
     await pg.evaluate("hidePeek()"); await pg.wait_for_timeout(700)
     m = await pg.evaluate("__mock")
@@ -94,7 +94,7 @@ async def test_window(orb_page):
         __mock.backdrop = c.toDataURL("image/jpeg");
         __mock.pos = { x: 300, y: 700 };
     }""", wall)
-    await pg.click("#orb"); await pg.wait_for_timeout(900)
+    await pg.click("#orb"); await pg.wait_for_timeout(1300)  # 形变 900ms（原型时间轴）走完
     g = await pg.evaluate("""() => {
         const bar = document.querySelector('#bar').getBoundingClientRect(), card = document.querySelector('#card');
         const cr = card.getBoundingClientRect();
@@ -105,19 +105,19 @@ async def test_window(orb_page):
     check(g["barW"] == 288, f"展开后胶囊照原型 288 长，不跟窗口宽 {g['barW']}")
     # 卡片照原型随内容长高（最矮 160，最高 480）；窗口按最高留好，上面多出来的透明部分不接鼠标
     check(g["cardW"] == 340 and 160 <= g["cardH"] <= 480, f"卡片照原型 340 宽、高度随内容 {g['cardW']}×{g['cardH']}")
-    check(g["max"] == 480 and g["size"] == {"w": 364, "h": 584}, f"上方空间够：窗口按卡片最高 480 留好 {g['max']} {g['size']}")
-    check(g["region"] == {"top": max(0, g["cardTop"] - 12), "bottom": 584}, f"只有卡片和胶囊那一段接鼠标 {g['region']} 卡片顶 {g['cardTop']}")
+    check(g["max"] == 480 and g["size"] == {"w": 364, "h": 585}, f"上方空间够：窗口按卡片最高 480 留好 {g['max']} {g['size']}")
+    check(g["region"] == {"top": max(0, g["cardTop"] - 12), "bottom": 585}, f"只有卡片和胶囊那一段接鼠标 {g['region']} 卡片顶 {g['cardTop']}")
     check("flip-y" in g["cls"] and g["cardBottom"] <= g["barTop"], "上方放得下时卡片在胶囊上方")
-    check(g["pos"] == {"x": 274, "y": 212}, f"卡片在上方时小球留在原地（窗口往上长） {g['pos']}")
-    check(g["glassy"] and g["args"]["w"] == 728 and g["args"]["h"] == 1168 and g["args"]["y"] == 424, f"展开前截下窗口后面的桌面当毛玻璃底 {g['args']}")
+    check(g["pos"] == {"x": 274, "y": 211}, f"卡片在上方时小球留在原地（窗口往上长；胶囊照原型 74 高，比小球多出的 1 让给卡片） {g['pos']}")
+    check(g["glassy"] and g["args"]["w"] == 728 and g["args"]["h"] == 1170 and g["args"]["y"] == 422, f"展开前截下窗口后面的桌面当毛玻璃底 {g['args']}")
     await shot("12_capsule_glass")
     await pg.evaluate("__mock.backdrop = null")
-    await pg.click("#orb"); await pg.wait_for_timeout(800)  # 卡片上不再有 ×（照原型），点小球收起
+    await pg.click("#orb"); await pg.wait_for_timeout(1200)  # 卡片上不再有 ×（照原型），点小球收起（倒放 600ms + 卡片收回）
     m = await pg.evaluate("__mock")
     check(m["size"] == {"w": 96, "h": 96} and m["pos"] == {"x": 300, "y": 700}, "收起后小球回到原位")
     await pg.click("#orb"); await pg.wait_for_timeout(900)
     check(not await pg.evaluate("document.querySelector('#card').classList.contains('glassy')"), "拿不到底图时卡片用不透明的底")
-    await pg.click("#orb"); await pg.wait_for_timeout(800)  # 卡片上不再有 ×（照原型），点小球收起
+    await pg.click("#orb"); await pg.wait_for_timeout(1200)  # 卡片上不再有 ×（照原型），点小球收起（倒放 600ms + 卡片收回）
 
     # 12 菜单事件与快捷键事件
     await pg.evaluate("__emit('menu','tasks')"); await pg.wait_for_timeout(900)
