@@ -20,7 +20,7 @@ REC = """async () => {
             cap: +getComputedStyle(cap).opacity, card: +cs.opacity, cardOn: document.body.classList.contains('card'),
             barW: bar.getBoundingClientRect().width, eye: +getComputedStyle(eye).opacity, arc: +getComputedStyle(arc).opacity,
             core: orb.style.getPropertyValue('--core'), asp: g.width / g.height, jelly: orb.querySelector('.jelly').style.transform,
-            breathTr: getComputedStyle(breath).transitionDuration, open: S.open });
+            breathTr: getComputedStyle(breath).transitionDuration, open: S.open, ofade: +getComputedStyle(orb.querySelector('.ofade')).opacity });
         requestAnimationFrame(f);
     };
     requestAnimationFrame(f);
@@ -90,6 +90,10 @@ async def test_timeline_capsule_only(morph_page):
     check(len(core) > 5 and all(b[1] <= a[1] for a, b in zip(core, core[1:]))
           and all(abs(c - (1 - EASE((t - 250) / 650))) < 0.03 for t, c in core) and core[-1][1] < 0.8,
           f"[{mode}] T 250–550 玻璃暗心渐清（原型 coreK） {core[:2]}…{core[-2:]}")
+    # 原型 .x-ofade：一点开，球的暗底和透镜 0.3s 淡掉，压扁阶段（T≈200）球已清透
+    of = [(round(f["t"] - t0), round(f["ofade"], 2)) for f in mv]
+    check(any(dt <= 60 and o > 0.7 for dt, o in of) and all(o < 0.4 for dt, o in of if 220 <= dt <= 400),
+          f"[{mode}] 暗底和透镜点开后 0.3s 淡掉（原型 .x-ofade） {of[:3]}…{[x for x in of if 200 <= x[0] <= 260][:3]}")
     sq = [f for f in mv if f["T"] < 400]
     check(sq and all(f["arc"] > 0.5 for f in sq[len(sq) // 2:]), f"[{mode}] 形变前半段眼睛眯成 ^^")
     k = [f["jelly"] for f in rec if f["t"] >= up][:3]
@@ -116,6 +120,9 @@ async def test_timeline_capsule_only(morph_page):
     mv = [f for f in rec if f["anim"]]
     dur = round(mv[-1]["t"] - mv[0]["t"]) if mv else None
     check(dur is not None and 530 <= dur <= 680, f"[{mode}] 收起照原型 1.5 倍速倒放约 600ms {dur}ms")
+    of = [(round(f["t"] - mv[0]["t"]), round(f["ofade"], 2)) for f in mv]
+    check(any(o < 0.3 for dt, o in of if dt <= 60) and all(o > 0.9 for dt, o in of if dt >= 330),
+          f"[{mode}] 收起一开始暗底和透镜 0.3s 淡回 {of[:3]}…{[x for x in of if x[0] >= 330][:2]}")
     s = await pg.evaluate("[S.open, morphing, document.body.className.includes('collapsed'), getComputedStyle(document.querySelector('#app')).overflow]")
     check(s[:3] == [False, False, True] and s[3] == "clip", f"[{mode}] 收完、#app overflow: clip {s}")
 
@@ -189,11 +196,19 @@ async def test_empty_enter_and_pending(morph_page):
     if mode == "window":
         await pg.evaluate("__mock.winHang = true")  # 程序主线程被占住、窗口调用迟迟不返回
         await pg.evaluate("__mock.hitLag = 900")  # 「藏」的区域比「露」晚落地：不排队的话小球一直藏着（真机 s15b）
-    await pg.evaluate("collapse()"); await pg.wait_for_timeout(2600)
+    ORB_AT = "(() => { const r = orb.getBoundingClientRect(); return [Math.round(__mock.pos.x + r.left), Math.round(__mock.pos.y + r.top)]; })()"
+    await pg.evaluate("void collapse()"); await pg.wait_for_timeout(2600)
     if mode == "window":
         r = await pg.evaluate("__mock.hitRegion")
         check(r != {"top": 0, "bottom": 1}, f"[{mode}] 等确认时收起：窗口区域最后不是「藏着」 {r}")
+        hang = await pg.evaluate(ORB_AT)
+        vis = await pg.evaluate("[document.body.className.includes('resizing'), +getComputedStyle(orb.querySelector('.glass')).opacity]")
         await pg.evaluate("__mock.hitLag = 0")
+        await pg.evaluate("__mock.winHang = false")
+        await pg.wait_for_timeout(1200)
+        after = await pg.evaluate(ORB_AT)
+        check(hang == after and not vis[0] and vis[1] > 0.99,
+              f"[{mode}] 窗口调用一直不回时小球留在原处看得见（不被排到没挪动的大窗口左上角），回来后不跳 {hang} → {after} {vis}")
     v = await pg.evaluate("""(() => { const o = document.querySelector('#orb');
         return { cls: document.body.className, app: getComputedStyle(document.querySelector('#app')).opacity,
                  glass: getComputedStyle(o.querySelector('.glass')).opacity, need: getComputedStyle(o.querySelector('.need')).opacity, morphing }; })()""")

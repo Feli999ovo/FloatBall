@@ -243,8 +243,12 @@ export async function winPos() {
 }
 
 // 程序主线程被占住时（等确认的卡片、截图锁）窗口调用可能迟迟不返回：最多等 ms，过了就当已经生效，别让内容一直藏着
+// 返回 true = 调用真的回来了（成功或出错），false = 超时
 function soon(p, ms = 400) {
-  return Promise.race([p.catch(() => {}), new Promise((r) => setTimeout(r, ms))]);
+  return Promise.race([p.then(
+    () => true,
+    () => true,
+  ), new Promise((r) => setTimeout(() => r(false), ms))]);
 }
 
 // 等网页拿到新的窗口尺寸，最多 300 毫秒
@@ -301,7 +305,21 @@ export async function reshape(w, h, x, y, hide, relayout) {
       await frame();
       await frame(); // 等两帧：只等一帧时隐藏还没画出来，小球会在新窗口顶上闪一下（真机截图里见过）
     }
-    await soon(appWin.setPosition(new LogicalPosition(x, y)));
+    const move = appWin.setPosition(new LogicalPosition(x, y));
+    // 程序主线程被占住（真机 s14 → s15b：等确认时收起，窗口调用、区域、日志都迟迟不回）：窗口还没挪就不换版面 ——
+    // 换了的话小球被排到还没挪动的大窗口左上角，看起来就是消失了、一直不回来。等挪动真的回来再换（窗口一直不动就一直是原来的版面，小球留在原处看得见）
+    if (!(await soon(move))) {
+      jslog("挪窗口 400ms 没回：等它回来再换版面");
+      if (viaRegion) await regionNow(...keep);
+      body.classList.remove("resizing");
+      await move.catch(() => {});
+      if (viaRegion) await regionNow(0, 1);
+      else {
+        body.classList.add("resizing");
+        await frame();
+        await frame();
+      }
+    }
     relayout();
     await frame();
     if (viaRegion) await frame(); // 新版面画出来再露
