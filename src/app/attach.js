@@ -1,11 +1,10 @@
 import { errorMessage, isScreenPermission } from "../error-message.js";
 import { msgsEl } from "./appearance.js";
-import { scrollEnd, updateEmpty } from "./conversation.js";
+import { ASK_PH, PLAN_PH, scrollEnd, TMP_PH, updateEmpty } from "./conversation.js";
 import { feedLeave, feedOver, feedRestore, feedSwallow } from "./feed.js";
-import { autosize } from "./input.js";
 import { feedLook, mood, swallowFx } from "./orb.js";
 import { hidePeek, peekBox, showPeek } from "./peek.js";
-import { send } from "./send.js";
+import { sendExplicit } from "./send.js";
 import { capStop, syncCap } from "./sharecap.js";
 import * as stage from "./stage.js";
 import { $, appWin, ask, invoke, listen, orb, S, T } from "./state.js";
@@ -15,21 +14,24 @@ import { collapse, expand, focusAsk } from "./window.js";
 
 // 原型截屏提问「问问它」之后输入框的提示语
 const SHOT_PH = "问点什么…关于这张截图";
+const FILE_PH = "拿它做什么？";
 
 export let SHARE_MS, sharingConvs, shareList, shareStatus, shareSettings, sharePicker;
 
 /* ───────── 附件：截图、拖进来的文件 ───────── */
+function removeAttach(conv, a) {
+  conv.attach = conv.attach.filter((item) => item !== a);
+  if (conv === S.conv) renderAttach();
+}
+
 export function renderAttach() {
+  const conv = S.conv;
   const box = $("#attach");
   box.innerHTML = "";
   let chips = 0;
-  S.attach.forEach((a, i) => {
-    const drop = () => {
-      S.attach.splice(i, 1);
-      renderAttach();
-    };
+  for (const a of conv.attach) {
     // 截屏提问的截图不占胶囊（288 宽放不下）：照原型 afterShot 放进对话里，等你写问题（见 shotStage）
-    if (a.kind === "image" && a.label) return;
+    if (a.kind === "image" && a.label) continue;
     chips++;
     const c = document.createElement("div");
     c.className = "chip";
@@ -46,23 +48,24 @@ export function renderAttach() {
     x.type = "button";
     x.textContent = "×";
     x.setAttribute("aria-label", "移除");
-    x.onclick = drop;
+    x.onclick = () => removeAttach(conv, a);
     c.appendChild(x);
     box.appendChild(c);
-  });
+  }
   box.hidden = chips === 0;
-  shotStage();
-  if (!S.attach.some((a) => a.kind === "file"))
-    ask.placeholder = S.attach.some((a) => a.kind === "image" && a.label) ? SHOT_PH : "问点什么";
+  const shot = conv.attach.find((a) => a.kind === "image" && a.label);
+  shotStage(conv, shot);
+  if (conv.attach.some((a) => a.kind === "file")) ask.placeholder = FILE_PH;
+  else if (shot) ask.placeholder = SHOT_PH;
+  else if (conv.plan) ask.placeholder = PLAN_PH;
+  else ask.placeholder = conv.tmp ? TMP_PH : ASK_PH;
 }
 
 // 截图小卡（原型 shotChip）先摆在对话末尾，发出问题时换成带问题的那条消息；× 不要这张截图
-function shotStage() {
-  document.querySelectorAll(".m.user.stage").forEach((e) => e.remove());
-  const i = S.attach.findIndex((a) => a.kind === "image" && a.label);
-  if (i >= 0) {
-    const a = S.attach[i],
-      el = document.createElement("div"),
+function shotStage(conv, a) {
+  msgsEl.querySelector(".m.user.stage")?.remove();
+  if (a) {
+    const el = document.createElement("div"),
       c = document.createElement("span"),
       q = document.createElement("span"),
       im = document.createElement("img"),
@@ -79,10 +82,7 @@ function shotStage() {
     x.className = "x-grab-x";
     x.textContent = "×";
     x.setAttribute("aria-label", "不要这张截图");
-    x.onclick = () => {
-      S.attach.splice(S.attach.indexOf(a), 1);
-      renderAttach();
-    };
+    x.onclick = () => removeAttach(conv, a);
     q.appendChild(im);
     c.append(q, t, x);
     el.appendChild(c);
@@ -92,21 +92,48 @@ function shotStage() {
   updateEmpty();
 }
 
+function imageRequest() {
+  const conv = S.conv;
+  return { conv, previousImage: conv.attach.find((a) => a.kind === "image") };
+}
+
+function attachImage({ conv, previousImage }, image) {
+  // 等截图时可以继续编辑：别盖掉另一张截图，也别恢复已经移除/发出的那张。
+  if (conv.attach.find((a) => a.kind === "image") !== previousImage) return false;
+  conv.attach = [...conv.attach.filter((a) => a.kind !== "image"), image];
+  if (conv === S.conv) renderAttach();
+  return true;
+}
+
+function warnVision() {
+  if (S.cfg?.lead_vision === false) toast("当前模型设置为不支持图片，截图不会发给它（设置里可改）");
+}
+
+let grabRequest = null,
+  grabStarting = false;
+
 // 截屏提问（原型 openGrab）：先收成小球（原型 grabPrep），Rust 截屏，铺满屏幕的选区窗口里框选，球留在遮罩下面一起变暗；
 // 选好后缩略图飞进小球（grab:feed 时张嘴），飞完发 grab:done 回来（见 initAttach）
 export async function startGrab() {
-  if (S.sending) return;
+  // grab:done 不带请求编号，必须等选区明确完成、取消或失败才能受理下一次。
+  if (S.sending || grabStarting || grabRequest) return;
+  const request = imageRequest();
+  grabRequest = request;
+  grabStarting = true;
   try {
     hidePeek().catch(() => {});
     if (S.open) await collapse();
     if (stage.host) await stage.settled();
     await invoke("grab_start");
   } catch (e) {
-    if (isScreenPermission(e)) await sharePermission();
+    if (grabRequest === request) grabRequest = null;
+    if (request.conv === S.conv && isScreenPermission(e)) await sharePermission();
     else {
-      await expand("chat");
+      if (request.conv === S.conv) await expand("chat");
       toastErr(e);
     }
+  } finally {
+    grabStarting = false;
   }
 }
 
@@ -115,49 +142,60 @@ let swallowing = null,
 // 选区选好了：截图放进输入框（标签「截图 宽×高」，单击窗口时是「窗口 · 标题」）。
 // 问问它：等你写问题；提取文字 / 翻译：直接发出去（原型 afterShot）
 async function grabDone({ url, act, w, h, title, fly }) {
+  const request = grabRequest;
+  grabRequest = null;
+  if (!request) return;
+  const { conv } = request;
   const label = title ? "窗口 · " + title : `截图 ${w}×${h}`;
   // 吞下去了：等大口吞、消化、打嗝放完再打开对话（原型 afterShot 在 swallow 开始后 1950 毫秒）
   if (fly) {
     const t0 = swallowAt || performance.now();
-    await (swallowing || Promise.resolve());
+    const animation = swallowing;
     swallowing = swallowAt = null;
+    await animation;
     await new Promise((r) => setTimeout(r, Math.max(0, 1950 - (performance.now() - t0))));
   }
-  S.attach = S.attach.filter((a) => a.kind !== "image");
-  S.attach.push({ kind: "image", url, label });
-  renderAttach();
-  await expand("chat");
-  if (S.cfg?.lead_vision === false) toast("当前模型设置为不支持图片，截图不会发给它（设置里可改）");
+  const image = { kind: "image", url, label };
   if (act === "ocr" || act === "tr") {
-    ask.value = act === "ocr" ? "提取文字" : "翻译成英文";
-    autosize();
-    send();
+    if (conv === S.conv) await expand("chat");
+    if (conv !== S.conv) {
+      const msg = "已切换对话，未发送截图提问";
+      if (S.open) toast(msg);
+      else showPeek(msg, false);
+      return;
+    }
+    warnVision(); // 实际裁掉不支持的图片仍由 chat 的模型能力检查负责
+    sendExplicit(conv, act === "ocr" ? "提取文字" : "翻译成英文", [image]);
     return;
   }
+  if (!attachImage(request, image) || conv !== S.conv) return;
+  await expand("chat");
+  if (conv !== S.conv) return;
+  warnVision();
   mood("listen");
   ask.focus();
 }
 
 export async function captureAsk(command = "capture_screen") {
   if (command === "capture_screen") return startGrab();
-  const conv = S.conv;
   if (S.sending) return;
+  const request = imageRequest();
+  const { conv } = request;
   try {
     mood("think");
     const url = await invoke(command);
+    const added = attachImage(request, { kind: "image", url });
     if (conv !== S.conv) return;
-    S.attach = S.attach.filter((a) => a.kind !== "image");
-    S.attach.push({ kind: "image", url });
-    renderAttach();
-    await expand("chat");
-    if (S.cfg?.lead_vision === false) toast("当前模型设置为不支持图片，截图不会发给它（设置里可改）");
+    if (added) await expand("chat");
+    if (conv !== S.conv) return;
     mood("idle");
+    if (!added) return;
+    warnVision();
     ask.focus();
   } catch (e) {
-    if (conv !== S.conv) return;
-    if (isScreenPermission(e)) await sharePermission();
+    if (conv === S.conv && isScreenPermission(e)) await sharePermission();
     else {
-      await expand("chat");
+      if (conv === S.conv) await expand("chat");
       toastErr(e);
     }
   }
@@ -315,6 +353,7 @@ async function onDrop(p) {
   if (p.type === "enter" || p.type === "over") return feedOver(stage.local(pos));
   if (p.type === "leave") return feedLeave();
   if (p.type !== "drop") return;
+  const conv = S.conv;
   // 吞一口的动画和读文件一起开始；动画放完再把文件放进附件（读文件、附件、展开对话和以前一样）
   const local = stage.local(pos);
   // A native target can first become eligible at drop. Arm the same busy gate for
@@ -326,21 +365,24 @@ async function onDrop(p) {
   const read = [];
   for (const path of p.paths || []) {
     try {
-      read.push(await invoke("read_text_file", { path }));
+      const { name, text } = await invoke("read_text_file", { path });
+      read.push({ kind: "file", name, text });
     } catch (err) {
       toastErr(err);
     }
   }
-  opening(read.length > 0 && !S.open); // 要展开：吞完不缩回窗口，直接从方块展开（少藏一次）
+  opening(read.length > 0 && conv === S.conv && !S.open); // 要展开：吞完不缩回窗口，直接从方块展开（少藏一次）
   const from = await swallowed;
-  for (const f of read) S.attach.push({ kind: "file", name: f.name, text: f.text });
-  renderAttach();
   try {
-    if (read.length) {
-      mood("done", 1200);
-      await expand("chat", from);
-      ask.placeholder = "拿它做什么？";
-    } else mood("idle");
+    if (read.length) conv.attach = [...conv.attach, ...read];
+    if (conv !== S.conv) return;
+    if (!read.length) {
+      mood("idle");
+      return;
+    }
+    renderAttach();
+    mood("done", 1200);
+    await expand("chat", from);
   } finally {
     await feedRestore(from); // 展开没用上方块（被别的动画挡住等）：照常缩回小球
   }
@@ -348,7 +390,11 @@ async function onDrop(p) {
 
 export function initAttach() {
   listen("grab:done", ({ payload }) => grabDone(payload));
+  listen("grab:cancelled", () => {
+    grabRequest = null;
+  });
   listen("grab:error", ({ payload }) => {
+    grabRequest = null;
     const msg = payload?.message || "截屏失败，请重试";
     if (S.open) toast(msg);
     else showPeek(msg, true);

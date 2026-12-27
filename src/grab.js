@@ -61,30 +61,34 @@ function reset() {
   L.style.cursor = "";
   clear();
 }
-function failGrab(message) {
+async function cancelGrab(message) {
   grabSeq++;
   on = false;
   waitingShot = false;
   reset();
-  invoke("grab_cancel");
-  tell("grab:error", { message });
+  // 主窗收到结束通知就能开始下一次选区，先等旧选区收起。
+  try {
+    await invoke("grab_cancel");
+  } catch (e) {
+    message ||= `取消截屏失败：${e?.message || e}`;
+  }
+  return message ? tell("grab:error", { message }) : tell("grab:cancelled");
 }
 async function done(act) {
   if (!on && !waitingShot) return;
-  const cancel = !act || act === "no" || !sel;
-  if (cancel) {
-    grabSeq++;
-    on = false;
-    waitingShot = false;
-    reset();
-    return invoke("grab_cancel");
-  }
+  if (!act || act === "no" || !sel) return cancelGrab();
   if (waitingShot) return;
   const seq = grabSeq,
     r = sel,
     win = isWin,
     title = isWin ? winTitle : "";
-  const fin = () => invoke("grab_finish", { x: r.l, y: r.t, w: r.w, h: r.h, act, title });
+  const fin = async () => {
+    try {
+      await invoke("grab_finish", { x: r.l, y: r.t, w: r.w, h: r.h, act, title });
+    } catch (e) {
+      return tell("grab:error", { message: `截屏失败：${e?.message || e}` });
+    }
+  };
   // 小球原本藏着（或系统要求少动画）就不飞，直接交给小球
   if (!orb || matchMedia("(prefers-reduced-motion: reduce)").matches) {
     on = false;
@@ -104,8 +108,7 @@ async function done(act) {
   if (seq !== grabSeq) return; // 等待期间已被 Esc / 失焦 / 新选区取消
   waitingShot = false;
   if (ok !== true) {
-    failGrab(ok === "timeout" ? "截屏失败：等待截图超时，已取消" : shotErr || "截屏失败，已取消");
-    return;
+    return cancelGrab(ok === "timeout" ? "截屏失败：等待截图超时，已取消" : shotErr || "截屏失败，已取消");
   }
   on = false;
   reset();
@@ -350,7 +353,7 @@ listen("grab:shot", async ({ payload }) => {
   if (!url || payload?.error) {
     shotErr = payload?.error ? `截屏失败：${payload.error}` : "截屏失败，已取消";
     gotShot(false);
-    if (on && !waitingShot) failGrab(shotErr);
+    if (on && !waitingShot) return cancelGrab(shotErr);
     return;
   }
   await setShot(url);

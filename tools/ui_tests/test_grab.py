@@ -1,4 +1,4 @@
-import os
+from pathlib import Path
 
 from ui_support import check, OUT, ROOT
 
@@ -14,7 +14,15 @@ async def test_grab(b, base_url):
     ctx = await b.new_context(viewport={"width": 1280, "height": 800}, device_scale_factor=1)
     pg = await ctx.new_page(); errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
-    await pg.add_init_script(path=os.path.join(ROOT, "tools", "mock-tauri.js"))
+    mock = Path(ROOT, "tools", "mock-tauri.js").read_text(encoding="utf-8")
+    await pg.add_init_script(mock + """
+    (() => {
+        const invoke = __TAURI__.core.invoke;
+        __TAURI__.core.invoke = async (cmd, args) => {
+            if (cmd === __mock.hold) await new Promise((resolve, reject) => { window.settleGrab = {resolve, reject}; });
+            return invoke(cmd, args);
+        };
+    })();""")
     await pg.goto(base_url + "/grab.html"); await pg.wait_for_timeout(300)
     m = lambda: pg.evaluate("__mock")
     url = await pg.evaluate(MKSHOT)
@@ -88,7 +96,8 @@ async def test_grab(b, base_url):
     check(st.get("grabDone") == {"x": 100, "y": 100, "w": 320, "h": 230, "act": "ask", "title": ""}, f"飞完（约 620+450ms）交给小球 grab_finish {st.get('grabDone')}")
     check(not await pg.query_selector(".x-grab-fly,.x-grab-card,.x-grab-rip"), "飞行用的缩略图、小卡片和涟漪都已清掉")
     ev = [e[1] for e in st.get("emitted", []) if e[1] != "grab:look"]
-    check(ev == ["grab:swallow"], f"换成小卡片往球心飞时通知小球开始吞 {ev}")
+    check(ev == ["grab:cancelled", "grab:cancelled", "grab:cancelled", "grab:swallow"],
+          f"Esc、右键、点取消各通知一次，换成小卡片往球心飞时通知小球开始吞 {ev}")
 
     # 小球原本藏着：不飞，直接交
     await pg.evaluate("delete __mock.grabDone; delete __mock.grabFly")
@@ -119,11 +128,14 @@ async def test_grab(b, base_url):
     await pg.wait_for_timeout(120)
     await pg.mouse.move(100, 100); await pg.mouse.down(); await pg.mouse.move(420, 330, steps=6); await pg.mouse.up(); await pg.wait_for_timeout(80)
     await pg.click("#bar [data-g=ask]"); await pg.wait_for_timeout(80)
-    await pg.evaluate("__emit('grab:shot', {url: null, error: 'PNG 编码失败'})")
+    await pg.evaluate("__mock.hold = 'grab_cancel'; __emit('grab:shot', {url: null, error: 'PNG 编码失败'})")
+    await pg.wait_for_function("!!window.settleGrab", timeout=2000)
+    check(not (await m())["emitted"], "编码失败时等 grab_cancel 完成后才通知主窗口")
+    await pg.evaluate("__mock.hold = null; settleGrab.resolve()")
     await pg.wait_for_function("__mock.grabCancel === 1", timeout=2000)
     st = await m()
     gerr = [e for e in st.get("emitted", []) if e[0] == "main" and e[1] == "grab:error"]
-    check(st.get("grabCancel") == 1 and not st.get("grabFly") and gerr and "PNG 编码失败" in gerr[-1][2]["message"],
+    check(st.get("grabCancel") == 1 and not st.get("grabFly") and len(gerr) == 1 and st["emitted"] == gerr and "PNG 编码失败" in gerr[-1][2]["message"],
           f"截图编码失败时取消选区并通知主窗口 {st.get('grabCancel')} {gerr}")
 
     # B3：等待截图期间按 Esc 仍能立即取消（不会出现 on=false 遮罩卡死）
@@ -147,6 +159,22 @@ async def test_grab(b, base_url):
     gerr = [e for e in st.get("emitted", []) if e[0] == "main" and e[1] == "grab:error"]
     check(st.get("grabCancel") == 1 and not st.get("grabFly") and gerr and "超时" in gerr[-1][2]["message"],
           f"grab:shot 一直不来时 3 秒超时自动取消并提示 {st.get('grabCancel')} {gerr}")
+
+    # 取消或提交命令失败也要释放主窗口的在途选区，不能提前通知或重复通知。
+    for cmd in ("grab_cancel", "grab_finish"):
+        await pg.evaluate("cmd => { __mock.emitted = []; __mock.hold = cmd; window.settleGrab = null; }", cmd)
+        await open_()
+        if cmd == "grab_cancel":
+            await pg.keyboard.press("Escape")
+        else:
+            await pg.mouse.click(400, 300)
+            await pg.click("#bar [data-g=ask]")
+        await pg.wait_for_function("!!window.settleGrab", timeout=2000)
+        check(not (await m())["emitted"], f"{cmd} 尚未完成，不提前通知主窗口")
+        await pg.evaluate("settleGrab.reject('模拟失败')")
+        ev = (await m())["emitted"]
+        check(len(ev) == 1 and ev[0][:2] == ["main", "grab:error"] and "模拟失败" in ev[0][2]["message"],
+              f"{cmd} 失败只通知主窗口一次 {ev}")
 
     check(not errs, "选区页面无 JS 错误 " + "; ".join(errs))
     await ctx.close()
