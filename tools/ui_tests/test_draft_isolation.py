@@ -1,5 +1,3 @@
-import pytest
-
 from ui_support import check, enable_model, last_user_content
 
 
@@ -46,6 +44,27 @@ async def open_task(pg, title):
     await pg.locator("#tabTask").click()
     await pg.locator("#tasks .tk").get_by_text(title, exact=True).click()
     await pg.locator("#vChat").wait_for()
+
+
+async def start_grab(pg, count):
+    await pg.evaluate("__emit('menu', 'capture')")
+    await pg.wait_for_function("n => __mock.grabStarted >= n", arg=count)
+    check(await pg.evaluate("__mock.grabStarted") == count, f"原生选区共启动 {count} 次")
+
+
+async def capture_fixture(pg, color):
+    return await pg.evaluate("""color => {
+        const c = document.createElement('canvas'), g = c.getContext('2d');
+        g.fillStyle = color;
+        g.fillRect(0, 0, c.width, c.height);
+        return c.toDataURL('image/png');
+    }""", color)
+
+
+async def finish_grab(pg, act, url):
+    # 原生选区窗口完成动作后会发 grab:done；此处只回传内存里的合成图。
+    await pg.evaluate("([act, url]) => __emit('grab:done', {act, url, w: 300, h: 150, fly: false})",
+                      [act, url])
 
 
 async def test_draft_isolation_between_conversations(orb_page):
@@ -98,9 +117,7 @@ async def test_draft_isolation_between_conversations(orb_page):
     check(not errs, "切换草稿时页面无 JS 错误 " + "; ".join(errs))
 
 
-@pytest.mark.parametrize("act,prompt", [("ocr", "提取文字"), ("tr", "翻译成英文")])
-@pytest.mark.parametrize("busy", [False, True], ids=["idle", "queued"])
-async def test_draft_isolation_screenshot_action(orb_page, act, prompt, busy):
+async def check_screenshot_action(orb_page, act, prompt, busy):
     pg, _, errs = orb_page
     await enable_model(pg)
     # 排队分支也验证临时对话语义。
@@ -125,13 +142,10 @@ async def test_draft_isolation_screenshot_action(orb_page, act, prompt, busy):
     name, draft = "星图草案.txt", "这是未发出的星图说明\n保留这一行"
     await drop_file(pg, name)
     await pg.locator("#ask").fill(draft)
-    await pg.evaluate("__emit('menu', 'capture')")
-    await pg.wait_for_function("__mock.grabStarted === 1")
-    # 原生选区窗口完成动作后会发 grab:done；此处只回传内存里的合成图。
-    url = await pg.evaluate("document.createElement('canvas').toDataURL('image/png')")
+    await start_grab(pg, 1)
+    url = await capture_fixture(pg, "#247dbc")
     check(url != control[1]["image_url"]["url"], "选区与共享图是不同的测试图片")
-    await pg.evaluate("([act, url]) => __emit('grab:done', {act, url, w: 300, h: 150, fly: false})",
-                      [act, url])
+    await finish_grab(pg, act, url)
 
     if busy:
         queued = pg.locator(".m.user.queued").filter(has_text=prompt)
@@ -160,3 +174,129 @@ async def test_draft_isolation_screenshot_action(orb_page, act, prompt, busy):
           "保留的草稿仍可连同旧文件正文手动发出，且不带选区图片")
     await finish_chat(pg)
     check(not errs, "截图草稿场景无 JS 错误 " + "; ".join(errs))
+
+
+async def test_draft_isolation_screenshot_action_ocr_idle(orb_page):
+    await check_screenshot_action(orb_page, "ocr", "提取文字", busy=False)
+
+
+async def test_draft_isolation_screenshot_action_translate_idle(orb_page):
+    await check_screenshot_action(orb_page, "tr", "翻译成英文", busy=False)
+
+
+async def test_draft_isolation_screenshot_action_ocr_queued(orb_page):
+    await check_screenshot_action(orb_page, "ocr", "提取文字", busy=True)
+
+
+async def test_draft_isolation_screenshot_action_translate_queued(orb_page):
+    await check_screenshot_action(orb_page, "tr", "翻译成英文", busy=True)
+
+
+async def check_grab_owner_on_switch(orb_page, act):
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("__mock.chatProbe = []; __emit('menu', 'new_chat')")
+    titles = ["木星对话", "海王星对话"]
+    for i, title in enumerate(titles, start=1):
+        if i > 1:
+            await pg.locator("#newBtn").click()
+        await type_and_send(pg, title)
+        await wait_chat(pg, i)
+        await finish_chat(pg)
+
+    name, draft = "海王星备忘.txt", "海王星待发草稿"
+    await drop_file(pg, name)
+    await pg.locator("#ask").fill(draft)
+    await open_task(pg, titles[0])
+    a_draft = "木星待发草稿"
+    await pg.locator("#ask").fill(a_draft)
+    await start_grab(pg, 1)
+    a_url = await capture_fixture(pg, "#9c571c")
+
+    # 模拟原生结果尚未返回时用户从任务页切到 B，再用原生菜单请求截屏。
+    await pg.evaluate("__emit('menu', 'tasks')")
+    await pg.locator("#tasks .tk").get_by_text(titles[1], exact=True).click()
+    await check_draft(pg, draft, name)
+    # 从收起的小球请求第二次，让请求不需要等待收起动画；再展开 B，继续接原选区的结果。
+    await pg.evaluate("__emit('menu', 'toggle')")
+    await pg.locator("body.collapsed:not(.big)").wait_for(state="attached")
+    await pg.evaluate("__emit('menu', 'capture'); __emit('menu', 'open')")
+    await pg.locator("#ask").wait_for()
+    check(await pg.evaluate("__mock.grabStarted") == 1, "B 不会另开选区或抢走 A 的选区")
+    await finish_grab(pg, act, a_url)
+    if act != "ask":
+        await pg.locator("#toast.on").filter(has_text="切换对话").wait_for()
+    await check_draft(pg, draft, name)
+    staged = pg.locator(".m.user.stage img")
+    check(await staged.count() == 0, "B 不会收到 A 的截图附件")
+    check(await pg.evaluate("__mock.chatProbe.length") == 2, "切走后没有自动发送 A 的截图")
+
+    await open_task(pg, titles[0])
+    check(await pg.locator("#ask").input_value() == a_draft, "A 的草稿仍在原对话")
+    calls = 2
+    if act == "ask":
+        await staged.wait_for()
+        check(await staged.get_attribute("src") == a_url, "问问它的截图只回填到 A")
+        await pg.locator("#ask").press("Enter")
+        calls += 1
+        content, _ = await wait_chat(pg, calls)
+        check(content == [{"type": "text", "text": a_draft},
+                          {"type": "image_url", "image_url": {"url": a_url}}],
+              "A 可以手动发出自己的截图和原草稿")
+        await finish_chat(pg)
+    else:
+        check(await staged.count() == 0, "切走时被取消的自动操作也不留待发图片")
+
+    # A 和 B 后续在各自对话合法发起选区，都能拿到新结果；B 发送时仍只带自己的附件。
+    await start_grab(pg, 2)
+    retry_url = await capture_fixture(pg, "#724ea1")
+    await finish_grab(pg, "ask", retry_url)
+    await staged.wait_for()
+    check(await staged.get_attribute("src") == retry_url, "A 可正常开始下一次选区")
+    await open_task(pg, titles[1])
+    await start_grab(pg, 3)
+    b_url = await capture_fixture(pg, "#2a9c87")
+    await finish_grab(pg, "ask", b_url)
+    await staged.wait_for()
+    await check_draft(pg, draft, name)
+    await pg.locator("#ask").press("Enter")
+    content, _ = await wait_chat(pg, calls + 1)
+    images = [p["image_url"]["url"] for p in content if p["type"] == "image_url"] if isinstance(content, list) else []
+    check(images == [b_url] and name in content[0]["text"] and draft in content[0]["text"],
+          "B 后续发送只带本次选区图和自己的文件、草稿")
+    await finish_chat(pg)
+    check(not errs, "切换对话期间截屏没有 JS 错误 " + "; ".join(errs))
+
+
+async def test_draft_isolation_grab_owner_on_switch_ask(orb_page):
+    await check_grab_owner_on_switch(orb_page, "ask")
+
+
+async def test_draft_isolation_grab_owner_on_switch_ocr(orb_page):
+    await check_grab_owner_on_switch(orb_page, "ocr")
+
+
+async def test_draft_isolation_grab_owner_on_switch_translate(orb_page):
+    await check_grab_owner_on_switch(orb_page, "tr")
+
+
+async def test_draft_isolation_grab_retry_after_cancel(orb_page):
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("__mock.chatProbe = []; __emit('menu', 'new_chat')")
+    draft = "乌云里的星星"
+    await pg.locator("#ask").fill(draft)
+    await start_grab(pg, 1)
+    await pg.evaluate("__emit('grab:cancelled')")
+    await start_grab(pg, 2)
+    url = await capture_fixture(pg, "#247dbc")
+    await finish_grab(pg, "ask", url)
+    await pg.locator(".m.user.stage img").wait_for()
+    check(await pg.evaluate("__mock.chatProbe.length") == 0, "取消和重新选区都没有自动发送")
+    await pg.locator("#ask").press("Enter")
+    content, _ = await wait_chat(pg, 1)
+    check(content == [{"type": "text", "text": draft},
+                      {"type": "image_url", "image_url": {"url": url}}],
+          "取消后可重新截屏，发送只带重截图片和原草稿")
+    await finish_chat(pg)
+    check(not errs, "取消后重新截屏没有 JS 错误 " + "; ".join(errs))
