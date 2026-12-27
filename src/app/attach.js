@@ -60,6 +60,9 @@ export function renderAttach() {
 function shotStage() {
   document.querySelectorAll(".m.user.stage").forEach((e) => e.remove());
   const i = S.attach.findIndex((a) => a.kind === "image" && a.label);
+  // 卡片标题照原型 syncChat：截图等着提问时标题就是「截图 宽×高」/ 窗口标题（不是「新对话」），× 不要了回到原标题
+  if (S.conv && !S.conv.msgs.length)
+    $("#title").textContent = i >= 0 ? S.attach[i].head || S.attach[i].label : S.conv.title;
   if (i >= 0) {
     const a = S.attach[i],
       el = document.createElement("div"),
@@ -124,7 +127,8 @@ async function grabDone({ url, act, w, h, title, fly }) {
     await new Promise((r) => setTimeout(r, Math.max(0, 1950 - (performance.now() - t0))));
   }
   S.attach = S.attach.filter((a) => a.kind !== "image");
-  S.attach.push({ kind: "image", url, label });
+  // head：卡片标题（原型 afterShot 的 um.title）——截屏是「截图 宽×高」，单击窗口是窗口标题本身
+  S.attach.push({ kind: "image", url, label, head: title || `截图 ${w}×${h}` });
   renderAttach();
   await expand("chat");
   if (S.cfg?.lead_vision === false) toast("当前模型设置为不支持图片，截图不会发给它（设置里可改）");

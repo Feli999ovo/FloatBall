@@ -52,7 +52,9 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
     } catch {}
   }
   if (conv.msgs.length === 1) {
-    conv.title = text.slice(0, 24) || attach.find((a) => a.label)?.label || "截图提问";
+    // 原型 syncChat：第一条是截图消息时标题用它的 um.title（「截图 宽×高」/ 窗口标题），提问文字不进标题
+    const shot = attach.find((a) => a.label);
+    conv.title = shot?.head || shot?.label || text.slice(0, 24) || "截图提问";
     if (conv === S.conv) $("#title").textContent = conv.title;
   }
   run(shared ? buildContent(text, shown) : undefined, conv, plan, [], null, onDone);

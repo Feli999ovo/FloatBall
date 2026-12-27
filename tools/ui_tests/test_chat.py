@@ -366,3 +366,22 @@ async def test_chat(orb_page):
     hist = await pg.evaluate("async () => await __TAURI__.core.invoke('history_list')")
     stored = await pg.evaluate("__mock.convs.map(c => c.msgs.map(m => m.content).join(' ')).join(' ')")
     check("后台写一首诗" not in stored and all("后台写一首诗" not in str(c) for c in hist), "后台临时任务完成也不保存历史")
+
+    # 9b 截图开头的新对话：卡片标题照原型 syncChat 用「截图 宽×高」（不是「新对话」），发出问题后也不变
+    await pg.click("#newBtn"); await pg.wait_for_timeout(150)
+    await pg.evaluate("__emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w: 640, h: 360, title: '', fly: false })")
+    await pg.wait_for_timeout(500)
+    check(await pg.text_content("#title") == "截图 640×360", f"截图等提问时标题是「截图 宽×高」 {await pg.text_content('#title')}")
+    await pg.click(".m.user.stage .x-grab-x"); await pg.wait_for_timeout(100)
+    check(await pg.text_content("#title") == "新对话", "不要这张截图：标题回到「新对话」")
+    await pg.evaluate("__emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w: 640, h: 360, title: '', fly: false })")
+    await pg.wait_for_timeout(500)
+    await pg.fill("#ask", "这是哪里"); await pg.press("#ask", "Enter"); await pg.wait_for_timeout(300)
+    check(await pg.text_content("#title") == "截图 640×360", f"发出问题后标题仍是「截图 宽×高」 {await pg.text_content('#title')}")
+    # 单击窗口截的图：标题照原型 afterShot 的 um.title 是窗口标题本身（小卡标签仍是「窗口 · 标题」）
+    await pg.click("#newBtn"); await pg.wait_for_timeout(150)
+    await pg.evaluate("__emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w: 500, h: 360, title: '记事本', fly: false })")
+    await pg.wait_for_timeout(500)
+    check(await pg.text_content("#title") == "记事本", f"窗口截图等提问时标题是窗口标题 {await pg.text_content('#title')}")
+    check(await pg.text_content(".m.user.stage .x-grab-q") == "窗口 · 记事本×", f"小卡标签「窗口 · 标题」 {await pg.text_content('.m.user.stage .x-grab-q')}")
+    await pg.click(".m.user.stage .x-grab-x"); await pg.wait_for_timeout(100)
