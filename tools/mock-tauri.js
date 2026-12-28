@@ -257,6 +257,11 @@
         st.skillsBd = null;
         return b;
       }
+      case "skills_take_open": {
+        const o = st.skillsOpen !== false;
+        st.skillsOpen = false;
+        return o;
+      }
       case "skill_try":
         st.skillTry = a.name;
         return null;
@@ -703,7 +708,19 @@
         if (st.historyAppendDelay) await new Promise((r) => setTimeout(r, st.historyAppendDelay));
         let c = st.convs.find((c) => c.id === a.convId);
         if (!c) {
-          c = { id: st.nextId++, title: a.content.slice(0, 24), updated: Date.now(), msgs: [] };
+          const title = /\P{White_Space}/u.test(a.title ?? "")
+            ? a.title
+            : a.content
+                .split(/\p{White_Space}+/u)
+                .filter(Boolean)
+                .join(" ");
+          const chars = Array.from(title);
+          c = {
+            id: st.nextId++,
+            title: chars.length > 16 ? `${chars.slice(0, 16).join("")}…` : title || "新对话",
+            updated: Date.now(),
+            msgs: [],
+          };
           st.convs.unshift(c);
         }
         c.msgs.push({ role: a.role, content: a.content, task: a.task ?? null });
@@ -1307,6 +1324,10 @@
       st.focused = true;
     },
     isVisible: async () => st.visible !== false,
+    hide: async () => {
+      st.visible = false;
+      st.hidden = (st.hidden || 0) + 1;
+    },
     show: async () => {
       st.visible = true;
       st.shown = (st.shown || 0) + 1;

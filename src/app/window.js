@@ -479,6 +479,7 @@ async function changeStage(open, view, from) {
     hideCard();
     $("#card").style.height = "";
     stage.small(S.anchor);
+    restMood();
     syncHover();
     lensSoon(150, false);
     if (S.redock) {
@@ -727,6 +728,12 @@ async function expandNow(view, from) {
   }
 }
 
+// 收起后眼睛回待机：只收掉「聆听」「好奇」这种跟着展开 / 悬停来的表情；
+// 出错、完成等带计时的表情（mood(name, ms)）留着，到点自己回 idle，不能被收起盖掉（审计 s14）
+function restMood() {
+  if (/\bs-(listen|curious)\b/.test(orb.className)) mood("idle");
+}
+
 /* 收起（照原型 collapse()）：形变时间轴按 1.5 倍速倒放（约 600ms），卡片同时裁切着收回去；
    都放完后窗口再换回小球大小（有舞台窗口时只是网页里挪框，屏幕上什么都不动）。倒放途中又展开：由展开接着正放，这里不再换版面。 */
 export async function collapse() {
@@ -759,7 +766,7 @@ export async function collapse() {
       app.style.transition = "";
     });
     $("#card").style.height = "";
-    if (!S.busy) mood("idle");
+    restMood();
   } finally {
     mutable.morphing = false;
   }
@@ -925,9 +932,10 @@ export function toggle() {
 }
 
 export function focusAsk() {
+  // 30ms 后再看一次：这期间打开了「存为技能」「交给终端」并把光标放进去了，就不抢
   if (!$("#vChat").hidden)
     setTimeout(() => {
-      if (S.open) ask.focus();
+      if (S.open && !$("#vChat").hidden && !document.activeElement?.closest?.("#vSkill, #vHo")) ask.focus();
     }, 30);
 }
 

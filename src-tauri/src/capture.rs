@@ -427,9 +427,15 @@ pub fn screen_backdrop(px: i32, py: i32) -> Result<ScreenBackdrop, String> {
         monitor.y().map_err(|e| e.to_string())?,
     );
     let img = monitor.capture_image().map_err(|e| e.to_string())?;
+    screen_backdrop_of(x, y, DynamicImage::ImageRgba8(img))
+}
+
+/// 已经截好的整块屏幕（左上角在 x, y）做成玻璃底图
+#[cfg(windows)]
+pub fn screen_backdrop_of(x: i32, y: i32, img: DynamicImage) -> Result<ScreenBackdrop, String> {
     let (w, h) = (img.width(), img.height());
     Ok(ScreenBackdrop {
-        url: blur_region(DynamicImage::ImageRgba8(img), 0, 0, w, h)?,
+        url: blur_region(img, 0, 0, w, h)?,
         x,
         y,
         w,

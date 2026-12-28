@@ -190,7 +190,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
         b.className = "ho-hint";
         b.textContent = "交给终端";
         b.onclick = () => {
-          goConv(conv);
+          goConv(conv, false); // 光标交给面板，不让输入框随后抢走
           hoOpen();
         };
         meta.appendChild(b);

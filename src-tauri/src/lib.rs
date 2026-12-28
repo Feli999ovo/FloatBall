@@ -15,6 +15,7 @@ macro_rules! floatball_commands {
             commands::window::open_skills,
             commands::window::skills_backdrop,
             commands::window::skills_goto,
+            commands::window::skills_take_open,
             commands::window::skill_try,
             commands::config::screens,
             commands::selection::sel_status,
@@ -180,6 +181,8 @@ pub struct AppState {
     /// 技能库窗口的玻璃底图、打开时要选中的技能（同设置窗口）
     skills_bd: Mutex<Option<capture::ScreenBackdrop>>,
     skills_goto: Mutex<Option<String>>,
+    /// 等待页面接单的技能库打开请求（skills_take_open）
+    skills_open: Mutex<commands::window::SkillsOpenRequest>,
     /// 用户拖进来的文件（canonical）：下一次提问时交给 Agent，读它们不用再问
     dropped: Mutex<Vec<PathBuf>>,
     /// MCP 服务器的连接（设置里的列表变了就 sync）
@@ -470,6 +473,7 @@ pub fn run() {
                 settings_goto: Mutex::new(None),
                 skills_bd: Mutex::new(None),
                 skills_goto: Mutex::new(None),
+                skills_open: Mutex::default(),
                 dropped: Mutex::new(vec![]),
                 mcp,
                 orb_drag: Arc::default(),
@@ -519,6 +523,7 @@ pub fn run() {
                 no_alt_menu(&w);
             }
             cursor::spawn(handle.clone());
+            commands::window::prewarm_skills_window(&handle);
             // 命令行带 --settings：启动后直接打开设置窗口
             if std::env::args().any(|a| a == "--settings") {
                 open_settings_window(&handle);

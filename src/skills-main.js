@@ -123,7 +123,9 @@ function dropNew() {
   if (fresh && lbSel === fresh.id) lbSel = saved()[0] && saved()[0].id;
   fresh = null;
 }
+let lbRenderedAt = 0;
 function lbRender() {
+  lbRenderedAt = Date.now();
   lbList();
   lbDoc();
 }
@@ -755,9 +757,9 @@ function select(id) {
 
 // ── Windows 的玻璃：同设置窗口（settings/startup.js 的 placeBackdrop）──
 let sbd = null;
-async function placeBackdrop(pos) {
+async function placeBackdrop(pos, sf) {
   if (!sbd) return;
-  const s = await win.scaleFactor();
+  const s = sf || (await win.scaleFactor());
   const p = pos || (await win.outerPosition());
   const inside = p.x >= sbd.x - 4 && p.y >= sbd.y - 4 && p.x < sbd.x + sbd.w && p.y < sbd.y + sbd.h;
   document.body.classList.toggle("bd", inside);
@@ -767,19 +769,30 @@ async function placeBackdrop(pos) {
   st.setProperty("--sbw", sbd.w / s + "px");
   st.setProperty("--sbh", sbd.h / s + "px");
 }
-async function initBackdrop() {
-  try {
-    sbd = await invoke("skills_backdrop");
-  } catch (_) {
-    sbd = null;
+let movedOn = false;
+// got：打开时和配置一起并行取好的 [底图, 缩放, 窗口位置]（省掉一来一回）；没有就自己取
+async function initBackdrop(got) {
+  if (got) sbd = got[0];
+  else {
+    try {
+      sbd = await invoke("skills_backdrop");
+    } catch (_) {
+      sbd = null;
+    }
   }
-  if (!sbd) return;
-  document.documentElement.style.setProperty("--sbd", 'url("' + sbd.url + '")');
-  await placeBackdrop();
-  Promise.resolve(win.onMoved((e) => placeBackdrop(e.payload))).catch(() => {});
+  if (!sbd) {
+    document.body.classList.remove("bd");
+    return;
+  }
+  document.documentElement.style.setProperty("--sbd", `url("${sbd.url}")`);
+  await placeBackdrop(got?.[2], got?.[1]);
+  if (!movedOn) {
+    movedOn = true;
+    Promise.resolve(win.onMoved((e) => placeBackdrop(e.payload))).catch(() => {});
+  }
 }
 
-$("lbClose").addEventListener("click", () => win.close());
+$("lbClose").addEventListener("click", closeLib);
 $("lbNew").addEventListener("click", lbNew);
 $("lbImp").addEventListener("click", () => {
   dropNew();
@@ -814,24 +827,136 @@ T.event.listen("config", async () => {
   if (!lbEd && !lbMode) lbRender();
 });
 T.event.listen("skills:goto", (e) => select(e.payload));
-(async () => {
-  try {
-    await reload();
-    document.body.classList.toggle("fx", cfg.fx === true);
-    document.body.classList.toggle("win", cfg.platform === "windows");
-    if (!cfg.fx) await initBackdrop();
-    const goto = await invoke("skills_goto").catch(() => null);
-    lbSel = (goto && skOf(goto) ? goto : null) || (saved()[0] && saved()[0].id);
-    select(null);
-  } catch (e) {
-    jslog("启动：" + e);
+T.event.listen("skills:open", (e) => openLib(e.payload || null));
+T.event.listen("skills:hide", () => closeLib());
+// Alt+F4 / 系统关闭：同「×」，只藏起来
+try {
+  Promise.resolve(
+    win.onCloseRequested((e) => {
+      e.preventDefault();
+      closeLib();
+    }),
+  ).catch(() => {});
+} catch (_) {}
+
+// ── 打开 / 关闭：照原型 openLib / closeLib。窗口预先建好藏着（Rust prewarm_skills_window），
+// 打开时 Rust 挪好位置、垫好底图发 skills:open；页面复位、重排，再照原型 .x-win 的 scale(.94)→1 淡入 ──
+const frame = () =>
+  new Promise((r) => {
+    let done = false;
+    const go = () => {
+      if (!done) (done = true), r();
+    };
+    // body 一直停在 .off（加载时、上次关掉时），样式早就算好了：等一帧排好版就能开始淡入，不必等两帧
+    requestAnimationFrame(go);
+    setTimeout(go, 34); // 藏着的窗口不出帧，别干等
+  });
+let opening = null;
+let shown = false;
+// ev：Rust 在 skills:open 里带来的 { bd, goto, x, y, scale }；没有（页面刚加载完）就自己去取
+function openLib(ev) {
+  // 正在预排或打开：等它完了再处理这次（页面刚加载时取「要打开」可能早于 Rust 发事件）
+  if (opening) return ev ? opening.then(() => openLib(ev)) : opening;
+  if (ev && shown) return null;
+  opening = doOpen(ev).finally(() => (opening = null));
+  return opening;
+}
+// 藏着的时候先按配置把列表和第一个技能排好，打开时就不用现排
+async function prepare() {
+  if (!cfg) {
+    try {
+      await reload();
+    } catch (e) {
+      jslog("预排：" + e);
+      return;
+    }
   }
-  // 窗口建好时是藏着的（Rust 端 wait_ready）：底图垫好、列表排好、画完一帧再显示，免得先闪一个空的透明窗口框
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  document.body.classList.toggle("fx", cfg.fx === true);
+  document.body.classList.toggle("win", cfg.platform === "windows");
+  dropNew();
+  lbEd = null;
+  lbMode = "";
+  lbSearch.value = "";
+  if (!skOf(lbSel)) lbSel = saved()[0] && saved()[0].id;
+  lbRender();
+}
+async function doOpen(ev) {
+  const t0 = performance.now();
+  let d = ev;
+  if (d) {
+    // 事件里都带齐了：Rust 为「页面还没加载完」留的那份顺手清掉，不用等
+    for (const c of ["skills_take_open", "skills_backdrop", "skills_goto"]) invoke(c).catch(() => {});
+  } else {
+    // 没有要打开的（只是预先建好）：先排好，等打开
+    const want = await invoke("skills_take_open").catch(() => true);
+    if (!want) return prepare();
+    const ok = (p) => Promise.resolve(p).catch(() => null);
+    const [bd, goto, scale, pos] = await Promise.all([
+      ok(invoke("skills_backdrop")),
+      ok(invoke("skills_goto")),
+      ok(win.scaleFactor()),
+      ok(win.outerPosition()),
+    ]);
+    d = { bd, goto, scale, x: pos?.x, y: pos?.y };
+  }
+  const t1 = performance.now();
   try {
-    if (!(await win.isVisible())) {
+    if (!cfg) await prepare();
+    if (!cfg.fx) await initBackdrop([d.bd, d.scale, d.x == null ? null : { x: d.x, y: d.y }]);
+    else document.body.classList.remove("bd");
+    const sel = (d.goto && skOf(d.goto) ? d.goto : null) || (skOf(lbSel) ? lbSel : saved()[0] && saved()[0].id);
+    // 关掉时已经复位排好（closeLib）；只有要换选中的、或排好超过一分钟（「上次 昨天」这类时间会变）才重排
+    if (sel !== lbSel || lbEd || lbMode || fresh || lbSearch.value || Date.now() - lbRenderedAt > 60000) {
+      dropNew();
+      lbEd = null;
+      lbMode = "";
+      lbSearch.value = "";
+      lbSel = sel;
+      lbRender();
+    }
+    const c = lbListEl.querySelector("[aria-current=true]");
+    (c || lbSearch).focus({ preventScroll: true });
+  } catch (e) {
+    jslog("打开：" + e);
+  }
+  const t2 = performance.now();
+  try {
+    // Windows 上 Rust 已经先显示了窗口（页面淡入前是透明的），不用再问一次
+    if (cfg?.platform !== "windows" && !(await win.isVisible())) {
       await win.show();
       await win.setFocus();
     }
   } catch (_) {}
-})();
+  await frame();
+  document.body.classList.remove("off");
+  shown = true;
+  jslog(
+    `打开：取数据 ${Math.round(t1 - t0)} ms，排好 ${Math.round(t2 - t0)} ms，淡入 ${Math.round(performance.now() - t0)} ms`,
+  );
+  // 淡入以后再对一次配置（用过几次、上次什么时候），有变化且没在编辑就重排
+  const before = JSON.stringify(cfg);
+  try {
+    await reload();
+  } catch (_) {
+    return;
+  }
+  if (JSON.stringify(cfg) !== before && !lbEd && !lbMode) lbRender();
+}
+async function closeLib() {
+  if (!shown) return;
+  shown = false;
+  dropNew();
+  lbEd = null;
+  lbMode = "";
+  // 照原型：淡出缩回（.18s）再藏；藏之前已经是透明的，下次显示时不会先闪一帧旧内容
+  document.body.classList.add("off");
+  await new Promise((r) => setTimeout(r, 200));
+  if (shown) return; // 淡出途中又被打开
+  try {
+    await win.hide();
+  } catch (_) {}
+  // 藏好以后复位排好，下次打开直接淡入
+  if (!shown && !opening) prepare();
+}
+// 页面加载完：Rust 可能已经发过 skills:open（预先建窗口之前就点了）
+openLib();
