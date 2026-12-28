@@ -11,6 +11,8 @@ async def test_selection_actions(orb_page):
     lm = (await pg.evaluate("__mock")).get("lastMessages") or []
     q = await pg.evaluate("(() => { const m = [...document.querySelectorAll('.m.user')].pop(); return m && [m.querySelector('.x-sel-q')?.textContent, m.querySelector('.x-sel-qa')?.textContent]; })()")
     check(q == ["新用户留存：41% → 47%", "解释"] and lm and "解释下面这段文字" in lu(lm) and "41% → 47%" in lu(lm), f"划词「解释」：引用块 + 动作名，发给模型的是解释提示 {q}")
+    t = await pg.text_content("#title")
+    check(t == "解释：新用户留存：41% → 4…", f"划词对话的标题照原型是「动作：原文」，最多 16 个字加「…」 {t}")
     await pg.wait_for_timeout(1500)
     await pg.evaluate("__emit('sel:act', {act: 'tr', text: '旧版小程序是否下线'})"); await pg.wait_for_timeout(1500)
     lm = (await pg.evaluate("__mock")).get("lastMessages") or []

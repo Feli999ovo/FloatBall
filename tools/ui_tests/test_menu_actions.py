@@ -9,7 +9,7 @@ async def test_menu_actions(orb_page):
     await pg.evaluate("__emit('menu', 'new_chat')"); await pg.wait_for_timeout(1000)
     await pg.click("#moreBtn"); await pg.wait_for_timeout(200)
     await pg.click("#moreDd [data-cm=ho]"); await pg.wait_for_timeout(300)
-    check(await pg.is_visible("#vHo") and not await pg.is_visible("#vChat"), "「⋯」→ 交给终端：显示交接面板")
+    check(await pg.is_visible("#vHo") and await pg.is_visible("#vChat"), "「⋯」→ 交给终端：显示交接面板（照原型 #ho 浮在对话上，对话留在下面）")
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(300)
     # 技能库「在对话里试试」：展开对话，输入框里写好用哪个技能
     await pg.evaluate("__emit('skill:try', '周报写法')"); await pg.wait_for_timeout(1000)
@@ -34,7 +34,8 @@ async def test_menu_actions(orb_page):
     check(await pg.evaluate("document.body.classList.contains('collapsed') && document.querySelector('#orb').classList.contains('s-idle')"), "睡着时再点「睡眠」：唤醒但不展开")
     await pg.evaluate("__emit('menu', 'sleep')"); await pg.wait_for_timeout(100)
     await pg.click("#orb"); await pg.wait_for_timeout(1000)
-    check(await pg.is_visible("#vChat") and not await pg.evaluate("document.querySelector('#orb').classList.contains('s-sleep')"), "点睡着的悬浮球：醒来并展开对话")
+    st = await pg.evaluate("[document.body.classList.contains('collapsed'), document.body.classList.contains('card'), document.querySelector('#orb').classList.contains('s-sleep'), document.activeElement.id]")
+    check(st == [False, False, False, "ask"], f"点睡着的悬浮球：醒来并只开胶囊（照原型，有内容才出卡） {st}")
     await pg.mouse.move(0, 0)  # 光标移出球，避免收起后既有的 hover 唤醒干扰睡眠检查
     await pg.evaluate("__mock.slow = true; __mock.cancelled = null")
     await pg.fill("#ask", "睡眠时后台继续工作"); await pg.press("#ask", "Enter"); await pg.wait_for_timeout(300)

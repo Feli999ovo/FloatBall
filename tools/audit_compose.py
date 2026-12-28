@@ -13,7 +13,8 @@ from PIL import Image, ImageDraw, ImageFont
 KEYS = {
     "s01": [("start", t) for t in (0, 500, 1000, 1500, 2000, 2600)],
     "s02": [("circle", 0), ("circle", 450), ("circle", 900), ("circle", 1350), ("onto", 150), ("onto", 900)],
-    "s03": [("click", t) for t in (0, 120, 250, 400, 550, 750, 1100, 1700)],
+    # 展开从松手那一刻起（两边都是）：按 up 对齐，T = up 之后的毫秒
+    "s03": [("up", t) for t in (0, 50, 150, 250, 350, 450, 550, 650, 900, 1500)],
     "s04": [("esc", t) for t in (0, 100, 200, 300, 450, 650, 1000)],
     "s05": [("down", 120), ("down", 250), ("fling", 0), ("fling", 150), ("release", 0), ("release", 120), ("release", 250), ("release", 450), ("release", 900)],
     "s06": [("release", t) for t in (-250, 0, 100, 200, 350, 600, 1200)],

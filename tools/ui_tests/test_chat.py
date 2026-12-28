@@ -262,7 +262,10 @@ async def test_chat(orb_page):
 
     # 7 截屏提问：菜单 / 快捷键先收成小球、交给选区窗口（grab_start，不再直接整屏 capture_screen）；
     #   选好「问问它」后截图小卡摆在对话里等你写问题，发出时带上图片
-    await pg.evaluate("__emit('menu','capture')"); await pg.wait_for_timeout(700)  # 胶囊里不再有截屏按钮（照原型），走菜单/快捷键
+    await pg.evaluate("__emit('menu','capture')")  # 胶囊里不再有截屏按钮（照原型），走菜单/快捷键
+    # 先照原型的形变倒放收成小球（约 600ms）再换回小球窗口，之后才开选区：等它开，不按固定 700ms 卡点
+    await pg.wait_for_function("(__mock.grabStarted || 0) >= 1", timeout=3000)
+    await pg.wait_for_timeout(100)
     m = await pg.evaluate("__mock")
     check(m.get("grabStarted") == 1 and "capture_screen" not in m["calls"], f"截屏提问打开选区窗口，不直接截整屏 {m.get('grabStarted')}")
     check(not await pg.evaluate("S.open"), "截屏前先收成小球（原型 grabPrep），球留在遮罩下面")
@@ -288,6 +291,9 @@ async def test_chat(orb_page):
     check(not any(c in cl.split() for c in ["gulp", "eat", "digest", "happy"]), f"表情放完收干净 {cl}")
     check(await pg.evaluate("S.open") and await pg.locator(".m.user.stage .x-grab-q").count() == 1, "截图小卡摆在对话里等你写问题")
     check(await pg.locator("#attach .chip").count() == 0, "截屏提问的截图不占输入框的胶囊")
+    cl = await pg.get_attribute("#orb", "class")
+    check("s-listen" not in cl.split() and "s-idle" in cl.split() and await pg.evaluate("document.activeElement === ask"), f"截图提问回到对话、聚焦输入框：胶囊左侧是待机的点 / 眼，不是聆听声波（原型 afterShot 不改状态） {cl}")
+    check(await pg.evaluate("getComputedStyle(document.querySelector('#orb .w')).opacity") == "0", "聆听声波条没露出来")
     check(await pg.text_content(".m.user.stage .x-grab-q > span:not(.x-grab-qi)") == "截图 320×200", "小卡标签「截图 宽×高」")
     check(await pg.get_attribute("#ask", "placeholder") == "问点什么…关于这张截图", "输入框提示换成原型的「关于这张截图」")
     await shot("07_screenshot_attached")
@@ -366,3 +372,43 @@ async def test_chat(orb_page):
     hist = await pg.evaluate("async () => await __TAURI__.core.invoke('history_list')")
     stored = await pg.evaluate("__mock.convs.map(c => c.msgs.map(m => m.content).join(' ')).join(' ')")
     check("后台写一首诗" not in stored and all("后台写一首诗" not in str(c) for c in hist), "后台临时任务完成也不保存历史")
+
+    # 9b 截图开头的新对话：卡片标题照原型 syncChat 用「截图 宽×高」（不是「新对话」），发出问题后也不变
+    # #92 起 grab:done 只受理本对话发起的选区：先从菜单开选区（grab_start），再回传选好的图
+    async def grab_ask(w, h, title):
+        n = await pg.evaluate("__mock.grabStarted || 0")
+        await pg.evaluate("__emit('menu','capture')")
+        await pg.wait_for_function("n => (__mock.grabStarted || 0) > n", arg=n)
+        await pg.evaluate("([w, h, title]) => __emit('grab:done', { url: __mock.image || 'data:image/png;base64,iVBORw0KGgo=', act: 'ask', w, h, title, fly: false })", [w, h, title])
+    await pg.click("#newBtn"); await pg.wait_for_timeout(150)
+    await grab_ask(640, 360, '')
+    await pg.wait_for_timeout(500)
+    check(await pg.text_content("#title") == "截图 640×360", f"截图等提问时标题是「截图 宽×高」 {await pg.text_content('#title')}")
+    await pg.click(".m.user.stage .x-grab-x"); await pg.wait_for_timeout(100)
+    check(await pg.text_content("#title") == "新对话", "不要这张截图：标题回到「新对话」")
+    await grab_ask(640, 360, '')
+    await pg.wait_for_timeout(500)
+    await pg.fill("#ask", "这是哪里"); await pg.press("#ask", "Enter"); await pg.wait_for_timeout(300)
+    check(await pg.text_content("#title") == "截图 640×360", f"发出问题后标题仍是「截图 宽×高」 {await pg.text_content('#title')}")
+    # 单击窗口截的图：标题照原型 afterShot 的 um.title 是窗口标题本身（小卡标签仍是「窗口 · 标题」）
+    await pg.click("#newBtn"); await pg.wait_for_timeout(150)
+    await grab_ask(500, 360, '记事本')
+    await pg.wait_for_timeout(500)
+    check(await pg.text_content("#title") == "记事本", f"窗口截图等提问时标题是窗口标题 {await pg.text_content('#title')}")
+    check(await pg.text_content(".m.user.stage .x-grab-q") == "窗口 · 记事本×", f"小卡标签「窗口 · 标题」 {await pg.text_content('.m.user.stage .x-grab-q')}")
+    await pg.click(".m.user.stage .x-grab-x"); await pg.wait_for_timeout(100)
+    # 标题照原型 syncChat 最多 16 个字：长窗口标题截到 16 个字加「…」，小卡标签不截
+    await grab_ask(500, 360, '季度复盘会议纪要（第三版）— 记事本')
+    await pg.wait_for_timeout(500)
+    check(await pg.text_content("#title") == "季度复盘会议纪要（第三版）— 记…", f"长窗口标题截到 16 个字加「…」 {await pg.text_content('#title')}")
+    cl = await pg.get_attribute("#orb", "class")
+    check("s-listen" not in cl.split() and await pg.evaluate("document.activeElement === ask"), f"没有飞入动画的截图提问也不切到聆听 {cl}")
+    await pg.click(".m.user.stage .x-grab-x"); await pg.wait_for_timeout(100)
+    # 文字提问：超过 16 个字截到 16 个字加「…」，正好 16 个字不加
+    await pg.fill("#ask", "帮我把这份季度复盘整理成三段话的摘要发给团队"); await pg.press("#ask", "Enter"); await pg.wait_for_timeout(300)
+    check(await pg.text_content("#title") == "帮我把这份季度复盘整理成三段话的…", f"文字标题最多 16 个字加「…」 {await pg.text_content('#title')}")
+    await pg.wait_for_timeout(1200)
+    await pg.click("#newBtn"); await pg.wait_for_timeout(150)
+    await pg.fill("#ask", "一二三四五六七八九十一二三四五六"); await pg.press("#ask", "Enter"); await pg.wait_for_timeout(300)
+    check(await pg.text_content("#title") == "一二三四五六七八九十一二三四五六", f"正好 16 个字不加「…」 {await pg.text_content('#title')}")
+    await pg.wait_for_timeout(1200)

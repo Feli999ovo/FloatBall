@@ -18,11 +18,13 @@ export function showView(v) {
   $("#tabTask").tabIndex = v === "task" ? 0 : -1;
   $("#title").hidden = v === "task";
   $("#vHist").hidden = v !== "hist";
-  $("#vHo").hidden = v !== "ho";
+  // 交给终端是浮在对话上的面板（原型 #ho）：切到别的视图就关掉（原型：点「对话 | 任务」、历史、新对话都关）
+  $("#vHo").hidden = true;
+  $("#hoPkL").hidden = true;
   $("#vShare").hidden = v !== "share";
   $("#vSkill").hidden = v !== "skill";
-  $("#card").classList.toggle("ho", v === "ho" || v === "skill");
-  $("#card").classList.toggle("task", v === "task"); // 原型 .x-taskon：任务页收起对话标题栏 // 交给终端打开时把「对话 | 任务」和标题栏让给面板：卡片只有 260 高
+  $("#card").classList.toggle("ho", v === "skill"); // 存为技能打开时把「对话 | 任务」和标题栏让给它：卡片只有 260 高
+  $("#card").classList.toggle("task", v === "task"); // 原型 .x-taskon：任务页收起对话标题栏
   $("#histBtn").setAttribute("aria-pressed", v === "hist");
   if (v === "hist") loadHistory();
   if (v === "task") {

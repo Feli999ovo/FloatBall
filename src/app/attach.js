@@ -7,7 +7,7 @@ import { hidePeek, peekBox, showPeek } from "./peek.js";
 import { sendExplicit } from "./send.js";
 import { capStop, syncCap } from "./sharecap.js";
 import * as stage from "./stage.js";
-import { $, appWin, ask, invoke, listen, orb, S, T } from "./state.js";
+import { $, appWin, ask, chatTitle, invoke, listen, orb, S, T } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
 import { collapse, expand, focusAsk } from "./window.js";
@@ -64,6 +64,8 @@ export function renderAttach() {
 // 截图小卡（原型 shotChip）先摆在对话末尾，发出问题时换成带问题的那条消息；× 不要这张截图
 function shotStage(conv, a) {
   msgsEl.querySelector(".m.user.stage")?.remove();
+  // 卡片标题照原型 syncChat：截图等着提问时标题就是「截图 宽×高」/ 窗口标题（不是「新对话」），× 不要了回到原标题
+  if (!conv.msgs.length) $("#title").textContent = a ? chatTitle(a.head || a.label) : conv.title;
   if (a) {
     const el = document.createElement("div"),
       c = document.createElement("span"),
@@ -155,7 +157,8 @@ async function grabDone({ url, act, w, h, title, fly }) {
     await animation;
     await new Promise((r) => setTimeout(r, Math.max(0, 1950 - (performance.now() - t0))));
   }
-  const image = { kind: "image", url, label };
+  // head：卡片标题（原型 afterShot 的 um.title）——截屏是「截图 宽×高」，单击窗口是窗口标题本身
+  const image = { kind: "image", url, label, head: title || `截图 ${w}×${h}` };
   if (act === "ocr" || act === "tr") {
     if (conv === S.conv) await expand("chat");
     if (conv !== S.conv) {
@@ -172,7 +175,9 @@ async function grabDone({ url, act, w, h, title, fly }) {
   await expand("chat");
   if (conv !== S.conv) return;
   warnVision();
-  mood("listen");
+  // 原型 afterShot 只聚焦输入框、不改状态：胶囊左侧是待机的点 / 眼，聆听声波只在按住说话时出现（审计 s18b）。
+  // 截屏飞入没走完吞咽（没有 fly）时留下的「吃」表情收回待机
+  if (/\bs-(feed|listen)\b/.test(orb.className)) mood("idle");
   ask.focus();
 }
 

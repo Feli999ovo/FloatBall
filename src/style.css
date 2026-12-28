@@ -12,6 +12,8 @@
   --bad: #ff8fa3;
   --pad: 12px;
   --orb: 72px;
+  /* 胶囊高：照原型定死 74（原型胶囊 288×74「始终 1:1」，不随「球的大小」变）；胶囊里的输入框、玻璃边、眼睛都按它排 */
+  --caph: 74px;
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   /* 原型 hark.css 的字号令牌（type-small 14、caption 12、label 14 中粗，行高 1.3）。以前只在 .x-tw / .x-plan 里定义，
      任务页、交给终端等处的 font: var(--type-caption) 在别处落空，退成继承的 14px */
@@ -26,11 +28,15 @@
   color: var(--txt);
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; }
+/* overflow: clip：不让焦点（输入框获得焦点时浏览器会把它滚进可见范围）把整页滚开 —— 展开时胶囊还窄，输入框在框外，
+   hidden 时 body 会被悄悄滚动，前几帧小球、卡片都偏到左边 */
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; overflow: clip; user-select: none; -webkit-user-select: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-#app { position: absolute; inset: 0; padding: var(--pad); display: flex; flex-direction: column; gap: 8px; }
+/* overflow: clip：#app 是 absolute、body 是 static，它的包含块是视口而不是 body，body 上的 clip 管不到它；
+   小球的贴边溢光比窗口底边多出约 4px，视口就能被点击 / 聚焦悄悄滚 4px，收起后小球整个往上偏 */
+#app { position: absolute; inset: 0; overflow: clip; padding: var(--pad); display: flex; flex-direction: column; gap: 8px; }
 body.flip-y #app { flex-direction: column-reverse; }
 /* 小球点开后原地拉长成胶囊（和设计稿一样）。小球在屏幕右半边时胶囊往左长，小球留在右端不动。 */
 #bar { position: relative; display: flex; align-items: center; width: 100%; height: var(--orb); flex: none; align-self: flex-start;
@@ -47,16 +53,17 @@ body.big.collapsed #bar { width: var(--orb); }
 body.resizing #app { opacity: 0; }
 body.resizing #feedCard { visibility: hidden; }
 /* 裁成胶囊形：缩回小球的途中，玻璃边两头不能再缩，会比底宽出一截，不裁就露出一个空心的圈 */
-.cap { position: absolute; inset: 0; pointer-events: none; overflow: hidden; border-radius: 99px; opacity: 0; transition: opacity 0.15s 0.3s; }
+/* 胶囊照原型 288×74，和小球同一条水平中线（小球比它矮 / 高时上下伸出 / 缩进 #bar） */
+.cap { position: absolute; left: 0; right: 0; top: 50%; height: var(--caph); margin-top: calc(var(--caph) / -2); pointer-events: none; overflow: hidden; border-radius: 99px; opacity: 0; transition: opacity 0.15s 0.3s; }
 body:not(.collapsed) .cap { opacity: 1; transition: opacity 0.1s; }
 /* 胶囊的材质（照原型 core = 0 的「清透胶囊」，lens.js renderCap 逐像素折射展开时截的桌面底图；拿不到底图时用原型的纯色 #1a1640）。
    细边（照原型 .x-thick--c）：1px 亮顶边 + 淡底边 + 很淡的深色内边，画在透镜上面 */
-.cap-lens { position: absolute; inset: calc(var(--orb) * 0.05); width: calc(100% - var(--orb) * 0.1); height: calc(100% - var(--orb) * 0.1); border-radius: 99px; display: block; }
-.cap-body { position: absolute; inset: calc(var(--orb) * 0.05); border-radius: 99px;
+.cap-lens { position: absolute; inset: calc(var(--caph) * 0.05); width: calc(100% - var(--caph) * 0.1); height: calc(100% - var(--caph) * 0.1); border-radius: 99px; display: block; }
+.cap-body { position: absolute; inset: calc(var(--caph) * 0.05); border-radius: 99px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -1px 0 rgba(255, 255, 255, 0.28), inset 0 0 3.2px 2px rgba(20, 10, 60, 0.14); }
 /* 玻璃边：素材里自带输入框那一圈轮廓。两头（左边含眼睛的位置和输入框的左端）不变形，只拉伸中间的直线段。 */
-.cap-glass { position: absolute; inset: 0; border: solid transparent; border-width: 0 calc(var(--orb) * 0.595) 0 calc(var(--orb) * 0.982);
-  border-image: url(assets/capsule.png) 0 100 0 165 fill / 0 calc(var(--orb) * 0.595) 0 calc(var(--orb) * 0.982) stretch; }
+.cap-glass { position: absolute; inset: 0; border: solid transparent; border-width: 0 calc(var(--caph) * 0.595) 0 calc(var(--caph) * 0.982);
+  border-image: url(assets/capsule.png) 0 100 0 165 fill / 0 calc(var(--caph) * 0.595) 0 calc(var(--caph) * 0.982) stretch; }
 
 /* ───────── 小球 ───────── */
 #orb { position: relative; z-index: 2; width: var(--orb); height: var(--orb); flex: none; border-radius: 50%; outline: none; cursor: grab; touch-action: none; }
@@ -104,10 +111,36 @@ body.calm .share-arc { animation: none; }
    orb.png 是把原型的黑底图换成透明底（α = 最亮通道），普通叠加在亮的透镜上会比 screen 暗：差 = 底色 ×（α − 颜色），
    左上窗户反射、边缘一圈暗了约 20。用 screen 叠就和原型逐像素一样；透镜外面（窗口透明处）screen 退化成普通叠加，不变 */
 .glass, .face, .amb { mix-blend-mode: screen; }
+/* 照原型 .x-ofade（#orb.open~.x-shade .x-ofade{opacity:0}，0.3s）：一点开，球的暗底和透镜（暗心）就在 0.3s 里淡掉，
+   压扁阶段（T 0–250）球已经是清透的玻璃，不等时间轴的 coreK / 交叉淡入；收起一开始再用 0.3s 淡回来。
+   #orb.opening 由 morph.js 在朝展开走时加、朝收起走时去；只在形变中（body.morph）或展开着时生效，别的路径收起不会留着它 */
+.ofade { position: absolute; inset: 0; transition: opacity 0.3s; }
+body.morph #orb.opening .ofade, body:not(.collapsed):not(.morph) #orb .ofade { opacity: 0; }
 /* 展开后小球自己的底和玻璃让位给胶囊的 */
 body:not(.collapsed) #orb .shade, body:not(.collapsed) #orb .body, body:not(.collapsed) #orb .glass { opacity: 0; transition: opacity 0.15s 0.1s; }
 body:not(.collapsed) #orb .float, body:not(.collapsed) #orb .breath { animation: none; }
-.face { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; transform: scale(var(--k, 1)); pointer-events: none; --c: var(--eye); }
+/* --fx / --fy / --fdx / --fdy：展开形变里眼睛缩到胶囊里的大小（以两眼中心 (36, 33.755) 为原点）、往左长时跟着玻璃左端、
+   两眼中心落到胶囊竖直中线（morph.js）。没有这些变量时就是 scale(--k) */
+.face, .hbox { transform: translate(calc(var(--fdx, 0px) + 36px * var(--k, 1)), calc(var(--fdy, 0px) + 33.755px * var(--k, 1)))
+  scale(calc(var(--k, 1) * var(--fx, 1)), calc(var(--k, 1) * var(--fy, 1))) translate(-36px, -33.755px); }
+.face { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; pointer-events: none; --c: var(--eye); }
+/* 胶囊里照原型：眼睛 8×18（球里画的是 9.07×21.17，再乘 --k），两眼中心落在胶囊左端圆帽中心（距左端 = 胶囊高 / 2）、竖直居中；= morph.js 时间轴终点 */
+body:not(.collapsed) #orb { --fx: calc(8 / 9.07 / var(--k, 1)); --fy: calc(18 / 21.17 / var(--k, 1)); --fdx: calc(var(--caph) / 2 - var(--orb) / 2); --fdy: calc(2.245px * var(--k, 1)); }
+/* 形变前半段眯成 ^^（原型 .squint） */
+.face.squint .eye { opacity: 0; transform: scale(0.3); }
+.face.squint .arc { opacity: 1; }
+/* 点开时的腮红（原型 .x-fx .x-b：18×10、粉、模糊 2px，0.7s；按 72 单位的脸缩放，贴在两只眼睛（^^）正下方） */
+.face .bl { width: 13.5px; height: 7.5px; top: 42.15px; border-radius: 50%; background: rgba(255, 130, 175, 0.85); filter: blur(1.5px); opacity: 0; transition: none; }
+.face .bl.l { left: 19.35px; } .face .bl.r { left: 39.15px; }
+#orb.poke .face .bl { animation: blush 0.7s ease-out; }
+@keyframes blush { 0% { opacity: 0; } 35% { opacity: 1; } 65% { opacity: 1; } 100% { opacity: 0; } }
+/* 形变（morph.js）期间各部分由脚本逐帧写：CSS 过渡、呼吸、漂浮、戳一下的弹跳都停下。
+   .breath 平时有 0.4s 的 transform 过渡（贴边剥离用）：形变里逐帧写的压扁（scale(1 + 0.14q, 1 − 0.16q)）会被它拖成慢半拍的缓动，
+   压扁峰值从原型的 T≈70ms 拖到 ≈130ms、幅度只剩一半，所以形变时一并停掉 */
+body.morph #bar, body.morph .cap, body.morph #orb .shade, body.morph #orb .body, body.morph #orb .glass, body.morph #orb .breath { transition: none; }
+body.morph #orb .float, body.morph #orb .breath { animation: none; }
+/* 眼睛后的暗晕随原型 coreK 从球（1）过渡到胶囊（.45） */
+body.morph #orb .halo { opacity: calc(0.45 + 0.55 * var(--core, 1)); }
 /* 眼睛跟随（照原型 .x-look 整组平移）：--lx/--ly 由 orb.js 每帧写入，屏幕像素，不随 --k 缩放；各表情自己的 transform 不受影响 */
 .face { translate: var(--lx, 0px) var(--ly, 0px); transition: opacity 0.5s; }
 .face > * { position: absolute; transition: all 0.42s var(--spring); }
@@ -120,7 +153,7 @@ body:not(.collapsed) #orb .float, body:not(.collapsed) #orb .breath { animation:
 /* 眼睛后面的柔和暗晕（照原型 .x-halo）：在 .face 外面（.face 是 screen 叠加，暗色叠不上去）。原型每帧量两只眼睛外框 .x-e 的包围盒
    （藏起来的眼睛是 scale(.3) 的小框，照样量），外扩宽 +30、高 +24、最小 18×14（96 像素球上的屏幕像素，这里 ×0.75）；
    这里按各表情眼睛外框的姿势算好写死（--ew/--eh 包围盒宽高、--ecx/--ecy 中心，72 单位）。跟着视线走；球上满强度，胶囊上 .45，睡觉 ×.6 */
-.hbox { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; transform: scale(var(--k, 1)); translate: var(--lx, 0px) var(--ly, 0px); pointer-events: none; }
+.hbox { position: absolute; left: 0; top: 0; width: 72px; height: 72px; transform-origin: 0 0; translate: var(--lx, 0px) var(--ly, 0px); pointer-events: none; }
 .halo { position: absolute; transition: all 0.42s var(--spring); --ew: 27.97px; --eh: 21.17px; --ecx: 36px; --ecy: 33.75px; border-radius: 50%; pointer-events: none;
   width: calc(max(var(--ew), 13.5px) + 22.5px); height: calc(max(var(--eh), 10.5px) + 18px);
   left: calc(var(--ecx) - (max(var(--ew), 13.5px) + 22.5px) / 2); top: calc(var(--ecy) - (max(var(--eh), 10.5px) + 18px) / 2);
@@ -329,11 +362,19 @@ body.collapsed:not(.feeding) #orb.s-feed:not(.docked) .float { clip-path: inset(
 .jelly { position: absolute; inset: 0; }
 
 /* ───────── 胶囊 ───────── */
-/* 输入框正好落在素材那一圈轮廓里：轮廓从小球右侧四分之一处开始，所以往小球下面伸进去一截 */
-#capsule { position: relative; z-index: 1; flex: 1; min-width: 0; height: calc(var(--orb) * 0.64); margin: 0 calc(var(--orb) * 0.2) 0 calc(var(--orb) * -0.28); display: flex; align-items: center; gap: 2px; padding: 0 5px 0 calc(var(--orb) * 0.47);
+/* 输入框正好落在素材那一圈轮廓里（按胶囊高 74 排：轮廓左端距胶囊左端 0.72 个胶囊高），往小球下面伸进去一截 */
+#capsule { position: relative; z-index: 1; flex: 1; min-width: 0; height: calc(var(--caph) * 0.64); margin: 0 calc(var(--caph) * 0.2) 0 calc(var(--caph) * 0.72 - var(--orb)); display: flex; align-items: center; gap: 2px; padding: 0 5px 0 calc(var(--caph) * 0.47);
   border-radius: 99px; background: rgba(255, 255, 255, 0.04); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
-  opacity: 0; transition: opacity 0.25s 0.2s; }
-body:not(.collapsed) #capsule { opacity: 1; }
+  opacity: 0; transform: scale(0.92); transition: opacity 0.12s, transform 0.12s; }
+/* 照原型 .x-input：胶囊弹开后（0.62s）才淡入、带一点弹簧放大；收起时 0.12s 就没了 */
+body:not(.collapsed) #capsule { opacity: 1; transform: none; transition: opacity 0.3s 0.62s, transform 0.45s var(--spring) 0.62s; }
+/* 发送：字飞进眼睛的那 670ms 里输入框不显示占位字和光标（照原型 .x-input.sending）；飞的字照原型 .x-fly */
+#ask.sending { caret-color: transparent; }
+#ask.sending::placeholder { color: transparent; }
+#bar .fly { position: absolute; left: 0; top: 0; z-index: 3; height: 20px; overflow: hidden; white-space: pre; pointer-events: none; color: var(--eye);
+  font-size: 15px; line-height: 20px; text-shadow: 0 0 6px rgba(255, 170, 90, 0.55); transform-origin: 50% 50%; }
+/* 字吞进去时眼睛咽一口（原型 .gulpE） */
+.face.gulpE .eye { scale: 1 0.6; transition-duration: 0.06s; }
 #ask { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--eye); caret-color: var(--eye);
   font: inherit; font-size: 15px; line-height: 20px; max-height: 40px; padding: 0; user-select: text; -webkit-user-select: text; }
 #ask::placeholder { color: rgba(255, 241, 220, 0.55); }
@@ -363,14 +404,21 @@ body:not(.collapsed) #capsule { opacity: 1; }
 #card { position: relative; isolation: isolate; flex: none; height: 260px; min-height: 0; display: flex; flex-direction: column; border-radius: 22px;
   background: linear-gradient(180deg, rgba(34, 30, 58, 0.94), rgba(23, 20, 42, 0.95));
   border: 1px solid var(--line); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 9px rgba(8, 6, 20, 0.3);
-  opacity: 0; transform: translateY(-8px) scale(0.97); transition: opacity 0.22s, transform 0.4s var(--spring); }
-body.flip-y #card { transform: translateY(8px) scale(0.97); }
+  /* 照原型 .x-chat：从胶囊那一侧裁切着长出来（0.38s 带过冲），收起时反着裁回去。展开后裁切框比卡片大一圈，不裁阴影和下拉菜单 */
+  opacity: 0; visibility: hidden; clip-path: inset(0 0 70% 0 round 22px);
+  transition: clip-path 0.38s cubic-bezier(0.5, 0, 0.75, 0), opacity 0.3s ease-in, visibility 0s 0.38s; }
+/* 卡片和胶囊（不是 #bar）之间照旧 8：胶囊比小球高 / 矮多少，卡片就让开 / 靠近一半 */
+#card { margin-top: calc((var(--caph) - var(--orb)) / 2); }
+body.flip-y #card { margin: 0 0 calc((var(--caph) - var(--orb)) / 2); clip-path: inset(70% 0 0 0 round 22px); }
 /* 毛玻璃：程序在展开前截下卡片后面那块桌面、模糊后传过来（见 app.js 的 grabBackdrop），垫在一层墨色下面。拿不到时就是上面不透明的底。 */
 #card::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; opacity: 0; transition: opacity 0.3s;
   background: linear-gradient(rgba(14, 12, 40, var(--tint, 0.58)), rgba(14, 12, 40, var(--tint, 0.58))), var(--bd, none) var(--bd-pos, 0 0) / var(--bd-size, auto) no-repeat; }
 #card.glassy::before { opacity: 1; }
-body:not(.collapsed) #card { opacity: 1; transform: none; }
-body.collapsed #capsule, body.collapsed #card { pointer-events: none; visibility: hidden; }
+/* 卡片照原型只在有内容时出来（body.card，见 window.js 的 showCard）：点小球只开胶囊 */
+body.card:not(.collapsed) #card { opacity: 1; visibility: visible; clip-path: inset(-16px round 38px);
+  transition: clip-path 0.38s cubic-bezier(0.34, 1.45, 0.64, 1), opacity 0.18s cubic-bezier(0.23, 1, 0.32, 1), visibility 0s; }
+body.collapsed #capsule { pointer-events: none; visibility: hidden; transition: opacity 0.12s, transform 0.12s, visibility 0s 0.12s; }
+body.collapsed #card, body:not(.card) #card { pointer-events: none; }
 body.collapsed #app { padding: var(--pad); }
 /* 卡片头（照原型 .x-ctab / .x-ch / .x-ib） */
 #card .ctab { flex: none; display: flex; justify-content: center; padding: 10px 10px 0; }
@@ -908,7 +956,7 @@ body:not(.collapsed) #vcBub, body:not(.collapsed) #vcRip { display: none; }
 #tasks .rtadd:hover, #tasks .rtadd:focus-visible { background: rgba(255, 255, 255, 0.06); outline: none; border-color: rgba(255, 241, 220, 0.6); }
 #tasks .rnote { flex: none; margin: 6px 10px 2px; font: var(--type-caption); color: rgba(255, 255, 255, 0.6); }
 
-/* 交给终端（B4，照原型 #ho / .x-ar）：卡片只有 260 高，每项一行、标签在左；说明收成一句摘要，按钮固定在底下 */
+/* 存为技能：卡片只有 260 高，打开时把「对话 | 任务」和标题栏让给它 */
 #card.ho .ctab, #card.ho > header { display: none; }
 /* 任务页：原型 .x-taskon 把对话的标题栏（新对话 / 历史 / ⋯）整个收起，只留「对话 | 任务」 */
 #card.task > header { display: none; }
@@ -918,31 +966,79 @@ body:not(.collapsed) #vcBub, body:not(.collapsed) #vcRip { display: none; }
 .skill-fields .x-in { height: 30px; }
 .skill-fields textarea.x-in { height: auto; min-height: 72px; padding: 6px 10px; resize: vertical; }
 .skill-actions { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 6px 16px 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
-#vHo .vh { padding: 10px 16px 4px; }
-#vHo .ho { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 16px 6px; display: flex; flex-direction: column; gap: 6px; }
-#vHo .hof { display: flex; align-items: center; gap: 8px; min-width: 0; font: var(--type-caption); color: rgba(255, 255, 255, 0.6); }
-#vHo .hof > span:first-child { flex: none; width: 2.6em; }
-#vHo .hof .x-in { flex: 1; min-width: 0; }
-#vHo .x-in { height: 30px; padding: 0 8px; font: var(--type-caption); color: #FFF1DC; }
-#vHo select.x-in { padding-right: 4px; }
-#vHo .x-sb { flex: none; min-height: 30px; padding: 0 10px; font: var(--type-caption); }
-#vHo [hidden] { display: none; }
-#vHo .homd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #FFF1DC; }
-#vHo .hof .txt { flex: none; }
-#vHo textarea.x-in { flex: none; height: 120px; padding: 6px 8px; resize: vertical; font: 11.5px/1.5 "Geist Mono", ui-monospace, monospace; }
-#vHo > .ho > .x-in { flex: none; }
-#vHo .hosw { justify-content: space-between; color: #FFF1DC; }
-#vHo .hosw > span:first-child { width: auto; flex: 1; min-width: 0; }
-#vHo .hosw small { display: block; color: rgba(255, 255, 255, 0.45); }
-#vHo .hon { margin: 0 0 0 calc(2.6em + 8px); font: var(--type-caption); color: rgba(255, 255, 255, 0.5); }
-#vHo .ho > .hon:last-child { margin-left: 0; }
-#vHo .hob { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 6px 16px 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
-#vHo .x-sw { position: relative; flex: 0 0 auto; width: 44px; height: 26px; padding: 0; border: 0; background: none; cursor: pointer; }
-#vHo .x-sw::before { content: ""; position: absolute; left: 5px; top: calc(50% - 10px); width: 34px; height: 20px; border-radius: 99px; background: rgba(255, 255, 255, 0.18); transition: background 0.2s; }
-#vHo .x-sw::after { content: ""; position: absolute; left: 7px; top: calc(50% - 8px); width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 0.2s; }
-#vHo .x-sw[aria-checked="true"]::before { background: rgba(120, 220, 150, 0.5); }
-#vHo .x-sw[aria-checked="true"]::after { transform: translateX(14px); }
-#vHo .x-sw:focus-visible { outline: 2px solid rgba(255, 241, 220, 0.7); border-radius: 99px; }
+/* 交给终端：下面是原型 #ho（.x-sk.x-hop）和它的下拉 #hoPkL 用到的规则，原样搬来，只把作用范围收在 #vHo / #hoPkL */
+#vHo,#hoPkL{--type-small:400 14px/1.3 var(--ff);--type-caption:400 12px/1.3 var(--ff);--type-label:500 14px/1.3 var(--ff);--r-pill:100px;--fill-system-green:#00a665;--weight-medium:500;--dur-quick:160ms;--ease-out:cubic-bezier(.23,1,.32,1);
+  --ff:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Noto Sans SC",sans-serif;font:var(--type-body,400 15px/1.3 var(--ff))}
+#vHo.x-glassy,#hoPkL.x-glassy{background:rgba(14,12,40,.58);backdrop-filter:blur(24px) saturate(165%);-webkit-backdrop-filter:blur(24px) saturate(165%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.25),0 18px 44px rgba(0,0,0,.42);color:#fff}
+#vHo p{margin:0}
+#vHo .x-field{margin:0 0 12px;position:relative;display:block}
+#vHo .x-field>span{display:block;margin-bottom:5px;font:var(--type-small);color:rgba(255,255,255,.72)}
+#vHo .x-row{display:flex;gap:8px}
+#vHo .x-wf{display:flex;align-items:center;gap:10px;margin-top:14px}
+#vHo .x-wf .x-pri{margin-left:auto}
+#vHo .x-ar{display:flex;align-items:center;gap:8px;margin-top:6px}
+#vHo .x-ar span{display:flex;flex-direction:column;font:var(--type-small);color:#fff}
+#vHo .x-ar .x-sw{margin-left:auto}
+#vHo .x-spin{display:inline-block;width:13px;height:13px;border-radius:50%;border:2px solid rgba(255,255,255,.28);border-top-color:#fff;animation:x-spin .7s linear infinite}
+@keyframes x-spin{to{transform:rotate(360deg)}}
+#vHo .x-seg{display:inline-flex;gap:2px;padding:2px;border-radius:var(--r-pill);background:rgba(20,18,40,.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.16)}
+#vHo .x-seg button{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:0 14px;border:0;border-radius:var(--r-pill);background:none;color:#E9E6F5;
+  font:var(--type-caption);font-weight:var(--weight-medium);cursor:pointer;transition:background var(--dur-quick) var(--ease-out),color var(--dur-quick) var(--ease-out)}
+#vHo .x-seg button:hover{color:#fff}
+#vHo .x-seg.x-lkseg button[aria-checked=true],#vHo .x-seg.x-lkseg button[aria-checked=true]:hover{background:rgba(255,255,255,.88);color:#17142A;box-shadow:inset 0 0 0 1px rgba(255,255,255,.6),0 1px 2px rgba(20,18,40,.18)}
+#vHo .x-lkseg button:focus-visible{outline:2px solid rgba(255,241,220,.8);outline-offset:1px}
+#vHo.x-sk{position:absolute;left:8px;right:8px;bottom:8px;z-index:3;max-height:calc(100% - 16px);box-sizing:border-box;padding:12px 14px;border-radius:16px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.22),0 10px 30px rgba(0,0,0,.35);
+  animation:x-skin .22s var(--ease-out);display:flex;flex-direction:column;overflow:hidden}
+#vHo .x-skbd{flex:1 1 auto;min-height:0;overflow-y:auto;margin:0 -14px;padding:0 14px 2px}
+/* 面板放不下时要滚：Windows WebView2 默认画白底带箭头的系统滚动条，换成原型细滚动条的样子（同技能库 .x-lbd；只用 ::-webkit-scrollbar，写标准属性会带出箭头） */
+#vHo .x-skbd::-webkit-scrollbar,#vHo textarea::-webkit-scrollbar{width:6px}
+#vHo .x-skbd::-webkit-scrollbar-track,#vHo textarea::-webkit-scrollbar-track{background:transparent}
+#vHo .x-skbd::-webkit-scrollbar-thumb,#vHo textarea::-webkit-scrollbar-thumb{border-radius:6px;background:rgba(255,255,255,.22)}
+#vHo.x-sk .x-wf{flex:none;padding-top:10px;margin-top:0;border-top:1px solid rgba(255,255,255,.12)}
+#vHo.x-sk[hidden]{display:none}
+@keyframes x-skin{from{opacity:0;transform:translateY(10px)}}
+#vHo .x-skh{margin:0 0 8px;font:var(--type-label);font-weight:var(--weight-medium)}
+#vHo.x-sk .x-field{margin-bottom:8px}
+#vHo.x-sk .x-field>span{margin-bottom:3px;font:var(--type-caption)}
+#vHo.x-sk .x-in{height:32px}
+#vHo.x-sk .x-wf .x-sb{min-height:32px}
+#vHo.x-sk .x-wf .x-sb:first-child{margin-left:auto}
+#vHo.x-sk .x-wf .x-pri{margin-left:0}
+#vHo .x-hoh{display:flex;align-items:center;gap:6px}
+#vHo .x-hoh svg{flex:none;width:16px;height:16px}
+#vHo.x-hop .x-seg{display:flex;width:max-content;max-width:100%}
+#vHo.x-hop .x-row{gap:6px}
+#vHo.x-hop .x-row .x-in{flex:1;min-width:0;font:var(--type-small);font-family:"Geist Mono",ui-monospace,monospace;color:rgba(255,255,255,.85)}
+#vHo.x-hop .x-row .x-sb{min-height:32px;font:var(--type-small)}
+#vHo.x-hop .x-ar{margin:0 0 6px}
+#vHo.x-hop p.x-skn{margin:0 0 4px}
+#vHo .x-pkb{display:flex;align-items:center;gap:8px;padding-right:28px;text-align:left;cursor:pointer;color:#FFF1DC;
+  background-image:linear-gradient(45deg,transparent 50%,rgba(255,255,255,.7) 50%),linear-gradient(135deg,rgba(255,255,255,.7) 50%,transparent 50%);
+  background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+#vHo .x-pkb[hidden],#vHo.x-hop .x-seg[hidden],#vHo .x-hoscan[hidden],#vHo .x-skn[hidden]{display:none}
+#vHo .x-pkb .x-pkv{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#vHo .x-pkb small,#hoPkL small{flex:none;margin-left:auto;font:var(--type-caption);color:rgba(255,255,255,.6)}
+#hoPkL.x-mlist{position:fixed;z-index:12;margin-top:0;padding:5px;border-radius:12px;max-height:min(320px,calc(100% - 16px));overflow-y:auto;box-sizing:border-box}
+#hoPkL[hidden]{display:none}
+#hoPkL button{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:0 10px;border:0;border-radius:8px;cursor:pointer;background:none;color:#fff;font:var(--type-small);text-align:left}
+#hoPkL button:hover{background:rgba(255,255,255,.12)}
+#hoPkL button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#hoPkL button[aria-selected=true]{background:rgba(255,255,255,.12)}
+#hoPkL button:focus-visible{outline:2px solid rgba(255,241,220,.8);outline-offset:-2px}
+#vHo .x-hoscan{display:flex;align-items:center;gap:7px;min-height:32px;margin:0;font:var(--type-caption);color:rgba(255,255,255,.62)}
+#vHo.x-hop .x-seg button{flex:1 1 auto;justify-content:center;padding:0 9px;white-space:nowrap}
+#vHo.x-hop .x-pkb{font:var(--type-small)}
+#vHo .x-skn{display:block;margin-top:3px;font:var(--type-caption);color:rgba(255,255,255,.5)}
+#vHo.x-sk textarea.x-in{height:auto;min-height:60px;padding:6px 10px;font:var(--type-caption);line-height:1.55;resize:vertical;user-select:text;-webkit-user-select:text}
+#vHo.x-sk textarea.x-lbmd{min-height:96px;font-family:"Geist Mono",ui-monospace,monospace}
+#vHo .x-sw{position:relative;flex:none;width:44px;height:30px;padding:0;border:0;background:none;cursor:pointer}
+#vHo .x-sw::before{content:"";position:absolute;left:5px;top:calc(50% - 10px);width:34px;height:20px;border-radius:var(--r-pill);background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.28),inset 0 1px 2px rgba(0,0,0,.2);transition:background var(--dur-quick) var(--ease-out)}
+#vHo .x-sw::after{content:"";position:absolute;left:7px;top:calc(50% - 8px);width:16px;height:16px;border-radius:50%;background:linear-gradient(180deg,#fff,rgba(255,255,255,.75));box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform var(--dur-quick) var(--ease-out)}
+#vHo .x-sw[aria-checked=true]::before{background:rgba(120,220,150,.5)}
+#vHo .x-sw[aria-checked=true]::after{transform:translateX(14px)}
+#vHo .x-sw:focus-visible{outline:2px solid rgba(255,241,220,.7);border-radius:99px}
+#vHo .x-sb:disabled{opacity:.5;cursor:default;transform:none}
+@media (prefers-reduced-motion:reduce){#vHo.x-sk{animation:none}#vHo .x-spin{animation:none}}
 
 /* 截屏提问的截图小卡（原型 .x-grab-q / .x-grab-qi / .x-grab-qt 原样，缩略图用 img 铺满） */
 .x-grab-q { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 4px 10px 4px 4px; border-radius: 10px; background: rgba(10, 8, 32, 0.35); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); font: var(--type-small); }
@@ -960,18 +1056,12 @@ body:not(.collapsed) #vcBub, body:not(.collapsed) #vcRip { display: none; }
 /* #82: a translated virtual window inside the single native host. Fixed overlays use
    this containing block too. The card is revealed, never scaled with its text. */
 body.stage { position: absolute; inset: 0 auto auto 0; width: var(--stage-w); height: var(--stage-h);
-  transform: translate(var(--stage-x), var(--stage-y)); overflow: visible; --reveal: 0; }
+  transform: translate(var(--stage-x), var(--stage-y)); overflow: visible; }
 body.stage #bar, body.stage.big #bar { transition: none; align-self: flex-start; margin: 0; }
-body.stage.big #bar { width: var(--span); }
-body.stage.big.flip-x #bar { flex-direction: row-reverse; }
-body.stage.big.flip-x .cap-glass { transform: scaleX(-1); }
-body.stage.big.flip-x #capsule { margin: 0 calc(var(--orb) * -0.28) 0 calc(var(--orb) * 0.2); padding: 0 calc(var(--orb) * 0.47) 0 8px; }
-body.stage.big #card { transform: none; transition: none; opacity: var(--reveal);
-  clip-path: inset(0 0 calc((1 - var(--reveal)) * 100%) 0 round 22px); }
-body.stage.big.flip-y #card { clip-path: inset(calc((1 - var(--reveal)) * 100%) 0 0 0 round 22px); }
-body.stage.big .cap { transition: none; opacity: min(1, calc(var(--reveal) * 3)); }
-body.stage.big #orb :is(.shade, .body, .glass) { transition: none; opacity: clamp(0, calc(2 - var(--reveal) * 3), 1); }
-body.stage.big #capsule { transition: none; opacity: max(0, calc(3 * var(--reveal) - 2)); overflow: hidden; }
+body.stage.big #bar { width: 288px; }
+body.stage.big.collapsed #bar { width: var(--orb); }
+/* 舞台也走同一条形变时间轴（morph.js 逐帧写胶囊、球的玻璃和眼睛）、同一套卡片出入（body.card） */
+body.stage.big #capsule { overflow: hidden; }
 body.stage #vcMic, body.stage #card header .ib { min-width: 44px; min-height: 44px; }
 body.stage #card header { gap: 0; padding-block: 0 4px; }
 body.stage.big #card .view { min-height: 0; }

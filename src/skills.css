@@ -166,10 +166,15 @@ button.x-lbtl[aria-pressed="true"] { background: rgb(58, 53, 112); box-shadow: r
 .x-lbic .x-ico { width: 18px; height: 18px; vertical-align: 0px; }
 
 /* ───────── 独立窗口：原型里它是页面上居中的浮层，这里铺满整个系统窗口（同设置窗口） ───────── */
-.x-win.x-lbw{position:absolute;inset:0;left:0;top:0;width:auto;height:auto;max-width:none;max-height:none;transform:none;opacity:1;transition:none}
+.x-win.x-lbw{position:absolute;inset:0;left:0;top:0;width:auto;height:auto;max-width:none;max-height:none;transform:none;opacity:1}
+/* 打开 / 关闭照原型 .x-win 的 scale(.94)→1 淡入（.18s）；藏起来之前也停在这个透明的样子 */
+body.off .x-win.x-lbw{transform:scale(.94);opacity:0}
+body.off .x-toast{opacity:0}
 body:not(.fx) .x-win.x-lbw{background:linear-gradient(160deg,#2a2552,#17142A 60%,#22183a)}
 body.bd .x-win.x-lbw{background:linear-gradient(rgba(14,12,40,.58),rgba(14,12,40,.58)),var(--sbd) var(--sbx) var(--sby)/var(--sbw) var(--sbh) no-repeat}
-body.win .x-win.x-lbw{border-radius:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.12)}
+/* Windows：系统不画圆角和外框（程序关掉了系统阴影，见 commands/window.rs 的 skills_window），照原型画 20px 圆角和 .x-glassy 那圈 .25 白的内描边；
+   窗口之外画不了，原型的外投影（0 18px 44px）没有 */
+body.win .x-win.x-lbw{border-radius:20px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
 .x-wh h2{flex:1;cursor:default}
 /* 提示条：原型在页面顶部；独立窗口里顶部是标题栏、底部是启用开关和按钮，放在底栏上面 */
 .x-toast{position:fixed;left:50%;bottom:72px;top:auto;z-index:12;padding:10px 16px;border-radius:var(--r-pill);font:var(--type-label);white-space:nowrap;
@@ -184,7 +189,7 @@ body.win .x-win.x-lbw{border-radius:0;box-shadow:inset 0 0 0 1px rgba(255,255,25
 .x-av.x-ave{display:inline-grid;place-items:center;font-size:12px;line-height:1;color:#fff;overflow:hidden;box-shadow:inset 0 0 0 1.5px var(--t),inset 0 -2px 4px rgba(0,0,0,.18),0 1px 3px rgba(0,0,0,.25)}
 .x-av.x-ave::after{display:none}
 /* 滚动条：原型在 macOS 上是浮动的细滚动条；Windows 的 WebView2 默认是 15px 的白条，照原型设置窗口 .x-pane 的细滚动条画 */
-.x-lbd,.x-lbs,.x-lbw textarea{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.22) transparent}
+/* 只用 ::-webkit-scrollbar：写了标准的 scrollbar-width / scrollbar-color，WebView2 就改画带上下箭头的系统细滚动条（原型没有箭头） */
 .x-lbd::-webkit-scrollbar,.x-lbs::-webkit-scrollbar,.x-lbw textarea::-webkit-scrollbar{width:6px}
 .x-lbd::-webkit-scrollbar-track,.x-lbs::-webkit-scrollbar-track,.x-lbw textarea::-webkit-scrollbar-track{background:transparent}
 .x-lbd::-webkit-scrollbar-thumb,.x-lbs::-webkit-scrollbar-thumb,.x-lbw textarea::-webkit-scrollbar-thumb{border-radius:6px;background:rgba(255,255,255,.22)}

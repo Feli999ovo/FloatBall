@@ -1,5 +1,11 @@
 export const mutable = {};
 
+// 对话卡片标题（原型 syncChat）：按码位截取，最多 16 个字，只有真的截断才加「…」
+export const chatTitle = (s) => {
+  const a = Array.from(s || "");
+  return a.length > 16 ? a.slice(0, 16).join("") + "…" : s || "";
+};
+
 export let T,
   invoke,
   Channel,
@@ -19,6 +25,7 @@ export let T,
   CARD_MIN,
   CARD_MAX,
   CAP_W,
+  CAP_H,
   OVER,
   BIG_W,
   bigH,
@@ -55,12 +62,14 @@ export function initState() {
   CARD_MIN = 160;
   CARD_MAX = 480;
   CAP_W = 288;
+  CAP_H = 74; // 照原型胶囊 288×74，不随小球大小变（= style.css 的 --caph）
   OVER = (CARD_W - CAP_W) / 2;
   BIG_W = CARD_W + PAD * 2;
-  bigH = (c = CARD_H) => PAD * 2 + (mutable.SMALL - PAD * 2) + 8 + c;
-  // 留白 + 胶囊（小球高）+ 间距 + 卡片
+  // 留白 + 小球那一条 + 胶囊比小球多出的那半截（卡片从胶囊边算，见 style.css 的 #card margin）+ 间距 + 卡片
+  bigH = (c = CARD_H) => PAD * 2 + (mutable.SMALL - PAD * 2) + (CAP_H - (mutable.SMALL - PAD * 2)) / 2 + 8 + c;
   S = {
     open: false,
+    card: false, // 展开时对话卡片在不在（照原型：点小球只开胶囊，有内容才出卡片，见 window.js 的 showCard）
     pinned: false,
     busy: null, // 当前对话里正在生成的请求 id（别的对话在后台跑的不算）
     convId: null, // 历史里的对话 id

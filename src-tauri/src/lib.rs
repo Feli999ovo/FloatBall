@@ -15,6 +15,7 @@ macro_rules! floatball_commands {
             commands::window::open_skills,
             commands::window::skills_backdrop,
             commands::window::skills_goto,
+            commands::window::skills_take_open,
             commands::window::skill_try,
             commands::config::screens,
             commands::selection::sel_status,
@@ -180,6 +181,8 @@ pub struct AppState {
     /// 技能库窗口的玻璃底图、打开时要选中的技能（同设置窗口）
     skills_bd: Mutex<Option<capture::ScreenBackdrop>>,
     skills_goto: Mutex<Option<String>>,
+    /// 等待页面接单的技能库打开请求（skills_take_open）
+    skills_open: Mutex<commands::window::SkillsOpenRequest>,
     /// 用户拖进来的文件（canonical）：下一次提问时交给 Agent，读它们不用再问
     dropped: Mutex<Vec<PathBuf>>,
     /// MCP 服务器的连接（设置里的列表变了就 sync）
@@ -470,6 +473,7 @@ pub fn run() {
                 settings_goto: Mutex::new(None),
                 skills_bd: Mutex::new(None),
                 skills_goto: Mutex::new(None),
+                skills_open: Mutex::default(),
                 dropped: Mutex::new(vec![]),
                 mcp,
                 orb_drag: Arc::default(),
@@ -515,8 +519,11 @@ pub fn run() {
                 // Windows：拖文件到小球上要自己挂 OLE 拖放（见 filedrop.rs）
                 #[cfg(windows)]
                 filedrop::watch(&w);
+                #[cfg(windows)]
+                no_alt_menu(&w);
             }
             cursor::spawn(handle.clone());
+            commands::window::prewarm_skills_window(&handle);
             // 命令行带 --settings：启动后直接打开设置窗口
             if std::env::args().any(|a| a == "--settings") {
                 open_settings_window(&handle);
@@ -569,4 +576,34 @@ pub fn export_ipc(path: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
         .dangerously_cast_bigints_to_number()
         .export(specta_typescript::Typescript::default(), path)?;
     Ok(())
+}
+
+// Windows：小球窗口不进「按一下 Alt 激活菜单」的模式。
+// 唤起 / 收起快捷键带 Alt（默认 Alt+Space）：RegisterHotKey 吃掉了空格，松开 Alt 时系统当成单按了一下 Alt，
+// 给有焦点的窗口发 WM_SYSCOMMAND / SC_KEYMENU，DefWindowProc 进菜单的模态循环（小球没有菜单栏，看不见）。
+// 这个循环是在 WebView2 转交按键的回调里开的，WebView2 的事件不重入，网页发来的程序调用全部排着不处理，
+// 直到下一次按键或点击 —— 真机审计 s15b（确认卡有焦点时 Alt+Space 收起）：形变放完了，挪窗口、换回小球大小的调用一直不返回，
+// 窗口停在 364×414。小球窗口没有系统菜单可用，这里直接把 SC_KEYMENU 吞掉（Alt+F4 等别的系统命令照旧）。
+#[cfg(windows)]
+fn no_alt_menu(w: &tauri::WebviewWindow) {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND};
+    unsafe extern "system" fn sub(
+        h: HWND,
+        msg: u32,
+        wp: WPARAM,
+        lp: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        if msg == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_KEYMENU as usize {
+            return 0;
+        }
+        unsafe { DefSubclassProc(h, msg, wp, lp) }
+    }
+    let Ok(h) = w.hwnd() else { return };
+    if unsafe { SetWindowSubclass(h.0 as HWND, Some(sub), 0xA17, 0) } == 0 {
+        log::warn!("小球窗口挂不上 Alt 菜单过滤");
+    }
 }

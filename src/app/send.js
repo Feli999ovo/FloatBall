@@ -3,10 +3,12 @@ import { activeShare, renderAttach, sharePermission } from "./attach.js";
 import { run } from "./chat.js";
 import { addUserBubble, askHistory, saveMsg, scrollEnd } from "./conversation.js";
 import { autosize } from "./input.js";
+import { calm } from "./jelly.js";
 import { buildContent, historyText } from "./receipt.js";
-import { $, ask, invoke, mutable, S } from "./state.js";
+import { $, ask, chatTitle, invoke, mutable, orb, S } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
+import { showCardIn } from "./window.js";
 
 export let HO_RE;
 
@@ -43,7 +45,6 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
   const shown = shared ? [...attach, shared] : attach;
   addUserBubble(text, shown, conv);
   conv.msgs.push({ role: "user", content: buildContent(text, attach) });
-  saveMsg(conv, "user", historyText(text, shown)).catch(() => {});
   if (!temporary && !conv.tmp && !conv.tmpChanging && text) {
     askHistory.unshift(text);
     askHistory.length = Math.min(askHistory.length, 50);
@@ -52,10 +53,14 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
       localStorage.setItem("fb.askHistory", JSON.stringify(askHistory));
     } catch {}
   }
-  if (conv.msgs.length === 1) {
-    conv.title = text.slice(0, 24) || attach.find((a) => a.label)?.label || "截图提问";
+  const first = conv.msgs.length === 1;
+  if (first) {
+    // 原型 syncChat：第一条是截图消息时标题用它的 um.title（「截图 宽×高」/ 窗口标题），提问文字不进标题
+    const shot = attach.find((a) => a.label);
+    conv.title = chatTitle(shot?.head || shot?.label || text) || "截图提问";
     if (conv === S.conv) $("#title").textContent = conv.title;
   }
+  saveMsg(conv, "user", historyText(text, shown), null, first ? conv.title : null).catch(() => {});
   run(shared ? buildContent(text, shown) : undefined, conv, plan, [], null, onDone);
 }
 
@@ -85,6 +90,50 @@ function dispatchPrompt(conv, prompt) {
 export function sendExplicit(conv, text, attach) {
   if (!canSend(conv)) return;
   dispatchPrompt(conv, { text, attach, plan: conv.plan, temporary: conv.tmp || conv.tmpChanging });
+}
+
+/* 发送（照原型 send()，design-reference/index.html 约 2607 行）：输入框里的字飞向胶囊左端的眼睛
+   （550ms，缩到 0.2、淡出、轻微模糊），眼睛咽一口（120ms）；卡片这时还没出来的话，回车后 680ms 打开（原型的 openChat） */
+const FLY_MS = 550,
+  GULP_MS = 120,
+  CARD_MS = 680;
+function flyAsk(text) {
+  if (!S.open || calm() || !text) return;
+  const bar = $("#bar"),
+    br = bar.getBoundingClientRect(),
+    ar = ask.getBoundingClientRect(),
+    eyes = [...orb.querySelectorAll(".face .eye")].map((e) => e.getBoundingClientRect()).filter((r) => r.width);
+  if (!ar.width || !eyes.length) return;
+  const ex = (Math.min(...eyes.map((r) => r.left)) + Math.max(...eyes.map((r) => r.right))) / 2 - br.left,
+    ey = (Math.min(...eyes.map((r) => r.top)) + Math.max(...eyes.map((r) => r.bottom))) / 2 - br.top;
+  const fly = document.createElement("span");
+  fly.className = "fly";
+  fly.textContent = text.replace(/\s+/g, " ");
+  bar.appendChild(fly);
+  const w = Math.max(1, Math.min(fly.scrollWidth, ask.clientWidth - 28)),
+    x0 = ar.left - br.left,
+    y0 = ar.top - br.top + Math.max(0, (ask.clientHeight - 20) / 2);
+  fly.style.width = w + "px";
+  const dx = ex - (x0 + w / 2),
+    dy = ey - (y0 + 10);
+  fly.animate(
+    [
+      { transform: `translate(${x0}px,${y0}px) scale(1)`, opacity: 1, filter: "blur(0px)" },
+      { offset: 0.7, opacity: 0.8 },
+      { transform: `translate(${x0 + dx}px,${y0 + dy}px) scale(.2)`, opacity: 0, filter: "blur(1.5px)" },
+    ],
+    { duration: FLY_MS, easing: "cubic-bezier(.55,0,.75,.4)", fill: "forwards" },
+  );
+  ask.classList.add("sending");
+  const face = $("#face");
+  setTimeout(() => {
+    fly.remove();
+    face.classList.add("gulpE");
+    setTimeout(() => {
+      face.classList.remove("gulpE");
+      ask.classList.remove("sending");
+    }, GULP_MS);
+  }, FLY_MS);
 }
 
 export async function send(textArg) {
@@ -124,6 +173,9 @@ export async function send(textArg) {
     }
   }
   c.attach = [];
+  if (textArg === undefined) flyAsk(text);
+  // 只开了胶囊：字飞进眼睛后卡片才出来（原型回车后 680ms openChat）
+  if (S.open && !S.card) showCardIn(calm() ? 0 : CARD_MS);
   ask.value = "";
   autosize();
   renderAttach();

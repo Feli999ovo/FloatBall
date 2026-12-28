@@ -23,6 +23,8 @@ export const commands = {
 	skillsBackdrop: (options?: InvokeOptions) => __TAURI_INVOKE<ScreenBackdrop | null>("skills_backdrop", undefined, options),
 	/**  技能库窗口启动时取走「要选中的技能」 */
 	skillsGoto: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("skills_goto", undefined, options),
+	/**  技能库页面取走「要打开」：Rust 发 skills:open 时页面可能还没加载完，加载完再来取；取过就清掉，不会重复打开 */
+	skillsTakeOpen: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("skills_take_open", undefined, options),
 	/**  技能库「在对话里试试」：关掉技能库，展开对话，输入框里带上这个技能 */
 	skillTry: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("skill_try", { name }, options),
 	screens: (options?: InvokeOptions) => __TAURI_INVOKE<Screens_Serialize>("screens", undefined, options),
@@ -116,7 +118,7 @@ export const commands = {
 	 */
 	chat: (id: string, messages: Value[], temporary: boolean | null, plan: boolean | null, preAllow: string[] | null, reviewAgent: string | null, onEvent: Channel<ChatEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("chat", { id, messages, temporary, plan, preAllow, reviewAgent, onEvent }, options),
 	cancelChat: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_chat", { id }, options),
-	historyAppend: (convId: number | null, role: string, content: string, task: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("history_append", { convId, role, content, task }, options),
+	historyAppend: (convId: number | null, role: string, content: string, task: string | null, title: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("history_append", { convId, role, content, task, title }, options),
 	historyList: (options?: InvokeOptions) => __TAURI_INVOKE<ConvSummary[]>("history_list", undefined, options),
 	historyLoad: (convId: number, options?: InvokeOptions) => __TAURI_INVOKE<Msg_Serialize[]>("history_load", { convId }, options),
 	historyDelete: (convId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("history_delete", { convId }, options),

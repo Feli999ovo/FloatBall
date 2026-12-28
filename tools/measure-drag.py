@@ -86,46 +86,6 @@ def rest(series):
     return sum(v) / len(v)
 
 
-def scale_of(tr):
-    """玻璃 transform 字符串里总的 scaleX / scaleY（落定晃动 × 速度拉伸）：
-    原型 .x-glass「translate() scale(a,b) translate() rotate() scale(c,d) rotate()」，
-    本程序 .jelly 同样的写法（src/app/jelly.js render），两边都只有沿运动方向（这里是水平）的拉伸"""
-    import re
-
-    sx = sy = 1.0
-    for m in re.finditer(r"scale\(([-\d.e]+),\s*([-\d.e]+)\)", tr or ""):
-        sx *= float(m.group(1))
-        sy *= float(m.group(2))
-    return sx, sy
-
-
-def computed(win, proto):
-    """网页实际画的拉伸（Windows：drag-transform.json，录制时经调试端口每帧读 .jelly 的 transform；
-    原型：probe.csv 每个虚拟帧 .x-glass 的 transform），以松手对齐（Windows：网页处理 pointerup 的时刻；
-    原型：派发 pointerup 的那一帧，虚拟时钟没有输入延迟）。返回 [(松手后毫秒, 原型, Windows)] 和两边的最低点"""
-    import json
-
-    path = os.path.join(win, "drag-transform.json")
-    if not os.path.exists(path):
-        return None
-    d = json.load(open(path, encoding="utf-8-sig"))
-    up = next(e[1] for e in d["ev"] if e[0] == "pointerup")
-    ws = [(t - up, (lambda a: a[0] / a[1])(scale_of(tr))) for t, tr in d["s"]]
-    probe = rows(os.path.join(proto, "probe.csv"))
-    frame = 1000 / 60
-    # 原型的 pointerup 在第一个 ≥ 540ms 的虚拟帧派发（probe.csv 的 ms 是这一帧的上一帧时刻）
-    up_p = next(float(r["ms"]) + frame for r in probe if float(r["ms"]) + frame >= 540 - 1e-6)
-    ps = [(float(r["ms"]) + frame - up_p, float(r["scale_x"]) / float(r["scale_y"])) for r in probe]
-    out = []
-    for rel in [-167, -133, -100, -67, -33, 0, 33, 67, 100, 117, 133, 150, 167, 200, 267, 333, 400]:
-        out.append((rel, interp(ps, rel), interp(ws, rel)))
-    after_p = [v for t, v in ps if 0 < t < 400]
-    after_w = [v for t, v in ws if 0 < t < 400]
-    before_p = [v for t, v in ps if -300 < t <= 0]
-    before_w = [v for t, v in ws if -300 < t <= 0]
-    return out, (max(before_p), max(before_w)), (min(after_p), min(after_w)), d["ev"]
-
-
 def main():
     win, proto = sys.argv[1], sys.argv[2]
     out = sys.argv[3] if len(sys.argv) > 3 else None
@@ -164,17 +124,6 @@ def main():
         wm = min(after, key=lambda t: t[4] or 9)
         print(f"峰值（帧）：原型 {pk[3]:.3f} @ {pk[0]}ms，Windows {wk[4]:.3f} @ {wk[0]}ms")
         print(f"回弹最低（帧）：原型 {pm[3]:.3f} @ {pm[0]}ms，Windows {wm[4]:.3f} @ {wm[0]}ms，差 {wm[4] - pm[3]:+.3f}")
-
-    # 网页实际画的拉伸（读 transform，没有帧量的误差）
-    c = computed(win, proto)
-    if c:
-        table, peak, low, ev = c
-        print("网页实际画的拉伸比 sx/sy（以松手对齐）：松手后 ms, 原型, Windows, 差")
-        for rel, a, b in table:
-            print(f"{rel:+d},{a:.3f},{b:.3f},{b - a:+.3f}" if a and b else f"{rel:+d},{a},{b}")
-        print(f"拉伸峰值（计算）：原型 {peak[0]:.3f}，Windows {peak[1]:.3f}，差 {peak[1] - peak[0]:+.3f}")
-        print(f"松手回弹最低（计算）：原型 {low[0]:.3f}，Windows {low[1]:.3f}，差 {low[1] - low[0]:+.3f}")
-        print(f"网页收到的指针事件（performance.now, timeStamp）：{ev}")
 
     # 二、起步与悬停滑出的时刻：Windows 用 winmoves.csv（窗口每次挪动，1ms 精度；没有就用 frames.csv），原型用 probe.csv
     def first_move(win_dir, proto_dir, after, label):

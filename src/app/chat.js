@@ -14,6 +14,7 @@ import { $, ask, Channel, invoke, mutable, S } from "./state.js";
 import { pendingCards, renderTasks, syncPending } from "./tasks.js";
 import { fmtCny, handoffRow, teamRow } from "./team.js";
 import { vcSpeak } from "./voice-finish.js";
+import { showCard } from "./window.js";
 
 export let chatSeq;
 
@@ -69,6 +70,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
   };
   const addPending = (ev, card, desc) => {
     pendingCards.set(ev.ask, { conv, card, desc, call: ev.call });
+    if (S.open && conv === S.conv) showCard(); // 只开了胶囊时有等你确认的事：卡片出来
     syncPending();
     mood("wait");
   };
@@ -188,7 +190,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
         b.className = "ho-hint";
         b.textContent = "交给终端";
         b.onclick = () => {
-          goConv(conv);
+          goConv(conv, false); // 光标交给面板，不让输入框随后抢走
           hoOpen();
         };
         meta.appendChild(b);

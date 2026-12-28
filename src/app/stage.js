@@ -1,6 +1,6 @@
 // The native host is a viewport. The old small-window and card layouts are virtual
 // boxes inside it. Screen origins below always mean the *client* origin, not the ball.
-import { progress, resetMorph } from "./morph.js";
+import { resetMorph } from "./morph.js";
 import { $, appWin, body, invoke, listen, mutable, orb, S } from "./state.js";
 
 export let host = null;
@@ -97,20 +97,27 @@ export function measure() {
   const jelly = shape($("#orb .jelly"), 999, 3);
   visible.push(jelly, shape(orb, 999, orb.matches(".s-feed,.gulp,.eat") ? ball[2] * 0.65 : 6));
   let card = null;
-  if (body.classList.contains("big") && progress > 0) {
-    const bar = shape($("#bar"), 999);
+  if (body.classList.contains("big")) {
+    // 胶囊条：#bar 和 .cap 的并集（形变前半段 .cap 比 #bar 宽、照原型高 74），留 8 给弹簧过冲和落定晃动
+    const a = $("#bar").getBoundingClientRect(),
+      c = $("#bar .cap").getBoundingClientRect(),
+      l = Math.min(a.left, c.left),
+      t = Math.min(a.top, c.top),
+      w = Math.max(a.right, c.right) - l,
+      h = Math.max(a.bottom, c.bottom) - t,
+      m = 8;
+    const bar = [l - m, t - m, w + 2 * m, h + 2 * m, Math.min(w, h) / 2 + m];
     visible.push(bar);
     hit.push(bar);
     if (S.open) targets.push(bar);
-    card = shape($("#card"), 22);
-    const hidden = card[3] * (1 - progress);
-    if (body.classList.contains("flip-y")) card[1] += hidden;
-    card[3] -= hidden;
-    card[4] = Math.min(card[4], card[3] / 2);
-    if (card[3] >= 1) {
-      hit.push(card);
-      visible.push(card);
-    } else card = null;
+    // 卡片照原型只在有内容时出来（body.card，window.js 的 showCard）；只有胶囊时其余透明处点击穿透
+    if (body.classList.contains("card")) {
+      card = shape($("#card"), 22);
+      if (card[2] >= 1 && card[3] >= 1) {
+        hit.push(card);
+        visible.push(card);
+      } else card = null;
+    }
   }
   for (const el of document.querySelectorAll(
     "#peek.on,.x-hvq.on .x-hvb,#hvTip.on,#vcBub.on,#vcRip.on i,#feedCard.on,#toast.on",
@@ -134,13 +141,25 @@ function reset() {
   resize?.disconnect();
   cancelAnimationFrame(raf);
   resetMorph();
-  body.classList.remove("stage", "big", "flip-x", "flip-y", "resizing", "hovering", "peeking", "feeding", "voicing");
+  body.classList.remove(
+    "stage",
+    "big",
+    "card",
+    "flip-x",
+    "flip-y",
+    "resizing",
+    "hovering",
+    "peeking",
+    "feeding",
+    "voicing",
+  );
   body.style.removeProperty("--dead");
   body.classList.add("collapsed");
   $("#app").style.padding = "";
   $("#bar").style.removeProperty("left");
   $("#card").style.height = "";
   S.open = false;
+  S.card = false;
   S.redock = 0;
   sync();
 }
@@ -164,10 +183,20 @@ export function paint() {
   if (key === lastKey) return writing;
   lastKey = key;
   pending = { ...frame, frame: ++serial };
-  if (!writing)
-    writing = flush().finally(() => {
+  return write();
+}
+
+// 写完最后一帧到放开 writing 之间隔着一次微任务：这期间新排的一帧不能落下（形变每帧都在写，落下的那帧可能就是收起后的最后一帧）
+function write() {
+  if (writing) return writing;
+  writing = (async () => {
+    try {
+      await flush();
+    } finally {
       writing = null;
-    });
+    }
+    if (pending && host) await write();
+  })();
   return writing;
 }
 

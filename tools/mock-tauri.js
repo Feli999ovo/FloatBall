@@ -257,6 +257,11 @@
         st.skillsBd = null;
         return b;
       }
+      case "skills_take_open": {
+        const o = st.skillsOpen !== false;
+        st.skillsOpen = false;
+        return o;
+      }
       case "skill_try":
         st.skillTry = a.name;
         return null;
@@ -703,7 +708,19 @@
         if (st.historyAppendDelay) await new Promise((r) => setTimeout(r, st.historyAppendDelay));
         let c = st.convs.find((c) => c.id === a.convId);
         if (!c) {
-          c = { id: st.nextId++, title: a.content.slice(0, 24), updated: Date.now(), msgs: [] };
+          const title = /\P{White_Space}/u.test(a.title ?? "")
+            ? a.title
+            : a.content
+                .split(/\p{White_Space}+/u)
+                .filter(Boolean)
+                .join(" ");
+          const chars = Array.from(title);
+          c = {
+            id: st.nextId++,
+            title: chars.length > 16 ? `${chars.slice(0, 16).join("")}…` : title || "新对话",
+            updated: Date.now(),
+            msgs: [],
+          };
           st.convs.unshift(c);
         }
         c.msgs.push({ role: a.role, content: a.content, task: a.task ?? null });
@@ -784,6 +801,8 @@
           return true;
         }
         if (st.host) return false;
+        // __mock.hitLag：「藏」（0/1）要过这么久才在程序里生效（主线程被占住时几个调用攒着一起到，先发的可能后落地）
+        if (st.hitLag && a.strip[0] === 0 && a.strip[1] === 1) await new Promise((r) => setTimeout(r, st.hitLag));
         st.hitRegion = { top: a.strip[0], bottom: a.strip[1] };
         (st.hitRegionLog ||= []).push(st.hitRegion);
         return true;
@@ -1281,12 +1300,23 @@
     outerPosition: async () => ({ x: st.pos.x * 2, y: st.pos.y * 2 }),
     outerSize: async () => ({ width: st.size.w * 2, height: st.size.h * 2 }),
     scaleFactor: async () => 2,
+    // __mock.winDelay：模拟真窗口改大小 / 位置要过一会儿才生效（毫秒）；__mock.winHang：设着就一直不返回，去掉后才返回（程序主线程被占住）
     setSize: async (s) => {
+      if (st.winHang)
+        await new Promise((r) => {
+          const t = setInterval(() => st.winHang || (clearInterval(t), r()), 20);
+        });
+      if (st.winDelay) await new Promise((r) => setTimeout(r, st.winDelay));
       st.resizeCount = (st.resizeCount || 0) + 1;
       st.size = { w: s.width, h: s.height };
       if (window.__resize) await window.__resize(s.width, s.height);
     },
     setPosition: async (p) => {
+      if (st.winHang)
+        await new Promise((r) => {
+          const t = setInterval(() => st.winHang || (clearInterval(t), r()), 20);
+        });
+      if (st.winDelay) await new Promise((r) => setTimeout(r, st.winDelay));
       st.pos = p.phys ? { x: p.x / 2, y: p.y / 2 } : { x: p.x, y: p.y };
       (st.posLog ||= []).push(st.pos);
     },
@@ -1294,6 +1324,10 @@
       st.focused = true;
     },
     isVisible: async () => st.visible !== false,
+    hide: async () => {
+      st.visible = false;
+      st.hidden = (st.hidden || 0) + 1;
+    },
     show: async () => {
       st.visible = true;
       st.shown = (st.shown || 0) + 1;
