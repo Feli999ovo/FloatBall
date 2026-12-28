@@ -85,9 +85,10 @@ pub fn history_append(
     role: String,
     content: String,
     task: Option<String>,
+    title: Option<String>,
 ) -> Result<i64, String> {
     let id = with_store(&state, |s| {
-        s.append(conv_id, &role, &content, task.as_deref())
+        s.append_with_title(conv_id, &role, &content, task.as_deref(), title.as_deref())
     })?;
     // 这一轮改过的文件归到这个对话：重启后打开历史对话还能撤回；删掉对话时一起删掉
     if let Some(task) = &task {

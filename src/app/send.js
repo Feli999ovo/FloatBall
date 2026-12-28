@@ -4,7 +4,7 @@ import { run } from "./chat.js";
 import { addUserBubble, askHistory, saveMsg, scrollEnd } from "./conversation.js";
 import { autosize } from "./input.js";
 import { buildContent, historyText } from "./receipt.js";
-import { $, ask, invoke, mutable, S } from "./state.js";
+import { $, ask, chatTitle, invoke, mutable, S } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
 
@@ -42,7 +42,6 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
   const shown = shared ? [...attach, shared] : attach;
   addUserBubble(text, shown, conv);
   conv.msgs.push({ role: "user", content: buildContent(text, attach) });
-  saveMsg(conv, "user", historyText(text, shown)).catch(() => {});
   if (!temporary && !conv.tmp && !conv.tmpChanging && text) {
     askHistory.unshift(text);
     askHistory.length = Math.min(askHistory.length, 50);
@@ -51,10 +50,14 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
       localStorage.setItem("fb.askHistory", JSON.stringify(askHistory));
     } catch {}
   }
-  if (conv.msgs.length === 1) {
-    conv.title = text.slice(0, 24) || attach.find((a) => a.label)?.label || "截图提问";
+  const first = conv.msgs.length === 1;
+  if (first) {
+    // 原型 syncChat：第一条是截图消息时标题用它的 um.title（「截图 宽×高」/ 窗口标题），提问文字不进标题
+    const shot = attach.find((a) => a.label);
+    conv.title = chatTitle(shot?.head || shot?.label || text) || "截图提问";
     if (conv === S.conv) $("#title").textContent = conv.title;
   }
+  saveMsg(conv, "user", historyText(text, shown), null, first ? conv.title : null).catch(() => {});
   run(shared ? buildContent(text, shown) : undefined, conv, plan, [], null, onDone);
 }
 
