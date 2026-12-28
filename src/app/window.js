@@ -401,6 +401,7 @@ async function changeStage(open, view, from) {
     body.classList.remove("big", "flip-x", "flip-y");
     $("#card").style.height = "";
     stage.small(S.anchor);
+    restMood();
     syncHover();
     lensSoon();
     if (S.redock) {
@@ -501,6 +502,12 @@ export async function expand(view, from) {
   }
 }
 
+// 收起后眼睛回待机：只收掉「聆听」「好奇」这种跟着展开 / 悬停来的表情；
+// 出错、完成等带计时的表情（mood(name, ms)）留着，到点自己回 idle，不能被收起盖掉（审计 s14）
+function restMood() {
+  if (/\bs-(listen|curious)\b/.test(orb.className)) mood("idle");
+}
+
 export async function collapse() {
   if (stage.host && S.open) return changeStage(false);
   if (!S.open || mutable.morphing) return;
@@ -516,7 +523,7 @@ export async function collapse() {
       body.classList.remove("flip-x", "flip-y", "big"),
     );
     $("#card").style.height = "";
-    if (!S.busy) mood("idle");
+    restMood();
   } finally {
     mutable.morphing = false;
   }
