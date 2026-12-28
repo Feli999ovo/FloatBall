@@ -636,6 +636,77 @@ pub fn window_blacked_out(img: &image::RgbaImage, win: Rect) -> bool {
     n > 0
 }
 
+/// 用一张干净的旧截图（只有桌面，窗口当时不进截图）补上新截图里窗口盖住的那几块，这样不用再把窗口设成「不进截图」，
+/// 别人的录屏 / 共享屏幕里小球不会闪没一下。plain、rect 是新截的图和它的区域，masks 是新图里窗口的矩形。
+/// 只有这几种情况才补：旧图每像素对应的屏幕大小和新图一样、旧图盖住全部窗口矩形、窗口四周 band 像素宽的一圈
+/// （新图里看得见的桌面）和旧图比变了的（任一通道差 > tol）不到 area —— 窗口挪过来、视频贴着球放都会过不了这一关，返回空，照旧藏窗口重截
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub fn fill_from_clean(
+    plain: &image::RgbaImage,
+    rect: Rect,
+    masks: &[Rect],
+    clean: &image::RgbaImage,
+    clean_rect: Rect,
+    band: u32,
+    tol: u8,
+    area: f64,
+) -> Option<image::RgbaImage> {
+    let kx = plain.width() as f64 / rect.w.max(1) as f64;
+    let ky = plain.height() as f64 / rect.h.max(1) as f64;
+    let cx = clean.width() as f64 / clean_rect.w.max(1) as f64;
+    let cy = clean.height() as f64 / clean_rect.h.max(1) as f64;
+    if (kx - cx).abs() > 0.01 || (ky - cy).abs() > 0.01 {
+        return None;
+    }
+    let dx = ((rect.x as i64 - clean_rect.x as i64) as f64 * kx).round() as i64;
+    let dy = ((rect.y as i64 - clean_rect.y as i64) as f64 * ky).round() as i64;
+    let (cw, ch) = (clean.width() as i64, clean.height() as i64);
+    let old = |x: u32, y: u32| {
+        let (u, v) = (x as i64 + dx, y as i64 + dy);
+        if u >= 0 && v >= 0 && u < cw && v < ch {
+            Some(*clean.get_pixel(u as u32, v as u32))
+        } else {
+            None
+        }
+    };
+    let b = band as i32;
+    let ring: Vec<Rect> = masks
+        .iter()
+        .map(|m| Rect {
+            x: m.x - b,
+            y: m.y - b,
+            w: m.w + 2 * band,
+            h: m.h + 2 * band,
+        })
+        .collect();
+    let mut out = plain.clone();
+    let (mut changed, mut n) = (0u64, 0u64);
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        let (xi, yi) = (x as i32, y as i32);
+        if masks.iter().any(|r| r.contains(xi, yi)) {
+            *p = old(x, y)?;
+        } else if ring.iter().any(|r| r.contains(xi, yi)) {
+            let q = old(x, y)?;
+            n += 1;
+            let d = p.0[..3]
+                .iter()
+                .zip(&q.0[..3])
+                .map(|(u, v)| u.abs_diff(*v))
+                .max()
+                .unwrap_or(0);
+            if d > tol {
+                changed += 1;
+            }
+        }
+    }
+    if n >= 64 && (changed as f64) < area * n as f64 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
 /// 两张同样大小的截图在窗口那块的平均差（0–255），探测排除自身要等多久时用
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub fn window_diff(a: &image::RgbaImage, b: &image::RgbaImage, win: Rect) -> f64 {
@@ -1090,6 +1161,65 @@ mod tests {
 
     fn solid(w: u32, h: u32, c: [u8; 4]) -> image::RgbaImage {
         image::RgbaImage::from_pixel(w, h, image::Rgba(c))
+    }
+
+    #[test]
+    fn fill_from_clean_patches_window_without_hiding() {
+        // 新图 40×40：四周桌面灰 100，窗口那块（10..30）是小球的白；旧图更大、整块是桌面灰 100、窗口位置画个记号 50
+        let mut plain = solid(40, 40, [100, 100, 100, 255]);
+        for y in 10..30 {
+            for x in 10..30 {
+                plain.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let rect = Rect {
+            x: 200,
+            y: 300,
+            w: 40,
+            h: 40,
+        };
+        let mask = Rect {
+            x: 10,
+            y: 10,
+            w: 20,
+            h: 20,
+        };
+        let mut clean = solid(80, 80, [100, 100, 100, 255]);
+        // 屏幕 (210, 310) = 新图 (10, 10)
+        clean.put_pixel(30, 30, image::Rgba([50, 50, 50, 255]));
+        let clean_rect = Rect {
+            x: 180,
+            y: 280,
+            w: 80,
+            h: 80,
+        };
+        let out = fill_from_clean(&plain, rect, &[mask], &clean, clean_rect, 6, 16, 0.05).unwrap();
+        assert_eq!(out.get_pixel(10, 10).0, [50, 50, 50, 255]);
+        assert_eq!(out.get_pixel(20, 20).0, [100, 100, 100, 255]);
+        assert_eq!(out.get_pixel(0, 0).0, [100, 100, 100, 255]);
+        // 窗口四周那圈变了（别的窗口挪过来）：不补
+        let mut moved = plain.clone();
+        for y in 4..36 {
+            for x in 4..10 {
+                moved.put_pixel(x, y, image::Rgba([10, 200, 10, 255]));
+            }
+        }
+        assert!(fill_from_clean(&moved, rect, &[mask], &clean, clean_rect, 6, 16, 0.05).is_none());
+        // 圈外远处变了（视频在角上放）：照样补
+        let mut far = plain.clone();
+        far.put_pixel(0, 0, image::Rgba([0, 0, 0, 255]));
+        assert!(fill_from_clean(&far, rect, &[mask], &clean, clean_rect, 6, 16, 0.05).is_some());
+        // 旧图没盖住窗口：不补
+        let small = Rect {
+            x: 215,
+            y: 280,
+            w: 80,
+            h: 80,
+        };
+        assert!(fill_from_clean(&plain, rect, &[mask], &clean, small, 6, 16, 0.05).is_none());
+        // 每像素对应的屏幕大小不一样（一张 2 倍图）：不补
+        let big = solid(160, 160, [100, 100, 100, 255]);
+        assert!(fill_from_clean(&plain, rect, &[mask], &big, clean_rect, 6, 16, 0.05).is_none());
     }
 
     #[test]

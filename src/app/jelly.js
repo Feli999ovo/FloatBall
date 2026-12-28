@@ -81,6 +81,29 @@ export function jellyRelease(settled) {
   kick();
 }
 
+// 展开 / 收起走到头时的落定晃动（原型形变时间轴走完后 settle()）
+export function jellyWobble() {
+  if (calm()) return;
+  wob = performance.now();
+  kick();
+}
+
+// 展开 / 收起的那一下（原型 expand() 里 sv += 0.06、collapse() 里 sv += 0.07，ang = 0）：
+// 弹簧被横向踢一下，和形变时间轴的压扁叠在一起 —— 约 50–80ms 到峰值，250ms 内弹回
+export function jellyKick(dv) {
+  if (calm()) return;
+  ang = 0;
+  sv += dv;
+  const fresh = !raf;
+  kick();
+  // 原型的动画循环每帧走一步，点下去的下一帧就有这一下；这里按 60Hz 攒步，刚起的循环第一帧常攒不满一步，
+  // 弹簧要晚一帧（真机录制和原型并排时看得出）：先记上一步，第一帧就走
+  if (fresh) last -= STEP;
+}
+
+// 这一刻弹簧的形变量（胶囊跟着压，见 morph.js）
+export const jellyNow = () => st;
+
 export function jellyState() {
   return { st, sv, ang, hx, hy, wob, drag: !!drag, steps, firstSt: drag ? drag.firstSt : 0 };
 }

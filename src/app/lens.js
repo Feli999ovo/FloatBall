@@ -282,12 +282,33 @@ function decode(url, rect) {
 
 let orbCv,
   capCv,
-  drawQ = 0;
+  drawQ = 0,
+  core = null; // 形变途中的材质参数（原型 coreK，球 1 → 胶囊 0），null = 不在形变里
 const draw = () => {
   drawQ = 0;
+  if (core !== null) {
+    if (orbCv && core.xf < 1) renderOrb(orbCv, core.k);
+    if (capCv && core.xf > 0) renderCap(capCv, core.k);
+    return;
+  }
   if (orbCv && !S.open) renderOrb(orbCv, 1);
   if (capCv && S.open) renderCap(capCv, 0);
 };
+
+// 展开 / 收起形变（morph.js）每帧报来 coreK 和胶囊淡入量 xf：照原型球和胶囊都按同一个 coreK 画（球拉伸时由暗心渐清）。
+// 逐像素重画不便宜，k 按 0.05 取整，一次形变最多重画二十来次；k = null 形变结束，回到球 1 / 胶囊 0
+export function lensCore(k, xf = 0) {
+  if (k === null) {
+    if (core === null) return;
+    core = null;
+    draw();
+    return;
+  }
+  const q = Math.round(k * 20) / 20,
+    was = core;
+  core = { k: q, xf };
+  if (!was || was.k !== q || was.xf > 0 !== xf > 0 || was.xf < 1 !== xf < 1) draw();
+}
 // 拖动中：用最后一张底图加上窗口的偏移，一帧最多画一次
 const drawSoon = () => {
   if (!drawQ) drawQ = requestAnimationFrame(draw);
@@ -356,17 +377,22 @@ export async function refreshLens(force) {
 
 let soonT = 0;
 // 停稳（settle）、收起（collapse）之后：等吸边动画停下再强制截一次
-export function lensSoon(ms = 150) {
+export function lensSoon(ms = 150, force = true) {
   clearTimeout(soonT);
-  soonT = setTimeout(() => refreshLens(true), ms);
+  soonT = setTimeout(() => refreshLens(force), ms);
 }
 
 // 胶囊的底图：展开前截胶囊将要盖住的那一条（r 是桌面上的逻辑像素，k 是缩放），和小球一样用 lens_backdrop：
 // 窗口临时不进截图，截到的是清晰的桌面，原型的胶囊就是这样透出壁纸再折射。拿不到返回空
+// 上一次胶囊底图截的哪块（物理像素）、它的指纹：同一块、桌面没变就不再截（不用把窗口设成不进截图，别人的录屏里小球不闪），
+// 这时返回 { same: true }，接着用手上那张
+let capShot = null;
 export async function grabCapLens(r, k) {
   try {
     const ball = stage.host && stage.screenBall();
     const [p, sz] = ball ? [ball, ball] : await Promise.all([appWin.outerPosition(), appWin.outerSize()]);
+    const rect = [r.x, r.y, r.w, r.h].map((v) => Math.round(v * k)).join(),
+      known = capShot && capShot.rect === rect && capBd ? capShot.sig : null;
     const shot = invoke("lens_backdrop", {
       x: Math.round(r.x * k),
       y: Math.round(r.y * k),
@@ -376,10 +402,12 @@ export async function grabCapLens(r, k) {
       wy: p.y,
       ww: sz.width,
       wh: sz.height,
-      knownSig: null,
+      knownSig: known,
     }).catch(() => null);
     // 平常 100ms 左右；截屏提问正占着截图锁之类的情况别让展开干等
     const res = await Promise.race([shot, new Promise((ok) => setTimeout(() => ok(null), 500))]);
+    if (res && !res.url && known !== null && res.sig === known) return { same: true };
+    if (res && res.url) capShot = { rect, sig: res.sig };
     return res && res.url ? res : null;
   } catch (_) {
     return null;

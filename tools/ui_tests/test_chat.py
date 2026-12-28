@@ -262,7 +262,10 @@ async def test_chat(orb_page):
 
     # 7 截屏提问：菜单 / 快捷键先收成小球、交给选区窗口（grab_start，不再直接整屏 capture_screen）；
     #   选好「问问它」后截图小卡摆在对话里等你写问题，发出时带上图片
-    await pg.evaluate("__emit('menu','capture')"); await pg.wait_for_timeout(700)  # 胶囊里不再有截屏按钮（照原型），走菜单/快捷键
+    await pg.evaluate("__emit('menu','capture')")  # 胶囊里不再有截屏按钮（照原型），走菜单/快捷键
+    # 先照原型的形变倒放收成小球（约 600ms）再换回小球窗口，之后才开选区：等它开，不按固定 700ms 卡点
+    await pg.wait_for_function("(__mock.grabStarted || 0) >= 1", timeout=3000)
+    await pg.wait_for_timeout(100)
     m = await pg.evaluate("__mock")
     check(m.get("grabStarted") == 1 and "capture_screen" not in m["calls"], f"截屏提问打开选区窗口，不直接截整屏 {m.get('grabStarted')}")
     check(not await pg.evaluate("S.open"), "截屏前先收成小球（原型 grabPrep），球留在遮罩下面")

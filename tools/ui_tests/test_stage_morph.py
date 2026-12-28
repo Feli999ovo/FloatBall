@@ -20,17 +20,22 @@ async def test_reversible_reveal_and_reduced_motion(stage_page):
     result = await pg.evaluate('''async () => {
       const stage = await import('./app/stage.js'), morph = await import('./app/morph.js');
       const initial = stage.screenBall(), host = __mock.host, writes = __mock.resizeCount;
-      let frames = 0, blank = 0, offset = 0, raf;
+      // 照原型：往左长（flip-x）时胶囊以右端为锚，小球跟着胶囊左端走；往右长时小球不动。竖直方向始终不动
+      let frames = 0, blank = 0, offset = 0, dy = 0, drift = 0, raf;
       const sample = () => {
         const p = stage.screenBall();
         const opacity = s => Number(getComputedStyle(document.querySelector(s)).opacity);
         frames++;
         if (!opacity('#app') || (!opacity('#orb .glass') && !opacity('.cap') && !opacity('#card'))) blank++;
-        offset = Math.max(offset, Math.abs(p.x - initial.x), Math.abs(p.y - initial.y));
+        offset = Math.max(offset, Math.abs(p.x - initial.x));
+        dy = Math.max(dy, Math.abs(p.y - initial.y));
+        // 小球左边和胶囊（#bar）左边对齐：小球在胶囊左端
+        const o = orb.getBoundingClientRect(), b = document.querySelector('#bar').getBoundingClientRect();
+        drift = Math.max(drift, Math.abs(o.left - b.left));
         raf = requestAnimationFrame(sample);
       };
       sample();
-      await expand();
+      await expand('chat');
       const opened = __mock.layout;
       const closing = collapse();
       await new Promise(requestAnimationFrame);
@@ -40,13 +45,18 @@ async def test_reversible_reveal_and_reduced_motion(stage_page):
       const after = morph.progress;
       await Promise.all([closing, opening]);
       cancelAnimationFrame(raf);
-      return {initial, frames, blank, offset, before, after, card: opened.card,
+      const flip = document.body.classList.contains('flip-x'),
+        o = orb.getBoundingClientRect(), c = document.querySelector('#bar .cap').getBoundingClientRect();
+      return {initial, frames, blank, offset, dy, drift, flip, eyeLeft: o.left - c.left, before, after, card: opened.card,
         same: __mock.host === host && __mock.resizeCount === writes,
         size: [innerWidth, innerHeight], open: S.open && !morphing && morph.progress === 1,
         strip: !!__mock.hitRegion, frameAdvanced: __mock.layout.frame > opened.frame};
     }''')
     assert result['initial'] == {'x': 2600, 'y': 760, 'width': 192, 'height': 192}
-    assert result['frames'] > 1 and result['blank'] == 0 and result['offset'] <= 1
+    assert result['frames'] > 1 and result['blank'] == 0 and result['dy'] <= 1 and result['drift'] <= 1
+    # 小球在屏幕右半边：往左长，小球跟着胶囊左端最远走到「胶囊宽 − 球宽」（物理像素 ×2，含弹簧过冲）
+    assert result['flip'] and 2 * (288 - 72) - 2 <= result['offset'] <= 2 * 288 * 1.06
+    assert abs(result['eyeLeft']) <= 1, result
     assert result['before'] == result['after'] and result['open']
     assert result['same'] and result['size'] == [856, 728] and result['card'][2] == 340
     assert not result['strip'] and result['frameAdvanced']
@@ -56,6 +66,8 @@ async def test_reversible_reveal_and_reduced_motion(stage_page):
     await pg.keyboard.press('Escape')
     await pg.wait_for_function('!S.open && !morphing && !__mock.layout.card')
     assert await pg.evaluate('document.activeElement === orb && __mock.layout.hit.length === 1')
+    # 收起后回到原位（胶囊右端）
+    assert await pg.evaluate("(async () => (await import('./app/stage.js')).screenBall())()") == result['initial']
     assert await pg.evaluate('''async () => {
       const morph = await import('./app/morph.js');
       const p = expand();
@@ -88,7 +100,10 @@ async def test_reduced_motion_first_and_rapid_frames_match_host(stage_page):
       frames.push(read());
       return frames;
     }''')
-    assert frames == [[2696, 856, 2696, 856]] * 6
+    # 程序记的小球和页面上的小球每一帧都在同一处；收起时回原位，展开时照原型在胶囊左端（往左长：左移「胶囊宽 − 球宽」）
+    assert all(f[:2] == f[2:] for f in frames), frames
+    assert frames[0] == frames[2] == frames[4] == frames[5] == [2696, 856, 2696, 856], frames
+    assert frames[1] == frames[3] == [2696 - 2 * (288 - 72), 856] * 2, frames
 
 
 async def test_negative_monitor_stale_frames_lens_and_grab(stage_page):
@@ -200,3 +215,38 @@ async def test_share_excludes_both_masks_then_observes_uncovered_cells(stage_pag
     await pg.wait_for_function('!!__mock.sharedTarget', timeout=10000)
     assert await pg.evaluate('__mock.sharedTarget') == {'kind': 'screen', 'id': 3}
     assert await pg.evaluate('__mock.calls.filter(c => c === "capture_shared").length') == 1
+
+
+async def test_drag_open_capsule_keeps_orb_at_left_end(stage_page):
+    """照原型往左长时小球在胶囊左端：展开着拖动，小球跟着光标、始终在胶囊左端，收起回到胶囊右端那一处；拖过屏幕中线换边也不跳"""
+    pg, _ = stage_page
+    r = await pg.evaluate('''async () => {
+      const stage = await import('./app/stage.js'), win = await import('./app/window.js');
+      await expand('chat');
+      const s = __mock.host.scale, at = () => stage.screenBall(), out = [];
+      const left = () => { const o = orb.getBoundingClientRect(), b = document.querySelector('#bar').getBoundingClientRect(); return Math.abs(o.left - b.left); };
+      // 先往左拖一点（还在右边，照旧往左长）；再拖到屏幕最左边（往左长放不下了：换成往右长，小球仍在左端、不跳）
+      for (const dx of [-200, null]) {
+        const b = at(), c = [dx === null ? 200 : b.x + b.width / 2 + dx, b.y + b.height / 2 + 40];
+        __emit('stage:drag', c);
+        await stage.settled();
+        await new Promise(requestAnimationFrame);
+        S.userMoved = true;
+        await win.settle();
+        const n = at();
+        out.push({dx, flip: document.body.classList.contains('flip-x'), center: [n.x + n.width / 2, n.y + n.height / 2], want: c,
+                  anchor: {...S.anchor}, ball: stage.ballPos(), left: left()});
+      }
+      await collapse();
+      await stage.settled();
+      const end = at();
+      return {out, end, anchor: S.anchor, s};
+    }''')
+    for o in r['out']:
+        assert abs(o['center'][0] - o['want'][0]) <= 1 and abs(o['center'][1] - o['want'][1]) <= 1, o
+        assert o['left'] <= 1, o
+        off = 288 - 72 if o['flip'] else 0
+        assert abs(o['anchor']['x'] - (o['ball']['x'] + off)) <= 1 and abs(o['anchor']['y'] - o['ball']['y']) <= 1, o
+    assert r['out'][0]['flip'] and not r['out'][1]['flip'], r['out']
+    s = r['s']
+    assert abs(r['end']['x'] - r['anchor']['x'] * s) <= 1 and abs(r['end']['y'] - r['anchor']['y'] * s) <= 1, r

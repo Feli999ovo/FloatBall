@@ -3,6 +3,7 @@ import { openSettings } from "./appearance.js";
 import { askHistory } from "./conversation.js";
 import { send } from "./send.js";
 import { $, ask, mutable, S } from "./state.js";
+import { collapse } from "./window.js";
 
 export function autosize() {
   ask.style.height = "auto";
@@ -19,6 +20,13 @@ export function initInput() {
     if (e.isComposing) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      // 照原型（ask 的 keydown）：什么都没写就回车 = 收起；有附件、正在发送时不收
+      if (!ask.value.trim() && !S.attach.length && !S.sending) {
+        ask.value = "";
+        autosize();
+        if (S.open) collapse();
+        return;
+      }
       send();
       return;
     }
