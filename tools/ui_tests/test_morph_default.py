@@ -47,6 +47,23 @@ async def morph_page(request, orb_page):
     check(not errors, f"没有前端报错 {errors}")
 
 
+async def sample_cap_geom(pg):
+    """等随机眨眼及回弹过渡结束，同一帧取样，避免再次眨眼。"""
+    snapshot = await pg.wait_for_function(
+        f"""() => {{
+            const face = document.querySelector('#face'), eyes = [...document.querySelectorAll('#orb .eye')];
+            if (!face || face.classList.contains('blink') || eyes.length !== 2) return false;
+            if (!eyes.every(eye => eye.getAnimations().every(a => a.playState === 'finished'))) return false;
+            return {CAP_GEOM};
+        }}""",
+        timeout=1000,
+    )
+    try:
+        return await snapshot.json_value()
+    finally:
+        await snapshot.dispose()
+
+
 async def capsule_hit(pg, mode):
     """只有胶囊时收鼠标的区域：(高, 宽 or None, 有没有卡片)"""
     if mode == "stage":
@@ -106,7 +123,7 @@ async def test_timeline_capsule_only(morph_page):
     st = await pg.evaluate("[document.activeElement.id, orb.className.match(/s-\\w+/)[0], document.body.classList.contains('morph')]")
     check(st == ["ask", "s-idle", False], f"[{mode}] 展开后输入框聚焦、眼睛待机、交给 CSS 终态 {st}")
     await pg.wait_for_timeout(500)
-    cg = await pg.evaluate(CAP_GEOM)
+    cg = await sample_cap_geom(pg)
     ex = 37  # 照原型：两条路径、往哪边长，眼睛都在胶囊左端圆帽中心
     check(abs(cg["cap"][2] - 288) < 0.6 and abs(cg["cap"][3] - 74) < 0.6 and abs(cg["capCy"] - cg["orbCy"]) < 0.6, f"[{mode}] 胶囊 288×74、和小球同一条中线 {cg}")
     check(all(abs(a - 8) < 0.3 and abs(b - 18) < 0.3 for a, b in cg["eyes"]) and abs(cg["eyeCx"] - ex) < 0.8 and abs(cg["eyeCy"] - cg["capCy"]) < 0.8,
@@ -227,7 +244,7 @@ async def test_capsule_fixed_any_orb_size(morph_page, size):
     await pg.evaluate(f"Object.assign(__mock.cfg, {{ orb_size: {size} }}); __emit('config')")
     await pg.wait_for_timeout(500)
     await pg.evaluate("expand('chat')"); await pg.wait_for_timeout(1700)
-    cg = await pg.evaluate(CAP_GEOM)
+    cg = await sample_cap_geom(pg)
     ex = 37  # 照原型：两条路径、往哪边长，眼睛都在胶囊左端圆帽中心
     check(abs(cg["cap"][2] - 288) < 0.6 and abs(cg["cap"][3] - 74) < 0.6 and abs(cg["capCy"] - cg["orbCy"]) < 0.6, f"[{mode}] 球 {size}：胶囊 288×74、同一条中线 {cg}")
     check(all(abs(a - 8) < 0.3 and abs(b - 18) < 0.3 for a, b in cg["eyes"]) and abs(cg["eyeCx"] - ex) < 0.8, f"[{mode}] 球 {size}：眼睛 8×18 在圆帽中心 {cg}")
