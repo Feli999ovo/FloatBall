@@ -45,17 +45,22 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-fn make_title(text: &str) -> String {
-    let t: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    // 照原型 syncChat：最多 16 个字，真的截断才加「…」（历史列表的标题就是当时卡片上的标题）
-    let mut s: String = t.chars().take(16).collect();
-    if t.chars().count() > 16 {
-        s.push('…');
+// 照原型 syncChat：最多 16 个码位，真的截断才加「…」。已截过的卡片标题再次通过也不变。
+fn limit_title(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut title: String = chars.by_ref().take(16).collect();
+    if chars.next().is_some() {
+        title.push('…');
     }
-    if s.is_empty() {
+    title
+}
+
+fn make_title(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
         "新对话".into()
     } else {
-        s
+        limit_title(&flat)
     }
 }
 
@@ -138,14 +143,26 @@ impl Store {
         Ok(Store { conn })
     }
 
-    /// 追加一条消息；conv_id 为空时新建对话（标题取第一句话）。返回对话 id。
-    /// task：这条回复所属任务的 id（这一轮改过文件时才传），重启后靠它找回改动清单。
+    #[cfg(test)]
     pub fn append(
         &self,
         conv_id: Option<i64>,
         role: &str,
         content: &str,
         task: Option<&str>,
+    ) -> rusqlite::Result<i64> {
+        self.append_with_title(conv_id, role, content, task, None)
+    }
+
+    /// 追加一条消息，返回对话 id；只在新建对话时使用卡片标题，缺省仍取正文。
+    /// task：这条回复所属任务的 id（这一轮改过文件时才传），重启后靠它找回改动清单。
+    pub fn append_with_title(
+        &self,
+        conv_id: Option<i64>,
+        role: &str,
+        content: &str,
+        task: Option<&str>,
+        title: Option<&str>,
     ) -> rusqlite::Result<i64> {
         let t = now();
         let exists = match conv_id {
@@ -162,9 +179,13 @@ impl Store {
         let id = match exists {
             Some(id) => id,
             None => {
+                // 非空卡片标题的空白已经是显示内容的一部分，不再像正文那样折叠。
+                let title = title
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or_else(|| make_title(content), limit_title);
                 self.conn.execute(
                     "INSERT INTO conversations(title,created,updated) VALUES(?1,?2,?2)",
-                    params![make_title(content), t],
+                    params![title, t],
                 )?;
                 self.conn.last_insert_rowid()
             }
@@ -338,6 +359,46 @@ mod tests {
         assert_ne!(id3, 9999);
         s.clear().unwrap();
         assert!(s.list(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn card_title_is_separate_from_message_and_only_used_on_create() {
+        let s = Store::from_conn(Connection::open_in_memory().unwrap()).unwrap();
+        let content = "[截图]  请解释\n第二行";
+        let heading = "🪟 窗口  标题\n第二行";
+        let id = s
+            .append_with_title(None, "user", content, None, Some(heading))
+            .unwrap();
+        let same = s
+            .append_with_title(Some(id), "assistant", "好的", Some("t1"), Some("改名"))
+            .unwrap();
+        assert_eq!(same, id);
+        assert_eq!(s.list(1).unwrap()[0].title, heading);
+        let msgs = s.load(id).unwrap();
+        assert_eq!(msgs[0].content, content);
+        assert_eq!(msgs[1].task.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn card_title_limit_and_legacy_whitespace_fallback() {
+        let s = Store::from_conn(Connection::open_in_memory().unwrap()).unwrap();
+        let exact = "🪟一二三四五六七八九十甲乙丙丁戊";
+        let clipped = format!("{exact}…");
+        let too_long = format!("{exact}己庚");
+        for (title, expected) in [
+            (Some(exact), exact),
+            (Some(clipped.as_str()), clipped.as_str()),
+            (Some(too_long.as_str()), clipped.as_str()),
+            (Some("\t\u{3000}"), "首条 正文"),
+            (None, "首条 正文"),
+        ] {
+            let id = s
+                .append_with_title(None, "user", " 首条\t\n正文 ", None, title)
+                .unwrap();
+            let rows = s.list(10).unwrap();
+            let row = rows.iter().find(|c| c.id == id).unwrap();
+            assert_eq!(row.title, expected);
+        }
     }
 
     /// 老版本（没有版本号、消息表没有 task 列）的数据库：升级后旧对话原样，新列和改动表都在

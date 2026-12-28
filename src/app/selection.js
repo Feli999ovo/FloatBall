@@ -74,12 +74,13 @@ export async function selAct({ act, text }) {
   addSelBubble(t, label);
   S.msgs.push({ role: "user", content: sk ? `用技能「${sk.name}」处理下面这段文字：\n\n${t}` : selPrompt(act, t) });
   const c = S.conv;
-  saveMsg(c, "user", label + " · " + t).catch(() => {});
-  if (c.msgs.length === 1) {
+  const first = c.msgs.length === 1;
+  if (first) {
     // 原型 selReply / selSkill 的 u.title：「动作：原文」（技能是「技能名：原文」，不带 ✦），再照 syncChat 截到 16 个字
     c.title = chatTitle((sk ? sk.name : label) + "：" + t.replace(/\s+/g, " "));
     $("#title").textContent = c.title;
   }
+  saveMsg(c, "user", label + " · " + t, null, first ? c.title : null).catch(() => {});
   run();
 }
 

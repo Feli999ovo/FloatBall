@@ -116,7 +116,7 @@ export const commands = {
 	 */
 	chat: (id: string, messages: Value[], temporary: boolean | null, plan: boolean | null, preAllow: string[] | null, reviewAgent: string | null, onEvent: Channel<ChatEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("chat", { id, messages, temporary, plan, preAllow, reviewAgent, onEvent }, options),
 	cancelChat: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_chat", { id }, options),
-	historyAppend: (convId: number | null, role: string, content: string, task: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("history_append", { convId, role, content, task }, options),
+	historyAppend: (convId: number | null, role: string, content: string, task: string | null, title: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("history_append", { convId, role, content, task, title }, options),
 	historyList: (options?: InvokeOptions) => __TAURI_INVOKE<ConvSummary[]>("history_list", undefined, options),
 	historyLoad: (convId: number, options?: InvokeOptions) => __TAURI_INVOKE<Msg_Serialize[]>("history_load", { convId }, options),
 	historyDelete: (convId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("history_delete", { convId }, options),

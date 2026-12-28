@@ -66,14 +66,18 @@ export function setConvId(c, id) {
 
 // 每个对话串行写入；转临时成功后，旧队列即使迟到也不能重新创建历史。
 // task：这一轮改过文件时传任务 id，后端把改动清单归到这个对话，重启后打开历史还能撤回。
-export function saveMsg(c, role, content, task = null) {
+// title：第一条已发送消息确定的卡片标题；只有新建历史时才传。
+export function saveMsg(c, role, content, task = null, title = null) {
   if (c.tmp) return Promise.resolve();
   const epoch = c.historyEpoch;
   c.history = c.history
     .catch(() => {})
     .then(async () => {
       if (c.tmp || epoch !== c.historyEpoch) return;
-      setConvId(c, await invoke("history_append", { convId: c.id, role, content, task }));
+      setConvId(
+        c,
+        await invoke("history_append", { convId: c.id, role, content, task, title: c.id == null ? title : null }),
+      );
     });
   return c.history;
 }
@@ -140,7 +144,7 @@ export async function setTmp(c, on) {
     } else {
       c.tmp = false;
       await Promise.all(
-        c.msgs.map((m) =>
+        c.msgs.map((m, i) =>
           saveMsg(
             c,
             m.role,
@@ -150,6 +154,8 @@ export async function setTmp(c, on) {
                   m.content[0].text,
                   m.content.slice(1).map(() => ({ kind: "image" })),
                 ),
+            null,
+            i === 0 && m.role === "user" ? c.title : null,
           ),
         ),
       );
