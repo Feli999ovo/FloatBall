@@ -40,6 +40,29 @@ struct SkillsOpen {
     scale: f64,
 }
 
+/// 一次打开的接单状态；编号确保旧计时器不会为新请求兜底。
+#[derive(Default)]
+pub(crate) struct SkillsOpenRequest {
+    generation: u64,
+    pending: bool,
+}
+
+impl SkillsOpenRequest {
+    fn begin(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = true;
+        self.generation
+    }
+
+    fn take(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+
+    fn needs_fallback(&self, generation: u64, hidden: bool) -> bool {
+        hidden && self.pending && self.generation == generation
+    }
+}
+
 pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -88,13 +111,14 @@ pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
             }
         };
         // 页面还没加载完时收不到事件：底图、要打开都留一份，它加载完自己来取（skills_backdrop / skills_take_open）
-        let goto = match app.try_state::<AppState>() {
+        let state = app.try_state::<AppState>();
+        let (goto, request) = match &state {
             Some(st) => {
                 *st.skills_bd.lock().unwrap() = bd.clone();
-                *st.skills_open.lock().unwrap() = true;
-                st.skills_goto.lock().unwrap().clone()
+                let request = st.skills_open.lock().unwrap().begin();
+                (st.skills_goto.lock().unwrap().clone(), Some(request))
             }
-            None => None,
+            None => (None, None),
         };
         // Windows：窗口是透明无阴影的，页面淡入前什么都看不见，先显示再发打开：
         // 藏着的 WebView 收到事件后处理得慢（实测取数据要 50 多毫秒），显示了再处理就不被节流
@@ -124,12 +148,21 @@ pub(crate) fn open_skills_window<R: Runtime>(app: &AppHandle<R>) {
             (t_bd - t_build).as_millis(),
             t0.elapsed().as_millis()
         );
-        // 页面万一没能自己显示（脚本出错），1.5 秒后兜底
+        // 仅为还未接单的本次请求兜底；页面接单后藏起来是用户关闭，不再显示。
+        let (Some(st), Some(request)) = (state, request) else {
+            return;
+        };
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        if !w.is_visible().unwrap_or(true) {
-            log::warn!("技能库页面没有自己显示，兜底显示");
+        let hidden = matches!(w.is_visible(), Ok(false));
+        // 只读接单状态；先释放锁再操作窗口，也让迟到的页面仍能取单。
+        let needs_fallback = {
+            let open = st.skills_open.lock().unwrap();
+            open.needs_fallback(request, hidden)
+        };
+        if needs_fallback {
             let _ = w.show();
             let _ = w.set_focus();
+            log::warn!("技能库页面尚未接单，兜底显示");
         }
     });
 }
@@ -440,7 +473,7 @@ pub fn skills_goto(state: State<'_, AppState>) -> Option<String> {
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn skills_take_open(state: State<'_, AppState>) -> bool {
-    std::mem::take(&mut *state.skills_open.lock().unwrap())
+    state.skills_open.lock().unwrap().take()
 }
 
 /// 技能库「在对话里试试」：关掉技能库，展开对话，输入框里带上这个技能
@@ -1093,4 +1126,31 @@ pub fn orb_hover_watch(
 ) -> Result<(), String> {
     state.orb_drag.watch(window, (cx, cy, r));
     Ok(())
+}
+
+#[cfg(test)]
+mod skills_open_tests {
+    use super::SkillsOpenRequest;
+
+    #[test]
+    fn fallback_requires_a_hidden_window_and_an_unclaimed_request() {
+        let mut open = SkillsOpenRequest::default();
+        assert!(!open.take()); // 仅预建隐藏时没有请求
+        let request = open.begin();
+        assert!(!open.needs_fallback(request, false));
+        assert!(open.needs_fallback(request, true));
+        assert!(open.take()); // 兜底判断不影响迟到的页面接单
+        assert!(!open.take());
+        assert!(!open.needs_fallback(request, true)); // 用户关掉已接单的窗口
+    }
+
+    #[test]
+    fn stale_timer_cannot_show_a_new_request_early() {
+        let mut open = SkillsOpenRequest::default();
+        let old = open.begin();
+        assert!(open.take());
+        let new = open.begin();
+        assert!(!open.needs_fallback(old, true));
+        assert!(open.needs_fallback(new, true));
+    }
 }

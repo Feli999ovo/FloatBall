@@ -181,8 +181,8 @@ pub struct AppState {
     /// 技能库窗口的玻璃底图、打开时要选中的技能（同设置窗口）
     skills_bd: Mutex<Option<capture::ScreenBackdrop>>,
     skills_goto: Mutex<Option<String>>,
-    /// 技能库要打开了，等页面来取（skills_take_open）
-    skills_open: Mutex<bool>,
+    /// 等待页面接单的技能库打开请求（skills_take_open）
+    skills_open: Mutex<commands::window::SkillsOpenRequest>,
     /// 用户拖进来的文件（canonical）：下一次提问时交给 Agent，读它们不用再问
     dropped: Mutex<Vec<PathBuf>>,
     /// MCP 服务器的连接（设置里的列表变了就 sync）
@@ -473,7 +473,7 @@ pub fn run() {
                 settings_goto: Mutex::new(None),
                 skills_bd: Mutex::new(None),
                 skills_goto: Mutex::new(None),
-                skills_open: Mutex::new(false),
+                skills_open: Mutex::default(),
                 dropped: Mutex::new(vec![]),
                 mcp,
                 orb_drag: Arc::default(),
