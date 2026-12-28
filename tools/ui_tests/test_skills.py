@@ -106,5 +106,13 @@ async def test_skills_window(b, base_url, tmp_path):
     check(await pg.get_attribute(".x-lbi", "aria-current") == "true", "skills:goto 选中那个技能")
     await pg.keyboard.press("Escape"); await pg.wait_for_timeout(100)
     check((await mock()).get("closed") == 1, "看说明书时 Esc 关掉窗口")
+    # 窗口预先建好、关掉只藏起来：× 淡出（.off）后藏；Rust 发 skills:open（带底图、位置、要选中的技能）就复位淡入
+    await pg.click("#lbClose"); await pg.wait_for_timeout(50)
+    check(await pg.evaluate("document.body.classList.contains('off')"), "× 关闭：先淡出（body.off）")
+    await pg.wait_for_timeout(300)
+    check((await mock()).get("hidden") == 1, "淡出后藏起来，不销毁窗口")
+    await pg.evaluate("__emit('skills:open', { bd: null, goto: __mock.cfg.skills[0].id, x: 0, y: 0, scale: 2 })"); await pg.wait_for_timeout(150)
+    g = await pg.evaluate("[document.body.classList.contains('off'), document.querySelector('.x-lbi').getAttribute('aria-current'), document.activeElement.classList.contains('x-lbi')]")
+    check(g == [False, "true", True], f"skills:open：淡入、选中要打开的技能、光标在列表上 {g}")
     check(not errs, "技能库无 JS 错误 " + "; ".join(errs))
     await ctx.close()

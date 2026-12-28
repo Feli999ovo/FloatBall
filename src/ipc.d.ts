@@ -23,6 +23,8 @@ export const commands = {
 	skillsBackdrop: (options?: InvokeOptions) => __TAURI_INVOKE<ScreenBackdrop | null>("skills_backdrop", undefined, options),
 	/**  技能库窗口启动时取走「要选中的技能」 */
 	skillsGoto: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("skills_goto", undefined, options),
+	/**  技能库页面取走「要打开」：Rust 发 skills:open 时页面可能还没加载完，加载完再来取；取过就清掉，不会重复打开 */
+	skillsTakeOpen: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("skills_take_open", undefined, options),
 	/**  技能库「在对话里试试」：关掉技能库，展开对话，输入框里带上这个技能 */
 	skillTry: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("skill_try", { name }, options),
 	screens: (options?: InvokeOptions) => __TAURI_INVOKE<Screens_Serialize>("screens", undefined, options),

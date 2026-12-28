@@ -257,6 +257,11 @@
         st.skillsBd = null;
         return b;
       }
+      case "skills_take_open": {
+        const o = st.skillsOpen !== false;
+        st.skillsOpen = false;
+        return o;
+      }
       case "skill_try":
         st.skillTry = a.name;
         return null;
@@ -1306,6 +1311,10 @@
       st.focused = true;
     },
     isVisible: async () => st.visible !== false,
+    hide: async () => {
+      st.visible = false;
+      st.hidden = (st.hidden || 0) + 1;
+    },
     show: async () => {
       st.visible = true;
       st.shown = (st.shown || 0) + 1;

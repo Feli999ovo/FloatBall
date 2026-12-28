@@ -9,7 +9,7 @@ async def test_menu_actions(orb_page):
     await pg.evaluate("__emit('menu', 'new_chat')"); await pg.wait_for_timeout(1000)
     await pg.click("#moreBtn"); await pg.wait_for_timeout(200)
     await pg.click("#moreDd [data-cm=ho]"); await pg.wait_for_timeout(300)
-    check(await pg.is_visible("#vHo") and not await pg.is_visible("#vChat"), "「⋯」→ 交给终端：显示交接面板")
+    check(await pg.is_visible("#vHo") and await pg.is_visible("#vChat"), "「⋯」→ 交给终端：显示交接面板（照原型 #ho 浮在对话上，对话留在下面）")
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(300)
     # 技能库「在对话里试试」：展开对话，输入框里写好用哪个技能
     await pg.evaluate("__emit('skill:try', '周报写法')"); await pg.wait_for_timeout(1000)
