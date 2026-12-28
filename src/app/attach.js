@@ -228,6 +228,7 @@ export function shareElapsed(share) {
 export function pauseShare(conv) {
   const share = sharingConvs.get(conv);
   if (!share) return;
+  share.epoch++; // 即使立刻恢复，暂停前发起的截图也不能再附上。
   if (share.paused) {
     share.paused = false;
     share.until = Date.now() + share.left;
@@ -250,6 +251,7 @@ export function startSharing(conv, source) {
     until: Date.now() + SHARE_MS,
     timer,
     paused: false,
+    epoch: 0,
     left: 0,
     mode: "ask", // 每次开始共享默认关闭自动提问（ask = 我问才看；不记住上一次开启状态）
     instr: "",
