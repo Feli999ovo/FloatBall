@@ -18,7 +18,10 @@ _CENTER_HIT = """el => {
 async def _open_chat(pg):
     await enable_model(pg)
     await pg.evaluate("expand('chat')")
-    await pg.wait_for_function("S.card && !morphing && !document.querySelector('#card').getAnimations().length")
+    # 形变结束后胶囊宽度可能还在过渡；只等元素自身，不等子元素的循环动画。
+    await pg.wait_for_function("""S.card && !morphing &&
+        !document.querySelector('#card').getAnimations().length &&
+        !document.querySelector('#bar').getAnimations().length""")
 
 
 async def _check_menu(pg, case, direction, *, busy=False):
