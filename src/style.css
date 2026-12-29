@@ -44,9 +44,8 @@ body.flip-y #app { flex-direction: column-reverse; }
 body.collapsed #bar { width: var(--orb); transition-duration: 0.32s; }
 /* 往左长时小球（眼睛）跟着胶囊左端走，展开后眼睛总在左头、输入框在右边（照原型）；收起时再滑回右边原位 */
 body.flip-x #bar { align-self: flex-end; }
-/* 展开后胶囊照原型固定 288 长，不跟窗口宽；卡片 340 在胶囊上居中，所以小球那一侧让出 26（app.js 的 OVER） */
-body.big #bar { width: 288px; margin-left: 26px; }
-body.big.flip-x #bar { margin: 0 26px 0 0; }
+/* 原型 expand()：胶囊 288 长、与 340 宽卡片居中（OVER = 26）；窄窗口最多占满 #app 两侧各留 12px 后的宽度。 */
+body.big #bar { width: min(288px, 100%); margin-inline: clamp(0px, 50% - 144px, 26px); }
 body.big.collapsed #bar { width: var(--orb); }
 /* 改窗口时藏内容用 opacity：用 visibility 的话，带 transition: all 的子元素（眼睛）会把 visible 拖到过渡结束，
    真机上藏起来那一帧只剩两只眼睛飘着（拖文件扩窗口的录制里见过）；里面 .cmdd.on 这种自己写 visibility: visible 的也照样显示 */
@@ -362,8 +361,8 @@ body.collapsed:not(.feeding) #orb.s-feed:not(.docked) .float { clip-path: inset(
 .jelly { position: absolute; inset: 0; }
 
 /* ───────── 胶囊 ───────── */
-/* 输入框正好落在素材那一圈轮廓里（按胶囊高 74 排：轮廓左端距胶囊左端 0.72 个胶囊高），往小球下面伸进去一截 */
-#capsule { position: relative; z-index: 1; flex: 1; min-width: 0; height: calc(var(--caph) * 0.64); margin: 0 calc(var(--caph) * 0.2) 0 calc(var(--caph) * 0.72 - var(--orb)); display: flex; align-items: center; gap: 2px; padding: 0 5px 0 calc(var(--caph) * 0.47);
+/* 素材的槽左端在 0.72 个胶囊高（约 53px）；尽量让开大球，窄宽也要给输入和两个图标留 150px。 */
+#capsule { position: relative; z-index: 1; flex: 1; min-width: 0; height: calc(var(--caph) * 0.64); margin: 0 clamp(8px, 25% - 58px, 14px) 0 calc(var(--caph) * 0.72 - var(--orb)); display: flex; align-items: center; padding: 0 4px 0 clamp(22px, var(--orb) - 52px, 100% - 216px); container-type: inline-size;
   border-radius: 99px; background: rgba(255, 255, 255, 0.04); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
   opacity: 0; transform: scale(0.92); transition: opacity 0.12s, transform 0.12s; }
 /* 照原型 .x-input：胶囊弹开后（0.62s）才淡入、带一点弹簧放大；收起时 0.12s 就没了 */
@@ -378,6 +377,10 @@ body:not(.collapsed) #capsule { opacity: 1; transform: none; transition: opacity
 #ask { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--eye); caret-color: var(--eye);
   font: inherit; font-size: 15px; line-height: 20px; max-height: 40px; padding: 0; user-select: text; -webkit-user-select: text; }
 #ask::placeholder { color: rgba(255, 241, 220, 0.55); }
+/* 两钮最窄各 24px；再窄只调整提示，不缩小用户输入。 */
+@container (width < 174px) { #ask:placeholder-shown { font-size: 13px; } }
+@container (width < 158px) { #ask:placeholder-shown { font-size: 12px; } }
+@container (width < 150px) { #ask:placeholder-shown { min-height: 40px; } }
 #ask::-webkit-scrollbar { display: none; } /* 不然 Windows 会在输入框里画出白色的上下箭头 */
 #ask { scrollbar-width: none; }
 .ib { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border: 0; border-radius: 12px;
@@ -388,11 +391,16 @@ body:not(.collapsed) #capsule { opacity: 1; transform: none; transition: opacity
 .ib.send:hover { background: #fff; color: var(--ink); }
 .ib.send:disabled { opacity: 0.35; cursor: default; }
 .ib[aria-pressed="true"] { color: var(--eye); background: rgba(255, 241, 220, 0.12); }
-/* 胶囊里只留麦克风（照原型 .x-vc-mic）：回车发送，截屏提问在右键菜单、悬停入口和快捷键里 */
-#vcMic { width: 38px; height: 38px; border-radius: 50%; color: rgba(255, 241, 220, 0.72); }
+/* 原型的麦克风留在输入右侧；窄宽给默认占位预留 126px，另留 24px 给最右的执行钮。 */
+#vcMic { width: clamp(24px, 100% - 150px, var(--mic-w, 38px)); height: var(--mic-w, 38px); padding: 0; border-radius: 50%; color: rgba(255, 241, 220, 0.72); }
 #vcMic:hover { background: rgba(255, 241, 220, 0.12); color: var(--eye); }
 #vcMic[aria-pressed="true"] { color: #ffe2a8; background: rgba(255, 190, 110, 0.24); box-shadow: 0 0 0 1px rgba(255, 214, 160, 0.6); }
-#attach { display: flex; gap: 4px; flex: none; min-width: 0; max-width: 36%; overflow-x: auto; scrollbar-width: none; }
+#execToggle { width: 24px; height: 24px; padding: 0; border-radius: 8px; color: var(--eye); background: transparent; }
+#execToggle:hover { background: rgba(255, 241, 220, 0.12); }
+#execToggle:focus-visible { outline-offset: -2px; }
+#execToggle svg { width: 24px; height: 24px; }
+#execToggle[aria-pressed="true"] rect { fill: var(--ink); }
+#attach { display: flex; gap: 4px; margin-inline-end: 2px; flex: none; min-width: 0; max-width: 36%; overflow-x: auto; scrollbar-width: none; }
 #attach .chip { display: flex; align-items: center; gap: 4px; flex: none; max-width: 100%; height: 28px; padding: 0 4px 0 4px;
   border-radius: 9px; background: rgba(255, 255, 255, 0.09); font-size: 12px; }
 #attach .chip img { width: 22px; height: 22px; border-radius: 5px; object-fit: cover; }
@@ -447,8 +455,6 @@ body.collapsed #app { padding: var(--pad); }
 #card.tmp { box-shadow: 0 18px 44px rgba(0, 0, 0, 0.42); outline: 1.5px dashed rgba(232, 238, 255, 0.45); outline-offset: -1.5px; }
 #tmpBanner { flex: none; display: flex; align-items: center; gap: 6px; margin: 0; padding: 6px 16px; font-size: 12px; line-height: 1.3; color: rgba(232, 238, 255, 0.88); background: rgba(232, 238, 255, 0.07); border-bottom: 1px solid rgba(232, 238, 255, 0.14); }
 #planBanner { flex: none; margin: 0; padding: 4px 16px; font-size: 11px; color: #eef4ff; background: rgba(189, 211, 250, 0.14); }
-#planToggle { flex: none; padding: 2px 4px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--eye); font-size: 11px; }
-#planToggle[aria-pressed="true"] { border-color: rgba(228, 238, 255, 0.5); }
 .m.user.queued { opacity: 0.75; background: rgba(220, 224, 235, 0.13); }
 .queued .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 3px; font-size: 11px; }
 .queued .meta button { border: 0; background: transparent; padding: 2px 4px; color: inherit; }
@@ -1062,7 +1068,8 @@ body.stage.big #bar { width: 288px; }
 body.stage.big.collapsed #bar { width: var(--orb); }
 /* 舞台也走同一条形变时间轴（morph.js 逐帧写胶囊、球的玻璃和眼睛）、同一套卡片出入（body.card） */
 body.stage.big #capsule { overflow: hidden; }
-body.stage #vcMic, body.stage #card header .ib { min-width: 44px; min-height: 44px; }
+body.stage #vcMic { --mic-w: 44px; }
+body.stage #card header .ib { min-width: 44px; min-height: 44px; }
 body.stage #card header { gap: 0; padding-block: 0 4px; }
 body.stage.big #card .view { min-height: 0; }
 /* The global 0.01ms rule still interpolates the translated viewport for one frame.

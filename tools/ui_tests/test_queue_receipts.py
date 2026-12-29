@@ -6,8 +6,10 @@ async def test_queue_receipts(orb_page):
     await enable_model(pg)
     # P1 只规划、后台排队和输入历史
     await pg.evaluate("async () => { newChat(); __mock.chatProbe = []; await expand('chat'); }")
-    await pg.click("#planToggle")
-    check(await pg.get_attribute("#planToggle", "aria-pressed") == "true" and await pg.is_visible("#planBanner") and await pg.get_attribute("#ask", "placeholder") == "先出方案…", "只规划切换、横幅和占位文字")
+    # 按钮现在表示「执行模式」，按下态与会话的只规划标记相反。
+    toggle = pg.get_by_role("button", name="执行模式", exact=True)
+    await toggle.click()
+    check(await toggle.get_attribute("aria-pressed") == "false" and await pg.evaluate("S.conv.plan === true") and await pg.is_visible("#planBanner") and await pg.get_attribute("#ask", "placeholder") == "先出方案…", "只规划切换、横幅和占位文字")
     for prompt in ["第一条规划", "第二条排队", "第三条排队", "取消这一条"]:
         await pg.fill("#ask", prompt)
         await pg.press("#ask", "Enter")
@@ -16,14 +18,14 @@ async def test_queue_receipts(orb_page):
     check(not await pg.locator(".m.queued .meta").filter(has_text="不含共享画面").count(), "未开启共享时不显示共享提示")
     await shot("p1_plan_and_queue")
     await pg.evaluate("window.__planConv = S.conv; newChat()")
-    check(await pg.get_attribute("#planToggle", "aria-pressed") == "false", "新对话默认执行")
+    check(await toggle.get_attribute("aria-pressed") == "true" and await pg.evaluate("S.conv.plan === false"), "新对话默认执行")
     for count in [2, 3]:
         await pg.evaluate("__mock.finishChatProbe()")
         await pg.wait_for_function(f"__mock.chatProbe.length === {count}")
     await pg.evaluate("__mock.finishChatProbe(); goConv(__planConv)")
     check(await pg.evaluate("__mock.chatProbe.map(p => p.q)") == ["第一条规划", "第二条排队", "第三条排队"], "切走后原对话按顺序发出队列，已取消的消息不发送")
     await pg.locator(".m.ai").last.get_by_role("button", name="改成执行").click()
-    check(await pg.get_attribute("#planToggle", "aria-pressed") == "false" and await pg.input_value("#ask") == "按上面的方案执行", "改成执行填好草稿，等用户发送")
+    check(await toggle.get_attribute("aria-pressed") == "true" and await pg.evaluate("S.conv.plan === false") and await pg.input_value("#ask") == "按上面的方案执行", "改成执行填好草稿，等用户发送")
     await pg.fill("#ask", "未发送的草稿")
     for prompt in ["第三条排队", "第二条排队", "第一条规划"]:
         await pg.press("#ask", "ArrowUp")
