@@ -61,8 +61,7 @@ export async function reload() {
 
 export async function placeBackdrop(pos) {
   if (!sbd) return;
-  const s = await win.scaleFactor();
-  const p = pos || (await win.outerPosition());
+  const [s, p] = await Promise.all([win.scaleFactor(), pos || win.outerPosition()]);
   const inside = p.x >= sbd.x - 4 && p.y >= sbd.y - 4 && p.x < sbd.x + sbd.w && p.y < sbd.y + sbd.h;
   document.body.classList.toggle("bd", inside);
   const st = document.documentElement.style;
@@ -78,9 +77,38 @@ let revealed = false;
 async function reveal() {
   if (revealed) return;
   revealed = true;
+  // 兜底或重复打开已经把窗口带到前面时，不让它重新变淡，也不再抢焦点。
+  if (mutable.cfg?.platform === "windows" && (await win.isVisible().catch(() => false))) return;
+  const opening = prepareOpening();
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-  await Promise.resolve(win.show && win.show()).catch(() => {});
-  Promise.resolve(win.setFocus && win.setFocus()).catch(() => {});
+  try {
+    await win.show();
+  } catch (_) {
+    opening?.cancel(); // show 失败也要让程序兜底时看到完整的窗口
+    return;
+  }
+  opening?.play();
+  win.setFocus().catch(() => {});
+}
+
+// 原型 .x-win：只在 Windows 的透明窗口内缩放；macOS 有整窗材质，Linux 有系统底色。
+// 先画出第一帧（按 120Hz 前进一帧，避免 show 激活全透明窗口），等系统显示后再继续，
+// 不让隐藏的 WebView 在等底图、等 show 时把动画播完。没有动效时沿用 CSS 的可见终态。
+function prepareOpening() {
+  if (mutable.cfg?.platform !== "windows" || mutable.cfg.calm || matchMedia("(prefers-reduced-motion: reduce)").matches)
+    return null;
+  const panel = document.querySelector(".x-win.x-setw");
+  if (!panel?.animate) return null;
+  const opening = panel.animate(
+    [
+      { opacity: 0, transform: "scale(.94)" },
+      { opacity: 1, transform: "scale(1)" },
+    ],
+    { duration: 180, easing: getComputedStyle(panel).getPropertyValue("--ease-out").trim() || "ease-out" },
+  );
+  opening.pause();
+  opening.currentTime = 1000 / 120;
+  return opening;
 }
 
 export async function initBackdrop() {
