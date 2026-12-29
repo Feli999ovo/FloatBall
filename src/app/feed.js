@@ -1,11 +1,11 @@
 import { hv, hvHide } from "./hover.js";
-import { mood } from "./orb.js";
+import { feedGaze, mood } from "./orb.js";
 import * as stage from "./stage.js";
 import { $, appWin, body, LogicalPosition, LogicalSize, mutable, orb, PAD, S } from "./state.js";
 import { frame, winPos } from "./window.js";
 
 /* ───────── 拖文件到球上：靠近变大、眼睛盯着文件，放下后文件飞进球心「吞一口」（照原型 startFeed / endFeed / swallow） ─────────
-   原型的球 96 像素，这里 72：球上的尺寸（文件卡、「近」的距离、眼睛摆幅）都 ×0.75，时长和曲线照搬。
+   文件卡按原有 33×42 单位绘制，默认缩放到原型 44×56；眼睛跟随与截屏共用同一套距离和摆幅。
    收起时窗口只有小球那么大，放不下涟漪和文件卡：文件一进来就把窗口扩成以小球为中心的方块，小球留在原地；结束后缩回。
    不直接用 reshape（悬停入口那样改大小 + 挪位置全程藏着）：只往右下长 / 缩的那一步版面不变、小球不动，不用藏，
    只有「挪窗口 + 版面推回去」这一步要藏，而且窗口大小不变、不用等网页拿到新尺寸 —— 藏着的时间短很多（真机录制里那一帧小球不见）。 */
@@ -14,13 +14,8 @@ const FLY = 300, // 文件卡飞到球心
   D = FLY + SHRINK,
   GULP = 800, // 大口吞（.gulp）
   DIGEST = 600, // 消化 + 打嗝（.digest .happy）
-  NEAR = 105, // 文件离球心这么近算「靠近」：眼睛摆得更大、文件卡放大一点（原型 140）
-  REACH = 120, // 远处眼睛摆幅随距离加到满（原型 160）
-  AMP_NEAR = 8.1, // 眼睛摆幅（脸的坐标）：近 / 远（原型 9 / 6，脸按 80 单位画）
-  AMP_FAR = 5.4,
-  CW = 33, // 文件卡 33×42（原型 44×56）
+  CW = 33,
   CH = 42,
-  GROW = 110, // 收起时扩成边长 2×GROW 的方块：放得下 2.4 倍的涟漪
   LEAVE_MS = 120; // 指针在 WebView 的几个子窗口之间移动时会先 leave 再 enter：等一下再算离开
 
 export let fp, busy;
@@ -39,14 +34,12 @@ function tick() {
     dx = fp.x - cx,
     dy = fp.y - cy,
     d = Math.hypot(dx, dy) || 1,
-    near = d < NEAR;
-  const amp = near ? AMP_NEAR : AMP_FAR,
-    k = near ? 1 : Math.min(d / REACH, 1);
-  ex += ((dx / d) * amp * k - ex) * 0.12;
-  ey += ((dy / d) * amp * k - ey) * 0.12;
+    { near, amp } = feedGaze(d);
+  ex += ((dx / d) * amp - ex) * 0.12;
+  ey += ((dy / d) * amp - ey) * 0.12;
   orb.style.setProperty("--lx", ex.toFixed(2) + "px");
   orb.style.setProperty("--ly", ey.toFixed(2) + "px");
-  card.style.transform = `translate(${fp.x - CW / 2}px,${fp.y - CH / 2}px) rotate(-8deg) scale(${near ? 1.1 : 1})`;
+  card.style.transform = `translate(${fp.x - CW / 2}px,${fp.y - CH / 2}px) rotate(-8deg) scale(calc(var(--k) * ${near ? 1.1 : 1}))`;
   stage.schedule();
   raf = requestAnimationFrame(tick);
 }
@@ -96,8 +89,9 @@ async function grow() {
   try {
     const p = await winPos(),
       ORB = mutable.SMALL - PAD * 2,
-      off = GROW - mutable.SMALL / 2,
-      side = GROW * 2;
+      radius = Math.max(110, Math.ceil(ORB * 1.2) + 20), // 2.4 倍涟漪 + 光晕
+      off = radius - mutable.SMALL / 2,
+      side = radius * 2;
     box = { p };
     // 1 位置不动只往右下长：版面贴着左上，小球不动，不用藏
     await appWin.setSize(new LogicalSize(side, side));
@@ -107,7 +101,7 @@ async function grow() {
     moving = true;
     await shift(p.x - off, p.y - off, () => {
       body.classList.add("feeding");
-      $("#app").style.padding = `${GROW - ORB / 2}px 0 0 ${GROW - ORB / 2}px`;
+      $("#app").style.padding = `${radius - ORB / 2}px 0 0 ${radius - ORB / 2}px`;
       // 文件位置是旧窗口里的坐标：窗口往左上长了 off，跟着挪
       if (fp) fp = { x: fp.x + off, y: fp.y + off };
     });
@@ -227,11 +221,11 @@ export function feedSwallow(pos, willOpen) {
       py = u * u * sy + 2 * u * t * qy + t * t * cy;
     f.push({
       offset: (k * FLY) / D,
-      transform: `translate(${px - CW / 2}px,${py - CH / 2}px) rotate(${-8 + t * 20}deg) scale(1)`,
+      transform: `translate(${px - CW / 2}px,${py - CH / 2}px) rotate(${-8 + t * 20}deg) scale(var(--k))`,
       opacity: 1,
     });
   }
-  const end = `translate(${cx - CW / 2}px,${cy - CH / 2}px) rotate(40deg) scale(.2)`;
+  const end = `translate(${cx - CW / 2}px,${cy - CH / 2}px) rotate(40deg) scale(calc(var(--k) * .2))`;
   f.push({ offset: 0.97, transform: end, opacity: 1 });
   f.push({ offset: 1, transform: end, opacity: 0 });
   card.animate(f, { duration: D, easing: "linear", fill: "forwards" });

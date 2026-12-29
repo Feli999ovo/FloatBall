@@ -1,7 +1,7 @@
 import { msgsEl, needsSetup } from "./appearance.js";
 import { activeShare } from "./attach.js";
 import { hv, hvHide, hvTrack } from "./hover.js";
-import { calm, jellyDragStart, jellyGrab, jellyKick, jellyRelease, jellySample } from "./jelly.js";
+import { calm, jellyDragStart, jellyGrab, jellyKick, jellyNow, jellyRelease, jellySample } from "./jelly.js";
 import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
 import { barWidth, morph, morphing as morphRunning, morphTo } from "./morph.js";
 import { mood, poke } from "./orb.js";
@@ -25,8 +25,10 @@ import {
   LogicalSize,
   listen,
   mutable,
+  ORB_SIZE,
   OVER,
   orb,
+  orbScale,
   PAD,
   S,
   T,
@@ -59,7 +61,7 @@ export function flatPath(a, edge) {
 }
 // 96px 的路径 → 实际小球大小（size 逻辑像素）的 CSS path()
 export function orbPath(d, edge, size) {
-  const k = size / 96;
+  const k = size / ORB_SIZE;
   const s = d.replace(/-?\d+(\.\d+)?(e-?\d+)?/g, (n) => String(+(+n * k).toFixed(2)));
   return `path("${s.replaceAll("#", edge === "l" ? "0" : "1")}")`;
 }
@@ -71,7 +73,7 @@ export function setDock(side) {
   if (side) {
     // 不贴边时保留上一次的边（data-side、--free）：从压平到圆形的过渡要在同一侧的同构路径之间插值，亮线也不换边
     const e = side < 0 ? "l" : "r",
-      size = orb.offsetWidth || 72;
+      size = orb.offsetWidth || ORB_SIZE;
     orb.dataset.side = e;
     orb.style.setProperty("--free", orbPath(FREE[e], e, size));
     orb.style.setProperty("--flat", orbPath(flatPath(1, e), e, size));
@@ -361,7 +363,7 @@ let transition = 0,
   cardBox;
 const flipOf = (a, v) => a.x - v.x > v.x + v.w - a.x - mutable.SMALL;
 // 展开时小球在左端，往左长时收起后的位置在右边这么远
-const ballOff = () => Math.max(0, barWidth() - (orb.offsetWidth || 72));
+const ballOff = () => Math.max(0, barWidth() - (orb.offsetWidth || ORB_SIZE));
 export function stageCard(p) {
   const v = stage.viewport(),
     side = mutable.SMALL;
@@ -548,7 +550,8 @@ function eyesIdle() {
    卡片有内容时才从胶囊那一侧裁切着长出来（见 showCard）。卡片被屏幕边推开、小球在新版面里不在原处时，先把整块版面反着推回去，
    照原型 250ms 后再用 0.6s 的弹簧曲线滑到位。
    from：拖文件吞完时小球窗口还是方块（feed.js 的 handoff）—— 照小球原来的位置算，排版面时换回小球版面。 */
-let opening = null;
+let opening = null,
+  dragRestore = null;
 export async function expand(view, from) {
   // 上一次展开还在取位置、换版面（这时 S.open 还没设上）：等它排好，再切到要的页面，不再排一次版面
   if (opening) {
@@ -570,6 +573,7 @@ export async function expand(view, from) {
 }
 
 async function expandNow(view, from) {
+  if (dragRestore) await dragRestore;
   const t0 = performance.now();
   // 最常见的点开（收起着、没在动、没有小泡 / 气泡、没贴边、改真窗口）：形变的头一段 —— 压扁 + 腮红 + 眯眼，只动小球本身，
   // 和往哪边长、版面都无关 —— 在这里就开始，不等下面取窗口位置、显示器、换版面这几次程序调用（真机上约 20–35ms）；
@@ -719,7 +723,11 @@ async function expandNow(view, from) {
     focusAsk();
     eyesIdle();
     // 不等形变走完就返回：调用方（发送、填输入框）马上能用展开的版面；走完时再放开别的动画
-    done.then((ok) => ok && (mutable.morphing = false));
+    done.then((ok) => {
+      if (!ok) return;
+      mutable.morphing = false;
+      if (!S.card) fitNow(); // 形变结束，只留固定 74px 胶囊的命中区域
+    });
   } finally {
     if (!started) {
       if (early && morphRunning()) morphTo(false); // 先开始的那一段倒回去
@@ -842,7 +850,7 @@ function solid(card, h) {
   // 卡片被屏幕边推开、整块版面正反着推回去时（#app 的 transform），推回前后两处都收
   if (!S.card) {
     const r = $("#bar").getBoundingClientRect(),
-      half = Math.max(r.height, CAP_H) / 2 + 6,
+      half = (morphRunning() ? Math.max(r.height, CAP_H) : CAP_H) / 2 + 6,
       mid = (r.top + r.bottom) / 2,
       t = getComputedStyle($("#app")).transform,
       dy = t && t !== "none" ? new DOMMatrix(t).m42 : 0;
@@ -945,6 +953,7 @@ export function focusAsk() {
 }
 
 export async function settle() {
+  if (dragRestore || press?.resize) return; // 临时拖动窗口的左上角不是保存位置
   dropStalePress();
   if (mutable.morphing || hv.shown) return;
   if (stage.host) await stage.settled();
@@ -1002,7 +1011,7 @@ export function initWindow() {
   dragEndAt = 0;
   // 贴边位置 → 完整露出来的位置要挪多少（展开、指针移上来时用）。照原型 dockX 与悬停位置：
   // 贴边时小球盒子有 10% 在屏幕外（平边贴住屏幕边），滑出后盒子离屏幕边 14px（原型 96px 小球的值，按大小缩放）
-  tuckShift = () => (mutable.SMALL - PAD * 2) * (0.1 + 14 / 96);
+  tuckShift = () => (mutable.SMALL - PAD * 2) * 0.1 + 14 * orbScale();
   inside = false;
   glide = null;
   orb.addEventListener("pointerenter", () => {
@@ -1062,7 +1071,8 @@ export function initWindow() {
   press = null;
   // 不再等程序：没越过就松手、转去长按说话
   const disarm = (p) => {
-    if (p && p.arm && p.arm !== "fail" && !p.dragged) {
+    if (p?.arm === "waiting") p.arm = "off";
+    else if (p && p.arm && p.arm !== "fail" && !p.dragged) {
       p.arm = "off";
       invoke("orb_drag_end").catch(() => {});
     }
@@ -1079,36 +1089,58 @@ export function initWindow() {
       setDock(0);
     }
     orb.classList.add("dragging");
-    if (!sys) return jellyDragStart(firsts, t0);
+    if (!sys) {
+      if (p.margin) {
+        const side = mutable.SMALL + p.margin * 2;
+        p.resize = appWin.setSize(new LogicalSize(side, side)).then(
+          () => {
+            body.style.setProperty("--pad", `${PAD + p.margin}px`);
+            return true;
+          },
+          () => false,
+        );
+      }
+      return jellyDragStart(firsts, t0);
+    }
     // 系统拖动：没有速度，也就没有弹性；Windows 上它还会吞掉松手事件，弹簧别一直等着
     p.own = false;
     jellyRelease(false);
     appWin.startDragging().catch(() => {});
   }
-  orb.addEventListener("pointerdown", (e) => {
+  orb.addEventListener("pointerdown", async (e) => {
     // 右键：菜单松手才弹，按下时先让程序截好玻璃底图，菜单出来得快
     if (e.button === 2) invoke("ctx_prefetch").catch(() => {});
     if (e.button !== 0) return;
     // cx/cy：按下点在窗口里的位置（逻辑像素）；拖动时程序让光标一直按在小球的这一点上。
     // armAt：调 orb_drag_begin 的时刻，程序报来的毫秒（at，离它开始看光标）加上它就是网页的时间轴
+    const oldMargin = dragRestore && body.style.getPropertyValue("--pad") ? 16 : 0;
     const p = (press = {
       x: e.screenX,
       y: e.screenY,
-      cx: e.clientX,
-      cy: e.clientY,
+      cx: e.clientX - oldMargin,
+      cy: e.clientY - oldMargin,
+      // 原型弹簧过冲约 38%，叠加玻璃、呼吸与晃动。普通小窗口临时每边再留 16px；
+      // 舞台按变形后的边界绘制，胶囊、悬停等已扩窗，不改变抓取点。
+      margin: 0,
       t: evTime(e),
       dragged: false,
       voice: false,
       lt: 0,
       own: true,
-      arm: "pending",
+      arm: "waiting",
       armAt: performance.now(),
     });
     jellyGrab();
     try {
       orb.setPointerCapture(e.pointerId);
     } catch (_) {}
-    invoke("orb_drag_begin", { x: p.cx, y: p.cy })
+    // 前一轮已松手但还没收边：先接住这次按下，等原窗口复位后再让程序接管。
+    if (dragRestore) await dragRestore;
+    if (press !== p || p.arm !== "waiting") return;
+    if (!stage.host && !S.open && !calm() && Math.abs(innerWidth - mutable.SMALL) < 2) p.margin = 16;
+    p.arm = "pending";
+    p.armAt = performance.now();
+    invoke("orb_drag_begin", { x: p.cx, y: p.cy, small: p.margin ? mutable.SMALL : 0 })
       .then(() => {
         if (p.arm === "pending") p.arm = "ok";
       })
@@ -1136,7 +1168,7 @@ export function initWindow() {
       if (p.arm === "fail") return startDrag(p, null, 0, true);
       // 程序在看光标：等它报越过（通常已经在路上）。万一 200ms 还没来（程序那边出了问题），退回系统拖动
       p.wait = setTimeout(() => {
-        if (press === p && !p.dragged && !p.voice) {
+        if (press === p && !p.dragged && !p.voice && p.arm !== "waiting") {
           disarm(p);
           startDrag(p, null, 0, true);
         }
@@ -1147,7 +1179,7 @@ export function initWindow() {
   // 照原型：越过的那一步从按下算起（drag.px / drag.t 是按下时的位置和时间），算进第一次速度
   listen("orb-drag-start", ({ payload: d }) => {
     const p = press;
-    if (!p || !p.own || p.dragged) return;
+    if (!p || !p.own || p.dragged || p.arm === "waiting") return;
     if (p.voice || p.arm === "off") return void invoke("orb_drag_end").catch(() => {});
     const now = performance.now(),
       t = Math.min(p.armAt + (+d.at || 0), now);
@@ -1193,6 +1225,7 @@ export function initWindow() {
     const wasDrag = press.dragged,
       wasVoice = press.voice,
       own = press.own,
+      resize = press.resize,
       // 网页已经看到越过 4px、程序报的越过还在路上就松手了（极快地一甩）：不算点击，停下程序、照常吸边
       flick = !wasDrag && !wasVoice && press.crossed;
     clearTimeout(press.lt);
@@ -1220,11 +1253,39 @@ export function initWindow() {
     // 松手：照原型（pointerup 时 drag = null、马上开始落定晃动）先停掉速度拉伸、开始晃动，
     // 再等程序停止跟随，马上吸边、记住位置（照原型：松手即吸附）
     jellyRelease(true);
-    try {
-      await invoke("orb_drag_end");
-    } catch (_) {}
+    const end = invoke("orb_drag_end").catch(() => null);
+    let restored = true;
+    if (resize) {
+      dragRestore = (async () => {
+        try {
+          // 程序只返回实际挪动过的边距；扩窗没赶上松手或失败时不补位置。
+          const [margin, grew] = await Promise.all([end, resize]);
+          restored = margin !== null;
+          if (!grew) return;
+          const deadline = performance.now() + 100;
+          while (!press && jellyNow() > 0.12 && performance.now() < deadline) await frame();
+          const pos = await winPos();
+          if (S.open || stage.host || body.classList.contains("big")) {
+            restored = false;
+            return;
+          }
+          body.style.removeProperty("--pad");
+          if (margin) await appWin.setPosition(new LogicalPosition(pos.x + margin, pos.y + margin));
+          await appWin.setSize(new LogicalSize(mutable.SMALL, mutable.SMALL));
+          syncHover();
+        } catch (e) {
+          restored = false;
+          toastErr(e);
+        } finally {
+          body.style.removeProperty("--pad");
+          dragRestore = null;
+        }
+      })();
+      await dragRestore;
+    } else await end;
     dragEndAt = performance.now();
     clearTimeout(moveTimer);
+    if (press || !restored) return;
     for (let i = 0; mutable.morphing && i < 20; i++) await new Promise((r) => setTimeout(r, 25)); // 贴边滑出等短动画
     settle();
   }

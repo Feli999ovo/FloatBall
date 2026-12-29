@@ -13,7 +13,7 @@ import { mood } from "./orb.js";
 import { peekBox, showPeek } from "./peek.js";
 import { submitPrompt } from "./send.js";
 import * as stage from "./stage.js";
-import { appWin, invoke, LogicalPosition, LogicalSize, orb, S, T } from "./state.js";
+import { appWin, invoke, LogicalPosition, LogicalSize, orb, orbScale, S, T } from "./state.js";
 import { toast } from "./toast.js";
 import { monitorArea, winPos } from "./window.js";
 
@@ -446,7 +446,7 @@ async function glance() {
   const gx = pt.x - o.cx,
     gy = pt.y - o.cy,
     d = Math.hypot(gx, gy) || 1,
-    k = (3 * 72) / 96; // 原型 96px 的球瞥 3px；眼睛按 72px 的球画（.face 整体缩放）
+    k = 3 * orbScale(); // --lx/--ly 是屏幕像素，默认瞥 3px
   const keep = [orb.style.getPropertyValue("--lx"), orb.style.getPropertyValue("--ly")];
   orb.style.setProperty("--lx", ((gx / d) * k).toFixed(1) + "px");
   orb.style.setProperty("--ly", ((gy / d) * k).toFixed(1) + "px");

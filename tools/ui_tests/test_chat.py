@@ -59,8 +59,8 @@ async def test_capsule_execution_mode(orb_page):
     assert not errors
 
 
-async def test_chat(orb_page):
-    pg, shot, _ = orb_page
+async def test_chat(orb_page_72):
+    pg, shot, _ = orb_page_72
     # 1 首次启动：没 Key 也只显示小球，不自动弹出设置挡住屏幕
     await pg.wait_for_timeout(900)
     m = await shot("01_first_run_orb")

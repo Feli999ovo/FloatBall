@@ -64,6 +64,26 @@ async def morph_page(request, orb_page):
     check(not errors, f"没有前端报错 {errors}")
 
 
+async def test_default_orb_geometry(morph_page):
+    pg, _, _, mode = morph_page
+    geom = await pg.evaluate("""async () => {
+        const stage = await import('./app/stage.js'), r = orb.getBoundingClientRect();
+        const frame = stage.host ? stage.screenBall() : {width: innerWidth * 2, height: innerHeight * 2};
+        return [S.cfg.orb_size, r.width, r.height, frame.width, frame.height, __mock.hoverArea.r,
+                document.querySelector('#bar').offsetWidth, getComputedStyle(orb.querySelector('.hl')).borderTopWidth];
+    }""")
+    assert geom == [96, 96, 96, 240, 240, 48, 96, '3px'], (mode, geom)
+    await pg.evaluate("expand('chat')")
+    await pg.wait_for_function("S.open && !morphing")
+    await pg.keyboard.press("Escape")
+    await pg.wait_for_function("!S.open && !morphing && document.body.classList.contains('collapsed')")
+    assert await pg.evaluate("""async () => {
+        const stage = await import('./app/stage.js');
+        return stage.host ? stage.screenBall() : {x: __mock.pos.x * 2, y: __mock.pos.y * 2,
+            width: innerWidth * 2, height: innerHeight * 2};
+    }""") == {'x': 2592, 'y': 760, 'width': 240, 'height': 240}
+
+
 async def sample_cap_geom(pg):
     """等随机眨眼及回弹过渡结束，同一帧取样，避免再次眨眼。"""
     snapshot = await pg.wait_for_function(
@@ -259,7 +279,7 @@ async def test_empty_enter_and_pending(morph_page):
     await pg.evaluate("__mock.progressRuns.at(-1).done(); __mock.progressProbe = null")
 
 
-@pytest.mark.parametrize("size", [60, 84])
+@pytest.mark.parametrize("size", [60, 84, 96])
 async def test_capsule_fixed_any_orb_size(morph_page, size):
     pg, shot, errs, mode = morph_page
     await pg.evaluate(f"Object.assign(__mock.cfg, {{ orb_size: {size} }}); __emit('config')")

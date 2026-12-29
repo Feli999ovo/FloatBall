@@ -343,7 +343,7 @@ pub fn save_prefs(
     if let Some(v) = prefs.tasks_shortcut {
         next.tasks_shortcut = v.trim().to_string();
     }
-    next.orb_size = prefs.orb_size.clamp(56, 88);
+    next.orb_size = prefs.orb_size.clamp(56, 96);
     next.glass = prefs.glass.min(60);
     if prefs.eye.len() == 7
         && prefs.eye.starts_with('#')

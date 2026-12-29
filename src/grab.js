@@ -149,7 +149,7 @@ async function shoot(r, win) {
   }
   th.style.transform = `translate(${r.l}px,${r.t}px)`;
   L.appendChild(th);
-  // 球周围的两圈涟漪（原型 #orb.feed .x-float::before/::after）：小球窗口只有 96 像素放不下，画在这个铺满屏幕的窗口里
+  // 球周围的两圈涟漪（原型 #orb.feed .x-float::before/::after）：小球窗口放不下，画在这个铺满屏幕的窗口里
   const rip = document.createElement("div");
   rip.className = "x-grab-rip";
   rip.setAttribute("aria-hidden", "true");

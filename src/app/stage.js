@@ -2,7 +2,7 @@
 // boxes inside it. Screen origins below always mean the *client* origin, not the ball.
 import { resetMorph } from "./morph.js";
 import { moreOpen } from "./peek.js";
-import { $, appWin, body, invoke, listen, mutable, orb, S } from "./state.js";
+import { $, appWin, body, CAP_H, invoke, listen, mutable, orb, S } from "./state.js";
 
 export let host = null;
 let ready = false,
@@ -94,9 +94,12 @@ export function measure() {
     hit = [ball],
     visible = [],
     targets = [ball];
-  // #77: the jelly's transformed bounds can exceed the normal 12px on release.
-  const jelly = shape($("#orb .jelly"), 999, 3);
-  visible.push(jelly, shape(orb, 999, orb.matches(".s-feed,.gulp,.eat") ? ball[2] * 0.65 : 6));
+  const capsule = S.open && body.classList.contains("big") && !body.classList.contains("morph");
+  // Windows 取 visible 和 hit 的并集，胶囊展开后不再画透明的球。
+  if (!capsule) {
+    const jelly = shape($("#orb .jelly"), 999, 3);
+    visible.push(jelly, shape(orb, 999, orb.matches(".s-feed,.gulp,.eat") ? ball[2] * 0.75 : 6));
+  }
   let card = null;
   if (body.classList.contains("big")) {
     // 胶囊条：#bar 和 .cap 的并集（形变前半段 .cap 比 #bar 宽、照原型高 74），留 8 给弹簧过冲和落定晃动
@@ -107,7 +110,13 @@ export function measure() {
       w = Math.max(a.right, c.right) - l,
       h = Math.max(a.bottom, c.bottom) - t,
       m = 8;
-    const bar = [l - m, t - m, w + 2 * m, h + 2 * m, Math.min(w, h) / 2 + m];
+    let bar = [l - m, t - m, w + 2 * m, h + 2 * m, Math.min(w, h) / 2 + m];
+    // 展开后用胶囊左端圆帽代替透明的 96px 球作为命中和拖放区，不让球挡住上下的空白。
+    if (capsule) {
+      const top = a.top + (a.height - CAP_H) / 2;
+      hit[0] = targets[0] = [a.left, top, CAP_H, CAP_H, CAP_H / 2];
+      bar = [a.left - m, top - m, a.width + 2 * m, CAP_H + 2 * m, CAP_H / 2 + m];
+    }
     visible.push(bar);
     hit.push(bar);
     if (S.open) targets.push(bar);

@@ -1,4 +1,6 @@
 export const mutable = {};
+export const ORB_SIZE = 96; // 原型基准直径；只有自选尺寸需要等比换算
+export const orbScale = () => (S.cfg?.orb_size || ORB_SIZE) / ORB_SIZE;
 
 // 对话卡片标题（原型 syncChat）：按码位截取，最多 16 个字，只有真的截断才加「…」
 export const chatTitle = (s) => {
@@ -53,7 +55,7 @@ export function initState() {
   ask = $("#ask");
   // 尺寸（逻辑像素）
   PAD = 12;
-  mutable.SMALL = 72 + PAD * 2;
+  mutable.SMALL = ORB_SIZE + PAD * 2;
   // 收起时的窗口边长 = 小球直径 + 两边留白；小球大小在设置里能改（见 applyLook）
   // 展开后照原型：卡片 340 宽，胶囊 288 长；卡片在胶囊上居中，所以小球那一侧多出 OVER。
   // 卡片高度照原型 placeChat 随内容长：最矮 160，最高 min(480, 这一侧放得下的)；选上下方向时按 260 算放不放得下

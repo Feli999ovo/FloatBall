@@ -2,8 +2,8 @@
 // 注意：真实 Tauri 的 invoke 失败时抛出的是字符串，所以这里有些 throw 故意不用 Error，别改成 new Error。
 (() => {
   const st = {
-    pos: { x: 1300, y: 380 },
-    size: { w: 96, h: 96 },
+    pos: { x: 1296, y: 380 },
+    size: { w: 120, h: 120 },
     mon: { w: 1440, h: 900 },
     cfg: {
       models: [],
@@ -39,7 +39,7 @@
       talk_shortcut: "RightAlt",
       voice: { lang: "auto", after: "send", tts: false, model: 0, stt: "whisper-1", engine: "system" },
       position: null,
-      orb_size: 72,
+      orb_size: 96,
       glass: 25,
       eye: "#FFF1DC",
       idle_ms: 60000,
@@ -583,6 +583,7 @@
         if (st.dragStop) st.dragStop();
         st.dragArmed = (st.dragArmed || 0) + 1;
         st.dragGrab = { x: a.x, y: a.y };
+        st.dragMargin = 0;
         st.dragSteps = 0;
         const t0 = performance.now(),
           pr = window.orbPress;
@@ -630,7 +631,15 @@
           t = now;
         };
         window.addEventListener("pointermove", mv, true);
-        st.dragStop = () => window.removeEventListener("pointermove", mv, true);
+        st.dragResize = (side) => {
+          if (!on || !a.small || side !== a.small + 32 || st.dragMargin) return;
+          st.dragMargin = 16;
+          shift(-16, -16);
+        };
+        st.dragStop = () => {
+          st.dragResize = null;
+          window.removeEventListener("pointermove", mv, true);
+        };
         return null;
       }
       // 收起时小球的圆：真程序（Windows）据此读光标、发 orb-hover；这里只记下（测试可以手动发 orb-hover）
@@ -642,7 +651,7 @@
         if (st.dragStop) st.dragStop();
         st.dragStop = null;
         st.dragEnded = (st.dragEnded || 0) + 1;
-        return null;
+        return st.dragMargin || 0;
       case "test_connection":
         st.testArgs = a;
         if (/bad/.test(a.baseUrl))
@@ -786,7 +795,7 @@
         if (!window.__stageV2) return null;
         if (a.center && a.generation !== st.host?.generation) return null;
         if (st.host && !a.center) return st.host;
-        const side = (st.cfg.orb_size || 72) + 24;
+        const side = (st.cfg.orb_size || 96) + 24;
         const center = a.center || [st.pos.x * 2 + side, st.pos.y * 2 + side];
         const screen = st.screens?.find(
           (m) => center[0] >= m.x && center[1] >= m.y && center[0] < m.x + m.w && center[1] < m.y + m.h,
@@ -821,7 +830,7 @@
         return true;
       case "stage_abort":
         if (st.host && a.generation === st.host.generation) {
-          const side = (st.cfg.orb_size || 72) + 24;
+          const side = (st.cfg.orb_size || 96) + 24;
           st.pos = { x: st.host.center[0] / 2 - side / 2, y: st.host.center[1] / 2 - side / 2 };
           st.host = st.layout = null;
           window.__stageV2 = false;
@@ -1323,6 +1332,7 @@
       if (st.winDelay) await new Promise((r) => setTimeout(r, st.winDelay));
       st.resizeCount = (st.resizeCount || 0) + 1;
       st.size = { w: s.width, h: s.height };
+      st.dragResize?.(s.width);
       if (window.__resize) await window.__resize(s.width, s.height);
     },
     setPosition: async (p) => {

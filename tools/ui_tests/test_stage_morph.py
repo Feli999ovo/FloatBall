@@ -6,8 +6,8 @@ from ui_support import capsule_action, enable_model, ready_capsule
 
 
 @pytest_asyncio.fixture
-async def stage_page(orb_page):
-    page, shot, errors = orb_page
+async def stage_page(orb_page_72):
+    page, shot, errors = orb_page_72
     await page.add_init_script('window.__stageV2 = true')
     await page.reload()
     await page.wait_for_function('__mock.layout?.frame && __mock.cfg.position && !morphing')

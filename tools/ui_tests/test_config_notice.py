@@ -9,7 +9,7 @@ NOTICE = "设置文件读不出来，已备份到 C:\\cfg\\config.json.bad-20261
 
 
 async def _open_orb_with_notice(b, base_url, config=None):
-    ctx = await b.new_context(viewport={"width": 96, "height": 96}, device_scale_factor=2)
+    ctx = await b.new_context(viewport={"width": 120, "height": 120}, device_scale_factor=2)
     pg = await ctx.new_page()
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))

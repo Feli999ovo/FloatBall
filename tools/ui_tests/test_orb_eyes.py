@@ -17,9 +17,9 @@ async def settle(pg):
     return await pg.evaluate(EYES)
 
 
-async def test_global_cursor_drives_eyes(orb_page):
+async def test_global_cursor_drives_eyes(orb_page_72):
     """Rust 发来的全局光标（窗口外）让眼睛朝指针偏、高光反向偏（原型 96 像素球上 ±2.5 / ±4px，72 像素球 ×0.75），300px 外不动；展开、拖动时停读"""
-    pg, shot, errs = orb_page
+    pg, shot, errs = orb_page_72
     await pg.wait_for_timeout(300)
     # 还没设置模型时启动会好奇 4 秒：好奇时照原型的老算法，眼睛朝指针偏 6px（96 球）×0.75 × min(距离 / 160, 1)，球朝指针歪 min(距离 / 30, 8)°
     await cursor(pg, 48 + 150, 48)
@@ -182,9 +182,9 @@ SLEEP = """(() => { const o = document.querySelector('#orb'), cs = (s) => getCom
              l: [a.left, a.top, a.width, a.height], r: [b.left, b.top, b.width, b.height] }; })()"""
 
 
-async def test_sleep_looks_like_prototype(orb_page):
+async def test_sleep_looks_like_prototype(orb_page_72):
     """睡眠照原型：闭眼是两道向下弯的弧线（不是短横）、脸变淡、玻璃压暗、折射层降到一半，球往下沉慢慢呼吸；眼睛不跟指针"""
-    pg, shot, errs = orb_page
+    pg, shot, errs = orb_page_72
     await shot("sleep_before")
     await cursor(pg, 48 + 150, 48)
     await pg.wait_for_timeout(300)
@@ -322,9 +322,9 @@ GROW = """async () => { const w = await import('./app/window.js'); const c = doc
              stopInHeader: s.top >= hd.top - 0.5 && s.bottom <= hd.bottom + 0.5, flip: document.body.classList.contains('flip-y') }; }"""
 
 
-async def test_card_grows_with_content(orb_page):
+async def test_card_grows_with_content(orb_page_72):
     """卡片照原型随内容长高（最矮 160、最高 S.cardMax），窗口按最高留好、透明部分不接鼠标；「停止生成」在卡片头里，不占对话区"""
-    pg, shot, errs = orb_page
+    pg, shot, errs = orb_page_72
     await enable_model(pg)
     await pg.evaluate("__mock.pos = {x: 300, y: 700}")
     await pg.evaluate("__mock.replyText = '你好！这是审计用的本地假模型。\\n\\n1. 第一项\\n2. 第二项\\n3. 第三项\\n4. 第四项'; __mock.slow = true")

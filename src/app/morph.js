@@ -1,6 +1,6 @@
 import { calm, jellyNow, jellyWobble } from "./jelly.js";
 import { lensCore } from "./lens.js";
-import { $, body, CAP_H, CAP_W, mutable, orb } from "./state.js";
+import { $, body, CAP_H, CAP_W, mutable, ORB_SIZE, orb } from "./state.js";
 
 /* ───────── 展开 / 收起的形变（照原型 design-reference/index.html 的形变时间轴 T，约 2318、2543–2570、2705–2760 行）─────────
    T 是毫秒，0 = 球，900 = 胶囊：
@@ -62,7 +62,7 @@ export function frameAt(T, S, dir) {
     v = v0(T),
     cw = v > 0 ? Wt * (0.55 + 0.45 * back(v)) : S;
   // 原型：球（96）横向拉到胶囊起始宽 cw0、纵向压到胶囊高 74（sy → 0.8，乘上 0.97 正好 74/96），交叉淡入时两者外形一样。
-  // 胶囊照原型定死 74 高，小球大小可调（默认 72），所以纵向压到 74 / (0.97·S)：球 96 时正好是原型的 0.8，72 时略微拉高到 74
+  // 胶囊照原型定死 74 高，小球大小可调（默认 96），所以纵向压到 74 / (0.97·S)：球 96 时正好是原型的 0.8，72 时略微拉高到 74
   const e1 = ease(clamp((T - 250) / 300, 0, 1)),
     sx = 1 + (cw0 / (1.02 * S) - 1) * e1,
     sy = 1 + (CAP_H / (0.97 * S) - 1) * e1;
@@ -96,13 +96,13 @@ export function frameAt(T, S, dir) {
 
 // 现在胶囊（#bar）该多宽：舞台按它摆 #bar 的位置（往左长时右端不动）
 export function barWidth() {
-  if (!M.anim && !body.classList.contains("morph")) return M.T >= T_END ? CAP_W : orb.offsetWidth || 72;
-  return frameAt(M.T, orb.offsetWidth || 72, M.dir).gw;
+  if (!M.anim && !body.classList.contains("morph")) return M.T >= T_END ? CAP_W : orb.offsetWidth || ORB_SIZE;
+  return frameAt(M.T, orb.offsetWidth || ORB_SIZE, M.dir).gw;
 }
 
 function apply() {
   const e = parts(),
-    S = orb.offsetWidth || 72,
+    S = orb.offsetWidth || ORB_SIZE,
     dir = M.dir,
     f = frameAt(M.T, S, dir),
     right = dir < 0,

@@ -49,9 +49,9 @@ async def emit(pg, t, x=0, y=0, paths=None):
     await pg.evaluate(EMIT, [t, x, y, paths or []])
 
 
-async def test_drop_file_on_orb(orb_page):
+async def test_drop_file_on_orb(orb_page_72):
     """拖文件到小球上：变大睁眼、眼睛盯着文件、放下吞一口后文件进附件；离开时恢复；展开时也能拖"""
-    pg, shot, errs = orb_page
+    pg, shot, errs = orb_page_72
     s0 = await pg.evaluate(STATE)
     check(s0["w"] == 96 and "s-feed" not in s0["cls"], f"收起时窗口是小球大小 {s0['w']}")
     p0 = dict(s0["pos"])
