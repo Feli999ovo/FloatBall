@@ -150,11 +150,12 @@ export function vcTick() {
       vcPlaceBub();
     }
   }
-  if (el > VC_MAXMS) return mutable.vc.mode === "dict" ? vcDictStop() : vcRelease(); // 最长 2 分钟
+  if ((mutable.vc.mode === "auto" && el >= 3000) || el > VC_MAXMS)
+    return mutable.vc.mode === "dict" ? vcDictStop() : vcRelease();
   mutable.vc.raf = requestAnimationFrame(vcTick);
 }
 
-// 开始录音。mode：press 长按小球 / key 快捷键 / dict 胶囊麦克风
+// 开始录音。mode：press 长按小球 / key 快捷键 / dict 胶囊麦克风 / auto 悬停入口（3 秒）
 export async function vcStart(mode) {
   if (mutable.vc || S.busy || mutable.morphing) return false;
   const nr = vcNotReady();

@@ -64,12 +64,7 @@
       hover: {
         on: true,
         delay: 350,
-        order: [
-          { id: "shot", show: true },
-          { id: "new", show: true },
-          { id: "hist", show: true },
-          { id: "tasks", show: true },
-        ],
+        order: ["shot", "win", "voice", "new", "hist", "skills", "cron", "tasks"].map((id, i) => ({ id, show: i < 4 })),
       },
       autostart: false,
       platform: "windows",
@@ -695,6 +690,7 @@
         return null;
       case "ctx_act":
         (st.ctxActs ||= []).push(a.id);
+        if (a.id) window.__emit("menu", a.id);
         return null;
       case "ctx_prefetch":
         st.ctxPrefetch = (st.ctxPrefetch || 0) + 1;

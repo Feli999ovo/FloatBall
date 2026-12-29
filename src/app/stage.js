@@ -139,10 +139,13 @@ export function measure() {
   for (const el of document.querySelectorAll(
     "#peek.on,.x-hvq.on .x-hvb,#hvTip.on,#vcBub.on,#vcRip.on i,#feedCard.on,#toast.on",
   )) {
-    const v = shape(el, el.matches(".x-hvb, #vcRip i") ? 999 : 12);
+    const bubble = el.matches(".x-hvb"),
+      v = shape(el, bubble || el.matches("#vcRip i") ? 999 : 12);
     if (v[2] < 1 || v[3] < 1) continue;
     visible.push(v);
-    if (el.matches("#peek,.x-hvb,#toast:has(.toast-action)")) hit.push(v);
+    // 原型 .x-hvb::before 比可见小泡多 5px 的点击区；不把悬停桥加入原生命中区。
+    if (bubble) hit.push(shape(el, 999, 5));
+    else if (el.matches("#peek,#toast:has(.toast-action)")) hit.push(v);
   }
   drops = targets;
   return { generation: host.generation, orb: ball, card, visible, hit, drops: targets };

@@ -180,7 +180,16 @@ export function initAppearance() {
   $("lkGlass").addEventListener("input", showGlass);
   $("lkGlass").addEventListener("change", savePrefs);
   // 悬停快捷入口的列表（原型的 hvRenderList）：勾选、上移、下移，最多 4 个
-  HV_NAME = { shot: "截屏提问", new: "新对话", hist: "历史记录", tasks: "任务列表" };
+  HV_NAME = {
+    shot: "截屏提问",
+    win: "发送当前窗口",
+    voice: "语音输入",
+    new: "新对话",
+    hist: "历史记录",
+    skills: "技能库",
+    cron: "定时任务",
+    tasks: "任务列表",
+  };
   mutable.hvOrder = [];
   // 快捷键：原型的「录制」。写进配置用 Tauri 的写法（Alt+Space），显示用原型的写法（⌥ Space）
   KEY_DEF = [

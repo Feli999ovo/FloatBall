@@ -403,7 +403,12 @@ async def test_settings(b, base_url, platform):
         check(c["idle_ms"] == 0 and c["follow_system"] is True and c["auto_dock"] is False and c["calm"] is True, P + f"睡觉时间和三个开关改了就保存 {c['idle_ms']} {c['follow_system']} {c['auto_dock']} {c['calm']}")
         for i in ("#lkSys", "#lkDock", "#lkCalm"): await sp.click(i); await sp.wait_for_timeout(120)
         await sp.select_option("#lkIdle", "600000"); await sp.wait_for_timeout(150)
-        # 悬停快捷入口：开关、速度、勾选、排序
+        # 悬停快捷入口：新默认四选、其余四项到上限不可选
+        selected = await sp.eval_on_selector_all("#hvList li", "xs => xs.map(e => [e.dataset.id, e.querySelector('input').checked, e.querySelector('input').disabled])")
+        check(selected == [[i, n < 4, n >= 4] for n, i in enumerate(["shot", "win", "voice", "new", "hist", "skills", "cron", "tasks"])], P + f"悬停入口默认勾选与原型一致 {selected}")
+        # 用旧版四项配置覆盖 mock，保留已有的精确排序、勾选和保存断言。
+        await sp.evaluate("__mock.cfg.hover.order = ['shot','new','hist','tasks'].map(id => ({id, show:true})); __emit('config')")
+        await sp.wait_for_function("document.querySelectorAll('#hvList li').length === 4")
         await sp.click("#hvSpd button:has-text('快')"); await sp.wait_for_timeout(150)
         await sp.click("#hvList [data-id=tasks] [data-d=up]"); await sp.wait_for_timeout(150)
         check(await sp.eval_on_selector("#hvList [data-id=tasks] [data-d=up]", "e => !!(document.activeElement.closest && document.activeElement.closest('li') && document.activeElement.closest('li').dataset.id === 'tasks')"), P + "排序后焦点跟着这一项")

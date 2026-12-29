@@ -13,6 +13,20 @@ import { collapse, expand, gliding, press, setDock, settle, toggle } from "./win
 
 export let inScr, scrBusy;
 
+export async function showRoutines() {
+  await expand("task");
+  // 原型只切到任务页、不滚动。真机上 expand 返回时网页视口可能还是小球大小（#tasks 只有几十像素高），
+  // 这时滚到组标题会把顶上的 Agents 头像条滚出去、窗口长大后也回不来：等 #tasks 有了卡片高度，
+  // 从顶上开始，组标题确实在可见区域下面时才滚
+  for (let i = 0; $("#tasks").clientHeight < 120 && i < 30; i++) await new Promise((r) => setTimeout(r, 20));
+  $("#tasks").scrollTop = 0;
+  $("#routineHead").scrollIntoView({ block: "nearest" });
+  // 审计第一、二轮真机上任务页没有 Agents 头像条（配了 4 个 Agent），浏览器里复现不了：记一行查原因
+  jslog(
+    `定时任务：Agents ${((S.cfg && S.cfg.agents) || []).length} 个，头像条 ${!!$("#tasks .x-ags")}，任务区高 ${$("#tasks").clientHeight}，滚动 ${$("#tasks").scrollTop}`,
+  );
+}
+
 export async function screenCheck() {
   const mode = S.cfg && S.cfg.screen;
   if (
@@ -197,17 +211,7 @@ export function initMonitors() {
         expand("task");
         break;
       case "routines":
-        await expand("task");
-        // 原型只切到任务页、不滚动。真机上 expand 返回时网页视口可能还是小球大小（#tasks 只有几十像素高），
-        // 这时滚到组标题会把顶上的 Agents 头像条滚出去、窗口长大后也回不来：等 #tasks 有了卡片高度，
-        // 从顶上开始，组标题确实在可见区域下面时才滚
-        for (let i = 0; $("#tasks").clientHeight < 120 && i < 30; i++) await new Promise((r) => setTimeout(r, 20));
-        $("#tasks").scrollTop = 0;
-        $("#routineHead").scrollIntoView({ block: "nearest" });
-        // 审计第一、二轮真机上任务页没有 Agents 头像条（配了 4 个 Agent），浏览器里复现不了：记一行查原因
-        jslog(
-          `定时任务：Agents ${((S.cfg && S.cfg.agents) || []).length} 个，头像条 ${!!$("#tasks .x-ags")}，任务区高 ${$("#tasks").clientHeight}，滚动 ${$("#tasks").scrollTop}`,
-        );
+        await showRoutines();
         break;
       case "wake":
         // 移到菜单途中指针可能已经把小球唤醒；别再切回睡眠，也不覆盖刚完成的任务表情。
