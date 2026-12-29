@@ -4,7 +4,7 @@ import { hv, hvHide, hvTrack } from "./hover.js";
 import { calm, jellyDragStart, jellyGrab, jellyKick, jellyRelease, jellySample } from "./jelly.js";
 import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
 import { barWidth, morph, morphing as morphRunning, morphTo } from "./morph.js";
-import { mood, poke } from "./orb.js";
+import { mood, poke, rememberCollapsePointer } from "./orb.js";
 import { hidePeek, moreDd, moreOpen, peekBox, placeMore } from "./peek.js";
 import * as stage from "./stage.js";
 import {
@@ -738,8 +738,9 @@ function restMood() {
    都放完后窗口再换回小球大小（有舞台窗口时只是网页里挪框，屏幕上什么都不动）。倒放途中又展开：由展开接着正放，这里不再换版面。 */
 export async function collapse() {
   moreOpen(false);
-  if (stage.host && S.open) return changeStage(false);
-  if (!S.open || (mutable.morphing && !morphRunning())) return;
+  if (!S.open || (!stage.host && mutable.morphing && !morphRunning())) return;
+  rememberCollapsePointer();
+  if (stage.host) return changeStage(false);
   mutable.morphing = true;
   S.open = false;
   S.bdTok = null; // 还没到的底图不再用
