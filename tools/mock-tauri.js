@@ -123,6 +123,8 @@
     );
   // 真实程序里设置变了会给小球窗口发 config 事件
   const changed = () => setTimeout(() => window.__emit("config"), 0);
+  const rtSpec = (r) =>
+    JSON.stringify([r.name, r.prompt, r.every, r.weekday, r.monthday, r.date, r.time, r.scope, r.allow]);
   async function invoke(cmd, a = {}) {
     st.calls.push(cmd);
     switch (cmd) {
@@ -306,21 +308,36 @@
       case "save_routine": {
         const r = { ...a.routine },
           list = (st.cfg.routines ||= []);
-        if (!String(r.prompt || "").trim()) throw "要写上每次让它做什么";
-        if (r.every === "once" && new Date(`${r.date}T${r.time}`).getTime() <= Date.now()) throw "这个时间已经过了";
-        r.name = String(r.name || "").trim() || r.prompt.trim().slice(0, 12);
+        if (!String(r.prompt || "").trim()) throw new Error("要写上每次让它做什么");
+        if (r.every === "once" && new Date(`${r.date}T${r.time}`).getTime() <= Date.now()) {
+          throw new Error("这个时间已经过了");
+        }
+        r.prompt = r.prompt.trim();
+        r.name = String(r.name || "").trim() || r.prompt.slice(0, 12);
+        r.allow = ["读文件", "写入", "删除"].filter((kind) => r.allow?.includes(kind));
+        r.scope = (r.scope || "").trim();
         const old = list.find((x) => r.id && x.id === r.id);
-        if (old) Object.assign(old, r, { runs: old.runs || [] });
+        r.approval = old && rtSpec(old) === rtSpec(r) ? old.approval || "" : "";
+        if (old) Object.assign(old, r, { last: old.last, runs: old.runs || [] });
         else {
           let i = 1;
-          while (list.some((x) => x.id === "rt" + i)) i++;
-          r.id = "rt" + i;
+          while (list.some((x) => x.id === `rt${i}`)) i++;
+          r.id = `rt${i}`;
           r.runs = [];
           list.push(r);
         }
         (st.saved ||= []).push(r.id);
         changed();
         return r.id;
+      }
+      case "approve_routine": {
+        const r = (st.cfg.routines || []).find((x) => x.id === a.expected.id);
+        if (!r || rtSpec(r) !== rtSpec(a.expected)) throw new Error("定时任务已修改，请重新查看后批准");
+        if (r.allow.length && !r.scope) throw new Error("请填写文件夹路径");
+        st.rtApprovalSeq = (st.rtApprovalSeq || 0) + 1;
+        r.approval ||= `approval-${st.rtApprovalSeq}`;
+        changed();
+        return null;
       }
       case "delete_routine":
         st.cfg.routines = (st.cfg.routines || []).filter((r) => r.id !== a.id);
@@ -454,8 +471,9 @@
             .map((r) => [r.id, st.rtNextAt || Math.floor(Date.now() / 1000) + 86400]),
         );
       case "routine_done": {
-        const r = (st.cfg.routines || []).find((x) => x.id === a.id);
-        if (r) (r.runs ||= []).unshift({ at: Math.floor(Date.now() / 1000), ok: a.ok, note: a.note });
+        const r = (st.cfg.routines || []).find((x) => x.id === a.id && x.approval && x.approval === a.approval);
+        if (!r) return null;
+        (r.runs ||= []).unshift({ at: Math.floor(Date.now() / 1000), ok: a.ok, note: a.note });
         (st.rtDone ||= []).push([a.id, a.ok, a.note]);
         changed();
         return null;
@@ -833,6 +851,21 @@
         st.cancelled = a.id;
         return null;
       case "chat": {
+        const launch = a.routineRun;
+        const routine = launch && (st.cfg.routines || []).find((r) => r.id === launch.id);
+        if (launch) {
+          if (!routine?.approval || routine.approval !== launch.approval) {
+            throw new Error("请先批准当前定时任务及其权限范围");
+          }
+          if (launch.due) {
+            if (!routine.on || (routine.last || 0) >= launch.due) throw new Error("这次定时任务已派发、暂停或过期");
+            routine.last = launch.due;
+            if (routine.every === "once") routine.on = false;
+            changed();
+          }
+          a.messages = [{ role: "user", content: routine.prompt }];
+          (st.rtStarts ||= []).push(launch.id);
+        }
         const last = a.messages[a.messages.length - 1];
         const q = typeof last.content === "string" ? last.content : last.content[0].text;
         st.lastMessages = a.messages.slice();
@@ -888,9 +921,9 @@
           }
           return null;
         }
-        if (st.routineProbe && q === st.routineProbe) {
-          st.lastRoutineAllow = a.preAllow;
-          const pre = a.preAllow.includes("写入");
+        if (routine && st.routineProbe && q === st.routineProbe) {
+          st.lastRoutineAllow = routine.allow;
+          const pre = routine.scope === "/mock/reports" && routine.allow.includes("写入");
           const out = (event) => ch.onmessage(event);
           const pill = (status, result = "") =>
             out({ type: "tool", call: "write-1", agent: "主控", name: "写入文件", arg: "周报.txt", status, result });

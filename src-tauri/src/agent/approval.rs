@@ -3,7 +3,7 @@
 //! [`Task::authorize`] 是唯一入口：先由 [`Task::gate`] 定档位（工具本身的风险，再按
 //! 允许范围、敏感路径、外发污染调整，见 guard.rs），再看「总是允许」、这次任务里允许过的
 //! 范围和定时任务预授权，都不满足才弹确认卡。exec.rs 只调 authorize。
-use super::tool::{Access, Ctx, Outbound, Tool};
+use super::tool::{Access, Ctx, Outbound, Risk, Tool};
 use super::*;
 
 /// 一次工具调用要不要问、怎么问
@@ -29,9 +29,12 @@ pub(super) struct Approved {
 }
 
 impl Task {
+    pub(super) fn routine_current(&self) -> bool {
+        self.routine.as_ref().is_none_or(|r| (r.current)())
+    }
+
     /// 这次调用的确认档位：工具本身的风险，再按允许范围、敏感路径、污染调整
-    pub(super) fn gate(&self, tool: &dyn Tool, a: &Value, cx: &Ctx) -> Gate {
-        let r = tool.risk(a, cx);
+    fn base_gate(&self, tool: &dyn Tool, a: &Value, r: Risk) -> Gate {
         let mut g = Gate {
             rk: r.level,
             kind: r.kind,
@@ -42,7 +45,7 @@ impl Task {
             path: None,
         };
         match r.access {
-            Access::None => g,
+            Access::None | Access::External | Access::AttachedFile => g,
             Access::Read { dir } => self.read_gate(dir, &arg(a, "path")),
             Access::Write => {
                 let p = arg(a, "path");
@@ -204,6 +207,47 @@ impl Task {
         g
     }
 
+    /// 定时任务不继承普通会话的「总是允许」或本次缓存。批准只覆盖指定目录内、
+    /// 已选种类的文件访问；敏感位置、外发、MCP 和其他文件始终单独确认。
+    fn routine_gate(&self, access: Access, a: &Value, g: &mut Gate) -> bool {
+        let Some(r) = &self.routine else { return false };
+        match access {
+            Access::Read { .. } | Access::Write => {
+                let path = arg(a, "path");
+                let raw = Path::new(&path);
+                let real = match access {
+                    Access::Read { .. } if raw.is_absolute() => g.path.clone(),
+                    Access::Write if raw.is_absolute() => scheduled_write_path(raw),
+                    _ => None,
+                };
+                let in_scope =
+                    real.filter(|p| r.folder.as_ref().is_some_and(|root| p.starts_with(root)));
+                if !g.no_always && r.kinds.contains(&g.kind) && in_scope.is_some() {
+                    g.rk = 0;
+                    g.path = in_scope;
+                    return true;
+                }
+                if g.desc.is_empty() {
+                    g.desc = format!("{}：{path}", g.kind);
+                }
+            }
+            Access::Send(Outbound::Query) if g.rk == 0 => {
+                g.kind = "外发".into();
+                g.desc = format!("搜索：{}", arg(a, "query"));
+            }
+            Access::Send(Outbound::Url { verb }) if g.rk == 0 => {
+                g.kind = "外发".into();
+                g.desc = format!("{verb}：{}", arg(a, "url"));
+            }
+            Access::Send(_) | Access::External | Access::AttachedFile => {}
+            Access::None => return false,
+        }
+        g.rk = 2;
+        g.no_always = true;
+        g.once = false;
+        false
+    }
+
     /// 定档位，需要时问用户。拒绝时返回告诉模型的话（已经发了拒绝的药丸）
     pub(super) async fn authorize(
         &self,
@@ -213,9 +257,15 @@ impl Task {
     ) -> Result<Approved, String> {
         // 「修改后允许」改了网址或搜索词：按改过的参数重新判断，还要确认就再问一次
         let mut run_path: Option<PathBuf>;
-        let mut pre_authorized = false;
+        let mut pre_authorized;
         loop {
-            let gate = self.gate(tool, &a, cx);
+            if !self.routine_current() {
+                return Err("定时任务的批准已失效".into());
+            }
+            let risk = tool.risk(&a, cx);
+            let access = risk.access;
+            let mut gate = self.base_gate(tool, &a, risk);
+            pre_authorized = self.routine_gate(access, &a, &mut gate);
             run_path = gate.path.clone();
             if gate.rk == 0 {
                 break;
@@ -241,7 +291,7 @@ impl Task {
                 break;
             }
             let (name, shown) = tools::label(tool, &a);
-            if !tool.reports_itself() && (no_always || !self.pre_authorized(&kind)) {
+            if !tool.reports_itself() {
                 self.pill(
                     cx.call,
                     cx.agent,
@@ -252,10 +302,12 @@ impl Task {
                     tool.pill_path(&a),
                 );
             }
-            let (ans, pre) = self
+            let ans = self
                 .ask(cx.call, &kind, &desc, &scope, rk == 2, no_always)
                 .await;
-            pre_authorized = pre;
+            if !self.routine_current() {
+                return Err("定时任务的批准已失效".into());
+            }
             if !ans.allow {
                 let why = if ans.reason.is_empty() {
                     tool.refusal().to_string()
@@ -291,7 +343,7 @@ impl Task {
                     scope: scope.clone(),
                 });
             }
-            if !pre_authorized && rk == 1 && once {
+            if rk == 1 && once {
                 self.allowed.lock().unwrap().insert(key);
             }
             if !recheck {
@@ -313,4 +365,17 @@ impl Task {
             pre_authorized,
         })
     }
+}
+
+/// 写入新文件时至少要能解析已存在的父目录；有歧义、绕行或悬空链接就交给逐次确认。
+fn scheduled_write_path(raw: &Path) -> Option<PathBuf> {
+    let real = if let Ok(p) = guard::canon(raw) {
+        p
+    } else if std::fs::symlink_metadata(raw).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        guard::canon(raw.parent()?).ok()?.join(raw.file_name()?)
+    } else {
+        return None;
+    };
+    (real == guard::lexical(raw)).then_some(real)
 }

@@ -171,7 +171,7 @@ fn env_with_memory(
         dir.path().join("回收站"),
         Arc::new(move |e| ev.lock().unwrap().push(e)),
         false,
-        vec![],
+        None,
         Arc::new(crate::changes::Changes::default()),
         dir.path().join("改动备份"),
     );

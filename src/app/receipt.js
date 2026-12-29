@@ -174,7 +174,7 @@ export function renderReview(list, changes, conv) {
     addUserBubble(title, [], conv);
     conv.msgs.push({ role: "user", content: prompt });
     saveMsg(conv, "user", title).catch(() => {});
-    run(undefined, conv, true, [], agent);
+    run(undefined, conv, true, null, agent);
   };
   list.append(button, form);
 }

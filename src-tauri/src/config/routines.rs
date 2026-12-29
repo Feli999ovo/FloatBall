@@ -16,6 +16,10 @@ pub struct Routine {
     pub monthday: u8,
     pub date: String,
     pub allow: Vec<String>,
+    /// 定时任务独有的本地文件夹范围
+    pub scope: String,
+    /// 后端授予的批准：编号和批准时的配置快照；旧配置留空
+    pub approval: String,
     /// "HH:MM"（每小时时只用分钟）
     pub time: String,
     pub on: bool,
@@ -36,6 +40,8 @@ impl Default for Routine {
             monthday: 1,
             date: String::new(),
             allow: vec![],
+            scope: String::new(),
+            approval: String::new(),
             time: "09:00".into(),
             on: true,
             last: 0,

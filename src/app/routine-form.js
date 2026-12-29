@@ -1,7 +1,7 @@
 import { run } from "./chat.js";
 import { addUserBubble, Conv, goConv, saveMsg, showConv } from "./conversation.js";
 import { showPeek } from "./peek.js";
-import { RT_ALLOW, rtBox, rtBtns, rtDl, WK } from "./routines.js";
+import { RT_ALLOW, rtBox, rtBtns, rtDl, rtShowApproval, WK } from "./routines.js";
 import { invoke, mutable, S, T } from "./state.js";
 import { renderTasks } from "./tasks.js";
 import { toast, toastErr } from "./toast.js";
@@ -98,16 +98,19 @@ export function rtForm(dr) {
   row("何时运行", wrap);
   const permissions = document.createElement("details"),
     legend = document.createElement("summary");
-  legend.textContent = "不在电脑前时也允许";
+  legend.textContent = "定时运行的文件权限";
   permissions.appendChild(legend);
   const explanation = document.createElement("p");
-  explanation.textContent = "只对这个定时任务有效";
-  permissions.appendChild(explanation);
-  for (const [kind, text] of RT_ALLOW) {
+  explanation.textContent = "只允许勾选的操作访问这个文件夹。其他文件、MCP、联网和邮件草稿都逐次确认。";
+  const scope = inp("scope", "填写已有文件夹的完整路径", "允许的文件夹");
+  scope.value = dr.scope || "";
+  permissions.append(explanation, scope);
+  for (const [kind, text, manual] of RT_ALLOW) {
     const label = document.createElement("label"),
       input = document.createElement("input");
     input.type = "checkbox";
-    input.checked = (dr.allow || []).includes(kind);
+    input.disabled = Boolean(manual);
+    input.checked = !manual && (dr.allow || []).includes(kind);
     input.onchange = () => {
       dr.allow = input.checked ? [...(dr.allow || []), kind] : (dr.allow || []).filter((k) => k !== kind);
     };
@@ -169,18 +172,17 @@ export async function rtSave(r, msg) {
 }
 
 // 跑一次定时任务：开一个新对话在后台跑（和普通提问一样，审批卡、预算、历史都照常），不打扰当前对话
-export function rtRun(r, note) {
+export function rtRun(r, note, due = 0) {
+  if (!r.approval) {
+    rtShowApproval(r);
+    return;
+  }
   const keep = S.conv,
     c = Conv(null, "定时 · " + r.name);
   showConv(c);
   S.msgs.push({ role: "user", content: r.prompt });
   addUserBubble(r.prompt, []);
-  run(undefined, c, false, r.allow || []);
-  const task = c.task;
-  if (task) {
-    task.title = "定时 · " + r.name;
-    task.rt = { id: r.id, note };
-  }
+  run(undefined, c, false, { id: r.id, approval: r.approval, due, note, title: "定时 · " + r.name });
   saveMsg(c, "user", r.prompt).catch(() => {});
   if (keep !== c) showConv(keep);
   renderTasks();
@@ -189,7 +191,14 @@ export function rtRun(r, note) {
 }
 
 export function initRoutineForm() {
-  T.event.listen("routine", (e) => {
-    if (e.payload && e.payload.id) rtRun(e.payload, "按时运行");
+  T.event.listen("routine", ({ payload }) => {
+    if (Array.isArray(payload) && payload[0]?.approval && Number.isSafeInteger(payload[1])) {
+      rtRun(payload[0], "按时运行", payload[1]);
+    }
+  });
+  T.event.listen("routine:pending", ({ payload: r }) => {
+    if (!r?.id) return;
+    if (S.open) toast(`等待首次批准：${r.name}`);
+    else showPeek(`等待首次批准：${r.name}`, false, () => rtShowApproval(r));
   });
 }

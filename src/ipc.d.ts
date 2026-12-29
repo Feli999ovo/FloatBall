@@ -68,11 +68,13 @@ export const commands = {
 	handoffGo: (md: string, tool: string, term: string, dir: string, save: boolean, custom: string, options?: InvokeOptions) => __TAURI_INVOKE<[string, string]>("handoff_go", { md, tool, term, dir, save, custom }, options),
 	/**  定时任务：新增或修改（id 为空就是新的），返回 id */
 	saveRoutine: (routine: Routine_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_routine", { routine }, options),
+	/**  首次运行前批准界面上显示的已保存配置；配置过期或存盘失败都不能放行。 */
+	approveRoutine: (expected: Routine_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_routine", { expected }, options),
 	deleteRoutine: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_routine", { id }, options),
 	/**  各个定时任务下一次的时间（秒，本地时区算），界面显示「下次 明天 09:00」 */
 	routineNext: (options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: number }>("routine_next", undefined, options),
 	/**  定时任务跑完（界面报回来）：记一条运行记录 */
-	routineDone: (id: string, ok: boolean, note: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("routine_done", { id, ok, note }, options),
+	routineDone: (id: string, approval: string, ok: boolean, note: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("routine_done", { id, approval, ok, note }, options),
 	undoChange: (id: string, confirmChanged: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("undo_change", { id, confirmChanged }, options),
 	/**
 	 *  某一轮（task：前端发起 chat 时的 id）改过的文件，按改动先后排。
@@ -116,7 +118,7 @@ export const commands = {
 	 *  提问交给主控（agent.rs）：主控用自己的指令和模型，可以用工具、把步骤交给别的 Agent。
 	 *  主模型出错（还没回一个字）时换备用模型再试一次。
 	 */
-	chat: (id: string, messages: Value[], temporary: boolean | null, plan: boolean | null, preAllow: string[] | null, reviewAgent: string | null, onEvent: Channel<ChatEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("chat", { id, messages, temporary, plan, preAllow, reviewAgent, onEvent }, options),
+	chat: (id: string, messages: Value[], temporary: boolean | null, plan: boolean | null, routineRun: RoutineStart | null, reviewAgent: string | null, onEvent: Channel<ChatEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("chat", { id, messages, temporary, plan, routineRun, reviewAgent, onEvent }, options),
 	cancelChat: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_chat", { id }, options),
 	historyAppend: (convId: number | null, role: string, content: string, task: string | null, title: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("history_append", { convId, role, content, task, title }, options),
 	historyList: (options?: InvokeOptions) => __TAURI_INVOKE<ConvSummary[]>("history_list", undefined, options),
@@ -771,6 +773,10 @@ export type Routine_Deserialize = {
 	monthday?: number,
 	date?: string,
 	allow?: string[],
+	/**  定时任务独有的本地文件夹范围 */
+	scope?: string,
+	/**  后端授予的批准：编号和批准时的配置快照；旧配置留空 */
+	approval?: string,
 	/**  "HH:MM"（每小时时只用分钟） */
 	time?: string,
 	on?: boolean,
@@ -792,6 +798,10 @@ export type Routine_Serialize = {
 	monthday: number,
 	date: string,
 	allow: string[],
+	/**  定时任务独有的本地文件夹范围 */
+	scope: string,
+	/**  后端授予的批准：编号和批准时的配置快照；旧配置留空 */
+	approval: string,
 	/**  "HH:MM"（每小时时只用分钟） */
 	time: string,
 	on: boolean,
@@ -799,6 +809,13 @@ export type Routine_Serialize = {
 	last: number,
 	/**  最近几次运行记录，新的在前（最多 5 条） */
 	runs: Run_Serialize[],
+};
+
+/**  发起一轮定时任务；仅定时派发携带到点时间，手动测试不消耗定时次数。 */
+export type RoutineStart = {
+	id: string,
+	approval: string,
+	due: number,
 };
 
 export type Run = Run_Serialize | Run_Deserialize;

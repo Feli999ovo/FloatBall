@@ -237,6 +237,11 @@ fn parse_config(bytes: &[u8]) -> Result<Config, String> {
     config.clear_conflicting_shortcut_defaults(&v);
     // Versioned files can still be edited by hand. Keep the lead Agent invariant on every load.
     config.fix_agents(None);
+    for r in &mut config.routines {
+        if !r.is_approved() {
+            r.approval.clear();
+        }
+    }
     Ok(config)
 }
 

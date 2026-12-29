@@ -86,10 +86,17 @@ pub trait MemoryStore: Send + Sync {
     fn add(&self, agent: &str, text: &str) -> Result<i64, String>;
 }
 
+#[derive(Clone)]
+pub(crate) struct RoutineAccess {
+    pub folder: Option<PathBuf>,
+    pub kinds: Vec<String>,
+    pub current: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
 pub struct Task {
     pub cfg: Config,
     plan_only: bool,
-    pre_allow: Vec<String>,
+    routine: Option<RoutineAccess>,
     changes: Arc<crate::changes::Changes>,
     backup: PathBuf,
     /// 这一轮对话的 id（前端发起 chat 时的 id），改动记录按它归组，重启后靠它找回
@@ -129,14 +136,14 @@ pub struct Task {
 
 impl Task {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         cfg: Config,
         world: Arc<dyn World>,
         asks: Arc<Asks>,
         trash: PathBuf,
         emit: Arc<dyn Fn(ChatEvent) + Send + Sync>,
         plan_only: bool,
-        pre_allow: Vec<String>,
+        routine: Option<RoutineAccess>,
         changes: Arc<crate::changes::Changes>,
         backup: PathBuf,
     ) -> Arc<Self> {
@@ -144,7 +151,7 @@ impl Task {
         Arc::new(Self {
             cfg,
             plan_only,
-            pre_allow,
+            routine,
             changes,
             backup,
             task_id: std::sync::OnceLock::new(),
@@ -252,6 +259,9 @@ impl Task {
             msgs = crate::prepare_messages(&prompt, m.vision, msgs);
             loop {
                 self.budget().await?;
+                if !self.routine_current() {
+                    return Err("定时任务的批准已失效".into());
+                }
                 let used = self.steps.fetch_add(1, Ordering::Relaxed) + 1;
                 let limit = self.cfg.limits.steps as u64 + self.more_steps.load(Ordering::Relaxed);
                 (self.emit)(ChatEvent::Step { used, limit });

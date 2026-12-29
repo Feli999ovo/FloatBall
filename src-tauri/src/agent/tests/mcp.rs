@@ -192,6 +192,40 @@ fn read_only_server_does_not_ask_but_destructive_tools_always_do() {
     );
 }
 
+#[test]
+fn routine_requires_confirmation_for_each_read_only_mcp_call() {
+    let mut e = env(vec![], |c| {
+        c.always_allow.push(Allow {
+            kind: "MCP".into(),
+            scope: "t".into(),
+        });
+    });
+    Arc::get_mut(&mut e.task).unwrap().routine = Some(RoutineAccess {
+        folder: None,
+        kinds: vec![],
+        current: Arc::new(|| true),
+    });
+    rt().block_on(async {
+        let m = connect(true);
+        ready(&m).await;
+        e.task.use_mcp(m.clone());
+        let call = llm::Call {
+            name: "mcp_t_echo".into(),
+            args: json!({"text": "测试参数"}).to_string(),
+            ..Default::default()
+        };
+        for i in 0..2 {
+            let (result, (desc, _, hi, no_always)) = tokio::join!(
+                e.task.call(e.task.cfg.lead(), &call, None),
+                answer_nth(&e, i, Answer::default()),
+            );
+            assert!(hi && no_always && desc.contains("测试参数"), "{desc}");
+            assert!(result.contains("拒绝"), "{result}");
+        }
+        m.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
 /// 恶意网页让模型读本地文件，再把内容塞进 MCP 工具的参数：即使服务器标了只读也要确认，
 /// 卡上显示参数，不能总是允许；拒绝后工具没被调用
 #[test]

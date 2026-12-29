@@ -202,7 +202,8 @@ fn email_opens_draft_after_edit() {
 #[test]
 fn routine_permission_only_applies_to_selected_kind_in_its_task() {
     let mut e = env(vec![], |c| c.agents[0].tools.push("删除".into()));
-    let path = e.dir.path().join("report.txt");
+    let folder = guard::canon(e.dir.path()).unwrap();
+    let path = folder.join("report.txt");
     let write = llm::Call {
         id: "w".into(),
         name: "write_file".into(),
@@ -213,7 +214,11 @@ fn routine_permission_only_applies_to_selected_kind_in_its_task() {
         name: "delete_file".into(),
         args: json!({"path":path}).to_string(),
     };
-    Arc::get_mut(&mut e.task).unwrap().pre_allow = vec!["写入".into()];
+    Arc::get_mut(&mut e.task).unwrap().routine = Some(RoutineAccess {
+        folder: Some(folder),
+        kinds: vec!["写入".into()],
+        current: Arc::new(|| true),
+    });
     rt().block_on(async {
         let lead = e.task.cfg.lead();
         assert!(e.task.call(lead, &write, None).await.starts_with("已写入"));
@@ -232,6 +237,72 @@ fn routine_permission_only_applies_to_selected_kind_in_its_task() {
         );
         assert!(desc.starts_with("写入文件"));
     });
+}
+
+#[test]
+fn routine_scope_cannot_inherit_global_file_or_outbound_permissions() {
+    let mut e = env(vec![], |c| {
+        c.agents[0].tools.push("浏览器".into());
+        c.always_allow.extend([
+            Allow {
+                kind: "打开网页".into(),
+                scope: "example.test".into(),
+            },
+            Allow {
+                kind: "写入".into(),
+                scope: "reports".into(),
+            },
+        ]);
+    });
+    let root = guard::canon(e.dir.path()).unwrap();
+    let allowed = root.join("approved/reports");
+    let outside = root.join("other/reports");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let path = outside.join("report.txt");
+    let t = Arc::get_mut(&mut e.task).unwrap();
+    t.cfg.always_allow.push(Allow {
+        kind: "读文件".into(),
+        scope: outside.display().to_string(),
+    });
+    t.routine = Some(RoutineAccess {
+        folder: Some(allowed),
+        kinds: vec!["写入".into(), "读文件".into()],
+        current: Arc::new(|| true),
+    });
+    let read = outside.join("read.txt");
+    std::fs::write(&read, "测试资料").unwrap();
+    let steps = [
+        ("write_file", json!({"path": path, "content": "周报"})),
+        ("write_file", json!({"path": path, "content": "第二次写入"})),
+        ("read_file", json!({"path": read})),
+        ("open_url", json!({"url": "https://example.test/report"})),
+        ("open_url", json!({"url": "https://example.test/report"})),
+    ];
+    rt().block_on(async {
+        for (i, (name, args)) in steps.into_iter().enumerate() {
+            let call = llm::Call {
+                id: format!("outside-{i}"),
+                name: name.into(),
+                args: args.to_string(),
+            };
+            let allow = matches!(i, 0 | 3);
+            let answer = Answer {
+                allow,
+                always: true,
+                ..Answer::default()
+            };
+            let (result, (_, _, hi, no_always)) = tokio::join!(
+                e.task.call(e.task.cfg.lead(), &call, None),
+                answer_nth(&e, i, answer),
+            );
+            assert!(hi && no_always);
+            assert_eq!(result.contains("拒绝"), !allow, "{result}");
+        }
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "周报");
+    assert_eq!(e.fake.opened.lock().unwrap().len(), 1);
+    assert!(e.fake.remembered.lock().unwrap().is_empty());
 }
 
 async fn answer_budget(e: &Env, allow: bool) -> (String, u64, u64, u64) {

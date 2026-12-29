@@ -18,7 +18,14 @@ import { showCard } from "./window.js";
 
 export let chatSeq;
 
-export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = [], reviewAgent = null, onDone = null) {
+export function run(
+  currentContent,
+  conv = S.conv,
+  plan = conv.plan,
+  routineRun = null,
+  reviewAgent = null,
+  onDone = null,
+) {
   const id = "c" + Date.now() + "-" + ++chatSeq;
   const userMessage = conv.msgs.at(-1);
   const prompt = currentContent ?? userMessage.content;
@@ -32,7 +39,13 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
     $("#stopRow").hidden = false;
     mood("think");
   }
-  const task = { title: reviewAgent ? `审查 · ${reviewAgent.name}` : lastText(conv), st: "run", t0: Date.now(), conv };
+  const task = {
+    title: routineRun?.title ?? (reviewAgent ? `审查 · ${reviewAgent.name}` : lastText(conv)),
+    st: "run",
+    t0: Date.now(),
+    conv,
+    rt: routineRun,
+  };
   conv.task = task;
   S.tasks.unshift(task);
   renderTasks();
@@ -220,12 +233,14 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
       txt.textContent = ev.message;
       const noKey = /API Key|设置/.test(ev.message);
       setMeta(el, "", {
-        retry: () => {
-          if (conv.busy || conv.msgs.at(-1) !== userMessage) return;
-          el.remove();
-          goConv(conv);
-          run(currentContent, conv, plan, preAllow, reviewAgent);
-        },
+        retry: routineRun
+          ? null // 定时派发已去重；需要重试时从任务详情「立即测试」发起。
+          : () => {
+              if (conv.busy || conv.msgs.at(-1) !== userMessage) return;
+              el.remove();
+              goConv(conv);
+              run(currentContent, conv, plan, null, reviewAgent);
+            },
         settings: noKey,
       });
       receipt();
@@ -260,6 +275,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
       if (task.rt)
         invoke("routine_done", {
           id: task.rt.id,
+          approval: task.rt.approval,
           ok: st === "done",
           note: { done: task.rt.note, err: "运行失败，下次按时重试", stop: "已停止" }[st] || "",
         }).catch(() => {});
@@ -289,7 +305,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
     messages,
     temporary: conv.tmp || conv.tmpChanging,
     plan,
-    preAllow,
+    routineRun: routineRun && { id: routineRun.id, approval: routineRun.approval, due: routineRun.due },
     reviewAgent: reviewAgent?.id ?? null,
     onEvent: ch,
   }).catch((e) => ch.onmessage({ type: "error", message: String(e) }));
