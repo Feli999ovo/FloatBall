@@ -2,7 +2,7 @@ import { agSync, needOn } from "./agents.js";
 import { msgsEl } from "./appearance.js";
 import { askCard, budgetCard, fmtTok, lastText, leadModelName, toolPill } from "./approval.js";
 import { addAiBubble, convs, doneMark, goConv, saveMsg, syncTmp } from "./conversation.js";
-import { draftSkill, hoOpen } from "./handoff.js";
+import { addSkillAction, hoOpen } from "./handoff.js";
 import { autosize } from "./input.js";
 import { md } from "./markdown.js";
 import { mood, poke } from "./orb.js";
@@ -195,12 +195,7 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
         };
         meta.appendChild(b);
       }
-      const skill = document.createElement("button");
-      skill.type = "button";
-      skill.className = "skill-add";
-      skill.textContent = "存为技能";
-      skill.onclick = () => draftSkill(conv, skill, prompt, out);
-      meta.appendChild(skill);
+      addSkillAction(conv, meta, prompt, out);
       mood("done", 1500);
       if (here()) vcSpeak(el, out);
       if (onDone) onDone({ tokens: used || 0, cost: Number.isFinite(usage?.cost) ? usage.cost : null });

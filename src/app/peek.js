@@ -1,5 +1,5 @@
 import { askTmp, newChat } from "./conversation.js";
-import { hoOpen } from "./handoff.js";
+import { hoOpen, openConversationSkillDraft } from "./handoff.js";
 import { hv } from "./hover.js";
 import { $, body, mutable, PAD, S } from "./state.js";
 import { toast } from "./toast.js";
@@ -89,8 +89,10 @@ export function moreOpen(v) {
     const c = $("#card").getBoundingClientRect(),
       b = moreBtn.getBoundingClientRect();
     moreDd.style.left = Math.max(6, b.right - c.left - moreDd.offsetWidth) + "px";
-    moreDd.style.top = b.bottom - c.top + 4 + "px";
-    moreDd.querySelector("button").focus();
+    // 原型 cmOpen 会把下拉夹在可用区域内。这里可点击区域最多到卡片边缘。
+    moreDd.style.top = Math.max(6, Math.min(b.bottom - c.top + 4, c.height - moreDd.offsetHeight - 6)) + "px";
+    moreDd.scrollTop = 0;
+    moreDd.querySelector("button").focus({ preventScroll: true });
   }
 }
 
@@ -148,5 +150,6 @@ export function initPeek() {
     if (b.dataset.cm === "pin") setPin(!S.pinned);
     if (b.dataset.cm === "tmp") askTmp(!S.conv.tmp);
     if (b.dataset.cm === "ho") hoOpen();
+    if (b.dataset.cm === "skill") openConversationSkillDraft(moreBtn);
   });
 }

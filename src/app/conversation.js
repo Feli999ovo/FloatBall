@@ -42,6 +42,7 @@ export function Conv(id, title) {
     id,
     title: title || "新对话",
     msgs: [],
+    skillSource: null, // 最近一条可存为技能的回复；排队、出错或停止不会覆盖它
     draft: "",
     attach: [], // 未发送附件 {kind: 'image' | 'file', url | name, text}
     dom: document.createDocumentFragment(),

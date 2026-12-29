@@ -192,7 +192,8 @@ function lbDoc() {
   hc.appendChild(mk("h3", "", ed ? (s._new ? "新建技能" : "编辑技能") : s.name));
   const meta = mk("p");
   meta.appendChild(srcTag(s));
-  meta.appendChild(document.createTextNode(ed ? "说明写清楚，Agent 才知道什么时候用" : useLine(s)));
+  const hint = s._new ? "使用时跟随当前对话的模型" : "说明写清楚，Agent 才知道什么时候用";
+  meta.appendChild(document.createTextNode(ed ? hint : useLine(s)));
   hc.appendChild(meta);
   h.appendChild(hc);
   if (!ed) {
@@ -249,7 +250,7 @@ function lbDoc() {
       cnt();
     });
     cnt();
-    doc.appendChild(grp(hintRow("说明", "lbfDesc", "Agent 靠这段话判断什么时候用它", cc), ds));
+    doc.appendChild(grp(hintRow(s._new ? "何时用" : "说明", "lbfDesc", "Agent 靠这段话判断什么时候用它", cc), ds));
     const hw = mk("textarea", "x-in x-lbmd");
     hw.id = "lbfHow";
     hw.rows = 14;
@@ -258,7 +259,7 @@ function lbDoc() {
     hw.value = d.how;
     hw.placeholder = "## 流程\n1. …\n## 规则\n- …\n## 输出格式\n…\n## 检查\n- …";
     hw.addEventListener("input", () => (d.how = hw.value));
-    doc.appendChild(grp(hintRow("做法", "lbfHow", "Markdown：流程 / 规则 / 输出格式 / 检查"), hw));
+    doc.appendChild(grp(hintRow(s._new ? "步骤" : "做法", "lbfHow", "Markdown：流程 / 规则 / 输出格式 / 检查"), hw));
     const fl = mk("div");
     filesEd(fl, d);
     doc.appendChild(grp(hintRow("附带文件", null, "用到时才读取"), fl));
@@ -743,8 +744,14 @@ $("lbImpPick").addEventListener("change", (e) => {
 async function reload() {
   cfg = await invoke("get_config");
 }
-function select(id) {
+// 存好后 skills:goto / skills:open 可能比 skills:changed 的配置刷新更早到。
+async function refreshTarget(id) {
+  if (id && !skOf(id)) await reload();
+}
+async function select(id) {
   if (lbEd || lbMode) return; // 正在编辑：不打断
+  await refreshTarget(id);
+  if (lbEd || lbMode) return;
   if (id && skOf(id)) {
     dropNew();
     lbSel = id;
@@ -826,7 +833,7 @@ T.event.listen("config", async () => {
   await reload();
   if (!lbEd && !lbMode) lbRender();
 });
-T.event.listen("skills:goto", (e) => select(e.payload));
+T.event.listen("skills:goto", (e) => select(e.payload).catch(err));
 T.event.listen("skills:open", (e) => openLib(e.payload || null));
 T.event.listen("skills:hide", () => closeLib());
 // Alt+F4 / 系统关闭：同「×」，只藏起来
@@ -902,6 +909,7 @@ async function doOpen(ev) {
   const t1 = performance.now();
   try {
     if (!cfg) await prepare();
+    else await refreshTarget(d.goto);
     if (!cfg.fx) await initBackdrop([d.bd, d.scale, d.x == null ? null : { x: d.x, y: d.y }]);
     else document.body.classList.remove("bd");
     const sel = (d.goto && skOf(d.goto) ? d.goto : null) || (skOf(lbSel) ? lbSel : saved()[0] && saved()[0].id);
