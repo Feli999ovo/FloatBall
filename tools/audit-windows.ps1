@@ -94,6 +94,40 @@ public static class W {
   public static IntPtr RootAt(int x, int y) {
     return GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
   }
+  [DllImport("user32.dll", ExactSpelling = true)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr wp, IntPtr lp, uint flags, uint timeout, out IntPtr result);
+  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern int GetMenuStringW(IntPtr menu, uint item, StringBuilder text, int size, uint flags);
+  [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr menu, int item);
+  [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint item, out RECT r);
+  // 只读当前 FloatBall 的系统弹出菜单；按文本匹配并取真实菜单项矩形，操作仍由 D2Click 完成。
+  public static int[] NativePopupItem(IntPtr popup, uint expectedPid, string name) {
+    uint pid;
+    if (expectedPid == 0 || popup == IntPtr.Zero || !IsWindowVisible(popup)) return null;
+    GetWindowThreadProcessId(popup, out pid);
+    var cls = new StringBuilder(32);
+    if (pid != expectedPid || GetClassNameW(popup, cls, cls.Capacity) == 0 || cls.ToString() != "#32768") return null;
+    const uint getMenuHandle = 0x01E1, byPosition = 0x0400;
+    IntPtr menu;
+    // MN_GETHMENU 只查询 HMENU；限制等待，不投递或执行菜单命令。
+    if (SendMessageTimeoutW(popup, getMenuHandle, IntPtr.Zero, IntPtr.Zero, 3, 200, out menu) == IntPtr.Zero || menu == IntPtr.Zero) return null;
+    int count = GetMenuItemCount(menu), match = -1;
+    var text = new StringBuilder(128);
+    for (int i = 0; i < count; i++) {
+      text.Clear();
+      if (GetMenuStringW(menu, (uint)i, text, text.Capacity, byPosition) == 0 || text.ToString() != name) continue;
+      if (match != -1) return null;
+      match = i;
+    }
+    if (match == -1 || GetSubMenu(menu, match) != IntPtr.Zero) return null;
+    uint state = GetMenuState(menu, (uint)match, byPosition);
+    const uint unavailable = 0x0800 | 0x0010 | 0x0003; // 分隔条、弹出子菜单、禁用或灰显
+    RECT r;
+    if (state == uint.MaxValue || (state & unavailable) != 0 || !GetMenuItemRect(IntPtr.Zero, menu, (uint)match, out r) ||
+        r.Right <= r.Left || r.Bottom <= r.Top) return null;
+    int x = r.Left + (r.Right - r.Left) / 2, y = r.Top + (r.Bottom - r.Top) / 2;
+    return RootAt(x, y) == popup ? new int[] { x, y } : null;
+  }
   // 只给 s30：上一轮 Server 2025 的 1024x768 / 48px 浅色底栏。先核对屏幕、任务栏归属和小块像素里的上尖角，不能盲点坐标。
   public static int[] VerifiedTrayChevron(IntPtr bar, int sw, int sh) {
     RECT r;
@@ -644,15 +678,17 @@ function D2TrayStart {
   [Audit.W]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90
   M 'tray_icon'; [Audit.W]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
   $setting = D2Wait {
+    $point = $null
     foreach ($row in (Wins)) {
-      $menu = [IntPtr]$row[4]; $cls = New-Object Text.StringBuilder 64
-      [void][Audit.W]::GetClassNameW($menu, $cls, $cls.Capacity)
-      if ($cls.ToString() -ne '#32768') { continue }
-      $hit = D2TrayPoint $menu @('设置')
-      if ($hit) { return $hit }
+      $menu = [IntPtr]$row[4]
+      $xy = [Audit.W]::NativePopupItem($menu, [uint32]$script:appPid, '设置')
+      if (-not $xy) { continue }
+      if ($point) { return }   # 多个弹出窗均命中，不点击
+      $point = @{ x = $xy[0]; y = $xy[1]; hwnd = $menu }
     }
-  } '未验托盘：未在 FloatBall 的原生弹出菜单中定位到可点击的「设置」；设置路径独立看 s26' 1800
-  Note 's30' ("托盘原生菜单 UIA「{0}」，坐标 {1},{2}" -f $setting.name, $setting.x, $setting.y)
+    $point
+  } '未验托盘：当前 FloatBall 的原生弹出菜单没有唯一、可用且落点可核对的「设置」；设置路径独立看 s26' 1800
+  Note 's30' ("托盘原生菜单「设置」PID={0}，HWND={1}，菜单项矩形中心 {2},{3}" -f $script:appPid, $setting.hwnd, $setting.x, $setting.y)
   D2Click $setting 'tray_settings'
   [void](D2Target '悬浮球设置' 'Agents' 3500)
   M 'settings_visible'
