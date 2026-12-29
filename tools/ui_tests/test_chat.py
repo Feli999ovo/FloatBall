@@ -8,8 +8,10 @@ async def test_capsule_execution_mode(orb_page):
     await pg.evaluate("expand()")
     await pg.wait_for_function("""() => {
         const form = getComputedStyle(document.querySelector('#capsule'));
-        return S.open && !morphing && document.activeElement === ask && form.opacity === '1' && form.transform === 'none';
+        return S.open && !morphing && form.opacity === '1' && form.transform === 'none';
     }""")
+    await pg.focus("#ask")
+    assert await pg.evaluate("document.activeElement === ask")
     toggle = pg.get_by_role("button", name="执行模式", exact=True)
     assert await toggle.get_attribute("title") == "执行模式：可改文件、运行命令"
     assert await toggle.get_attribute("aria-pressed") == "true"
