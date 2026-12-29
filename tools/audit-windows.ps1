@@ -64,6 +64,19 @@ public static class W {
   }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  // 按本次启动的 PID 查找同名窗口，包括预建后尚未显示的窗口。
+  public static IntPtr NamedWindow(uint pid, string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate (IntPtr h, IntPtr l) {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p != pid) return true;
+      var t = new StringBuilder(256); GetWindowTextW(h, t, 256);
+      if (t.ToString() != title) return true;
+      found = h; return false;
+    }, IntPtr.Zero);
+    return found;
+  }
   // 关掉桌面上所有可见的系统提示框（类名 #32770），返回它们的标题
   public static string CloseDialogs() {
     var names = new List<string>();
@@ -78,8 +91,11 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
   // 屏幕上这一点的鼠标落到哪个进程的窗口（看 SetWindowRgn 让出来的透明区是不是真的穿透到后面）
+  public static IntPtr RootAt(int x, int y) {
+    return GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
+  }
   public static uint PidAt(int x, int y) {
-    var h = GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
+    var h = RootAt(x, y);
     uint pid = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid); return pid;
   }
   // s29，云桌面 100%：标题按钮 34px、间距 4px，18px SVG 三点中心距 4.875px。
@@ -404,6 +420,149 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
 }
 function M([string]$s) { $rec.Mark($s) }
 
+# ── D2 技能库补录：用真控件定位，只用鼠标和键盘激活 ──
+function D2Window([string]$title) { [Audit.W]::NamedWindow([uint32]$script:appPid, $title) }
+function D2Wait([scriptblock]$probe, [string]$missing, [int]$ms = 5000) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $value = & $probe
+    if ($value) { return $value }
+    Start-Sleep -Milliseconds 100
+  } while ($clock.ElapsedMilliseconds -lt $ms)
+  throw $missing
+}
+function D2Target([string]$title, [string]$name, [int]$ms = 5000, [switch]$Scroll, [switch]$Prefix) {
+  $condition = if ($Prefix) {
+    New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  } else {
+    New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+  }
+  D2Wait {
+    $hw = D2Window $title
+    if ($hw -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($hw)) { return }
+    try {
+      $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+      foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+        if ($Prefix -and -not $el.Current.Name.StartsWith($name)) { continue }
+        if (-not $el.Current.IsEnabled) { continue }
+        $pt = New-Object System.Windows.Point
+        if (-not $el.Current.IsOffscreen -and $el.TryGetClickablePoint([ref]$pt)) {
+          $x = [int]$pt.X; $y = [int]$pt.Y
+          if ([Audit.W]::RootAt($x, $y) -eq $hw) { return @{ x = $x; y = $y; hwnd = $hw } }
+        }
+        $r = $el.Current.BoundingRectangle
+        if (-not $el.Current.IsOffscreen -and -not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1) {
+          $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+          if ([Audit.W]::RootAt($x, $y) -eq $hw) { return @{ x = $x; y = $y; hwnd = $hw } }
+        }
+        if ($Scroll) {
+          $pattern = $null
+          if ($el.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) { $pattern.ScrollIntoView() }
+          else { $el.SetFocus() }   # 只用无障碍导航滚到控件，不调用可绕过命中的 InvokePattern
+          return   # 下一次重取边界
+        }
+      }
+    } catch [System.Windows.Automation.ElementNotAvailableException] { }
+  } "窗口「$title」内未找到可点的控件「$name」" $ms
+}
+function D2Click($point, [string]$mark = '') {
+  MoveTo $point.x $point.y; Start-Sleep -Milliseconds 120
+  if ([Audit.W]::RootAt($point.x, $point.y) -ne $point.hwnd) { throw '目标控件被遮住或窗口已变化' }
+  LDown; Start-Sleep -Milliseconds 90
+  if ($mark) { M $mark }
+  LUp
+}
+function D2Menu { RClick $BX $BY; Start-Sleep -Milliseconds 500 }
+function Stop-D2App {
+  if ($script:appPid -and $script:proc -and -not $script:proc.HasExited) {
+    Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue
+    [void]$script:proc.WaitForExit(5000)
+  }
+  $script:appPid = 0
+}
+function D2Audits {
+  # 补录只接受指定前缀的调度，避免把全量旧审计的产物再撑大。
+  if (-not $Only -or -not ((Want 's25') -or (Want 's26') -or (Want 's27') -or (Want 's28'))) { return }
+  Note 'd2_tray_gap' '没有托盘 → 技能库直达：src-tauri/src/commands/window.rs 的 build_menu(for_tray) 不含技能，只有设置可间接进入；原型 design-reference/index.html 的 #hzDrop 也无技能项。未用小球右键冒充托盘。'
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  if ($script:appPid) { Stop-App }
+  $saveName = 'D2 Audit Skill'
+  $runs = @(
+    @{ id = 's25_技能库预建与Esc关闭'; title = '小球右键 → 技能 → 开窗稳态 → Esc 关闭'; prep = {
+        D2Menu; D2Target '悬浮球菜单' '技能'
+      } },
+    @{ id = 's26_设置入口开技能库'; title = '小球右键 → 设置 → Agents → 编辑主控 → 技能库'; prep = {
+        D2Menu; D2Click (D2Target '悬浮球菜单' '设置')
+        D2Click (D2Target '悬浮球设置' 'Agents')
+        D2Click (D2Target '悬浮球设置' '编辑 主控' -Scroll)
+        D2Target '悬浮球设置' '技能库 ›' -Scroll
+      } },
+    @{ id = 's27_回答存为技能后开库'; title = '假模型回答 → 存为技能 → 保存技能 → 打开并选中'; prep = {
+        if ($mockErr) { throw "本地假模型不可用：$mockErr" }
+        Click $BX $BY; Start-Sleep -Milliseconds 1400
+        D2Click (D2Target '悬浮球' '输入问题'); TypeText 'Search and summarize the PDF'; Key 0x0D
+        D2Click (D2Target '悬浮球' '存为技能' 12000 -Scroll)
+        D2Click (D2Target '悬浮球' '名字'); TypeText '^a'; TypeText $saveName
+        D2Target '悬浮球' '保存技能'
+      } },
+    @{ id = 's28_任务入口开技能库'; title = '小球右键 → 定时任务 → 任务页底部技能库'; prep = {
+        D2Menu; D2Click (D2Target '悬浮球菜单' '定时任务')
+        D2Target '悬浮球' '技能库 ›' -Scroll -Prefix
+      } }
+  )
+  foreach ($run in $runs) {
+    if (-not (Want $run.id)) { continue }
+    # tauri.windows.conf.json 的 ./data 相对 exe：每条路径用新的便携目录，历史、预建窗口、保存的技能互不污染。
+    $ExeDir = Join-Path $work ('d2-' + [Guid]::NewGuid().ToString('N'))
+    $ExeFull = Join-Path $ExeDir 'floatball.exe'
+    $data = Join-Path $ExeDir 'data'; $cfg = Join-Path $data 'config.json'
+    $prewarmLog = Join-Path $data 'logs\floatball.log'
+    $prepErr = $null
+    try {
+      New-Item -ItemType Directory -Force $data | Out-Null
+      Copy-Item -LiteralPath (Resolve-Path $Exe).Path -Destination $ExeFull
+      [IO.File]::WriteAllText($cfg, '{"version":3,"update_check":false,"catalog_auto":false}')
+      & $py (Join-Path $PSScriptRoot 'audit_patch_config.py') $cfg ($BX - 48) ($BY - 48) | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw '初始化隔离的本地假模型配置失败' }
+      Start-App; MoveTo 120 700
+      $prebuilt = D2Wait {
+        $h = D2Window '技能库'
+        if ($h -ne [IntPtr]::Zero -and -not [Audit.W]::IsWindowVisible($h) -and (Test-Path $prewarmLog)) {
+          if (Select-String -LiteralPath $prewarmLog -Pattern '技能库窗口预先建好' -SimpleMatch -Quiet -Encoding UTF8) { $h }
+        }
+      } '启动后未观察到隐藏的预建技能库及其日志' 10000
+      $point = & $run.prep
+      if ([Audit.W]::IsWindowVisible($prebuilt)) { throw '还未触发所选入口，技能库已经可见' }
+    } catch { $prepErr = $_.Exception.Message }
+
+    Scene $run.id $run.title 'full' 25 225 {
+      if ($prepErr) { throw $prepErr }
+      M 'prewarmed'
+      D2Click $point 'open_skill'
+      Start-Sleep -Milliseconds 950
+      if ((D2Window '技能库') -ne $prebuilt -or -not [Audit.W]::IsWindowVisible($prebuilt)) { throw '入口未显示启动时预建的同一个技能库窗口' }
+      $expect = if ($run.id.StartsWith('s27')) { $saveName } else { '周报写法' }
+      [void](D2Target '技能库' "编辑「$expect」" 1500)
+      if ($run.id.StartsWith('s27')) {
+        $saved = (Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json).skills
+        if (-not ($saved | Where-Object { $_.name -ceq $saveName -and $_.src -ceq 'chat' })) { throw '未持久保存从回答派生的技能' }
+      }
+      M 'steady'
+      if ($run.id.StartsWith('s25')) {
+        Start-Sleep -Milliseconds 225
+        if ([Audit.W]::GetForegroundWindow() -ne $prebuilt) { throw '技能库未拿到前台焦点，不能核验 Esc' }
+        M 'esc'; Esc
+        Start-Sleep -Milliseconds 700   # 留 180 ms 缩淡帧及收起后的状态
+        if ((D2Window '技能库') -ne $prebuilt -or [Audit.W]::IsWindowVisible($prebuilt)) { throw 'Esc 后技能库未隐藏，或预建窗口已被销毁' }
+        M 'hidden'
+        Note $run.id '核对：启动已有隐藏 HWND + 预建日志；打开和 Esc 收起均为同一 HWND。'
+      } else { Note $run.id "核对：实际入口打开预建窗口并选中「$expect」。" }
+    }
+    Stop-D2App
+    if (Test-Path $prewarmLog) { Copy-Item -LiteralPath $prewarmLog -Destination (Join-Path $Out ($run.id + '.log')) }
+  }
+}
+
 # ── 准备：壁纸（填充，和原型的 cover 一样）、最小化别的窗口、假模型、要删的测试文件 ──
 if ($Wallpaper) {
   $w = (Resolve-Path $Wallpaper).Path
@@ -429,7 +588,8 @@ $work = Join-Path $env:TEMP 'fb-audit'; New-Item -ItemType Directory -Force $wor
 $delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '审计：重复的文件，假模型会要求删除它'
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
-$mock = Start-Process -FilePath $py -ArgumentList @((Join-Path $PSScriptRoot 'audit_mock_llm.py'), '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
+$mockPath = Join-Path $PSScriptRoot 'audit_mock_llm.py'
+$mock = Start-Process -FilePath $py -ArgumentList @("`"$mockPath`"", '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
 # Python 冷启动有时超过 2 秒：最多等 15 秒
 $mockErr = ''
 for ($k = 0; $k -lt 15; $k++) {
@@ -441,7 +601,9 @@ if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
 $script:starts = 0
 # 小球透镜底图：第一次截图时探测「窗口不进截图」要等多久才生效，写进 floatball.log（见 commands/capture.rs lens::probe_wait）
 $env:FLOATBALL_LENS_PROBE = '1'
-try {
+# 专门调度补录时，旧前缀的动作和未加 Want 的旧截图也不执行；混录时旧行为原样保留。
+$d2Only = $Only -and -not ($Only.Split(',') | Where-Object { $_ -notin 's25', 's26', 's27', 's28' })
+try { if (-not $d2Only) {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
 
@@ -705,7 +867,6 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
       Click ($sr[0] + $sr[2] - 41) ($sr[1] + 31); Start-Sleep -Milliseconds 800
     } else { Note 's23' '设置窗口没出现' }
   }
-
   if (Want 's29_短卡片更多菜单') {
     Reset-App
     Scene 's29_短卡片更多菜单' '回答中短卡片：点标题「⋯」打开四项菜单，原位再点关闭' 'wide' 30 550 {
@@ -719,6 +880,8 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
       MoreClick 'againDown' 'moreClose' $cx $cy
     }
   }
+}
+  D2Audits
 } catch {
   Write-Host "::error::审计脚本出错：$($_.Exception.Message)"
   Write-Host $_.InvocationInfo.PositionMessage
@@ -726,17 +889,19 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   Shot 'zz_出错时'
 } finally {
   if ($rec) { try { $rec.Stop() } catch { } }
-  Stop-App
+  if ($d2Only) { Stop-D2App } else { Stop-App }
   if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue }
 }
 
-# 日志：程序的 floatball.log、假模型收到的请求
-$logs = Get-ChildItem $ExeDir, $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
-$n = 0
-foreach ($f in $logs) { $n++; Copy-Item $f.FullName (Join-Path $Out "floatball-$n.log"); Log "日志 $($f.FullName)"; Get-Content $f.FullName -Encoding UTF8 | ForEach-Object { Write-Host "LOG $_" } }
+# 日志：D2 每个场景已单独留日志；旧录制照常收集其程序日志与配置。
+if (-not $d2Only) {
+  $logs = Get-ChildItem $ExeDir, $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
+  $n = 0
+  foreach ($f in $logs) { $n++; Copy-Item $f.FullName (Join-Path $Out "floatball-$n.log"); Log "日志 $($f.FullName)"; Get-Content $f.FullName -Encoding UTF8 | ForEach-Object { Write-Host "LOG $_" } }
+  foreach ($f in (CfgFiles)) { if (Test-Path $f) { Copy-Item $f (Join-Path $Out ("config-" + (Split-Path (Split-Path $f) -Leaf) + ".json")) } }
+}
 $ml = Join-Path $Root 'audit_mock_llm.log'
 if (Test-Path $ml) { Copy-Item $ml (Join-Path $Out 'audit_mock_llm.log') }
-foreach ($f in (CfgFiles)) { if (Test-Path $f) { Copy-Item $f (Join-Path $Out ("config-" + (Split-Path (Split-Path $f) -Leaf) + ".json")) } }
 
 $ErrorActionPreference = 'Continue'
 # 有 ffmpeg 就把每个场景的帧做成 mp4 和 gif（按实际平均帧率）
