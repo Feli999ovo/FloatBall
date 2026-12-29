@@ -94,6 +94,30 @@ public static class W {
   public static IntPtr RootAt(int x, int y) {
     return GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
   }
+  // 只给 s30：上一轮 Server 2025 的 1024x768 / 48px 浅色底栏。先核对屏幕、任务栏归属和小块像素里的上尖角，不能盲点坐标。
+  public static int[] VerifiedTrayChevron(IntPtr bar, int sw, int sh) {
+    RECT r;
+    if (sw != 1024 || sh != 768 || bar == IntPtr.Zero || !GetWindowRect(bar, out r) ||
+        r.Left != 0 || r.Top != 720 || r.Right != sw || r.Bottom != sh) return null;
+    int x = r.Right - 218, y = r.Top + 24;
+    if (RootAt(x, y) != bar) return null;
+    using (var b = new Bitmap(20, 16)) {
+      using (var g = Graphics.FromImage(b)) g.CopyFromScreen(x - 10, y - 8, 0, 0, b.Size);
+      return LooksLikeTrayChevron(b) ? new int[] { x, y } : null;
+    }
+  }
+  // 逐行确认两边向外发散、正下方为空、背景浅色。不留额外截图。
+  static bool LooksLikeTrayChevron(Bitmap b) {
+    for (int i = 0; i < 5; i++) {
+      if (b.GetPixel(2, 5 + i).GetBrightness() < .70 || b.GetPixel(17, 5 + i).GetBrightness() < .70) return false;
+    }
+    for (int i = 0; i < 4; i++) {
+      int d = 1 + i, row = 6 + i;
+      if (b.GetPixel(10 - d, row).GetBrightness() > .43 || b.GetPixel(9 + d, row).GetBrightness() > .43) return false;
+    }
+    return b.GetPixel(9, 8).GetBrightness() >= .70 && b.GetPixel(10, 9).GetBrightness() >= .70 &&
+           b.GetPixel(10, 11).GetBrightness() >= .70;
+  }
   public static uint PidAt(int x, int y) {
     var h = RootAt(x, y);
     uint pid = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid); return pid;
@@ -482,7 +506,11 @@ function D2SettingsSkill([int]$ms = 5000) {
 function D2TrayPoint([IntPtr]$root, [string[]]$names, [string[]]$ids = @(), [switch]$NotificationOnly) {
   if ($root -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($root)) { return }
   try {
-    $window = [System.Windows.Automation.AutomationElement]::FromHandle($root)
+    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+    $handleCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NativeWindowHandleProperty, $root.ToInt32())
+    $window = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Children, $handleCondition)
+    if (-not $window) { $window = [System.Windows.Automation.AutomationElement]::FromHandle($root) }
+    if (-not $window) { return }
     $conditions = @(
       foreach ($name in $names) { New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name) }
       foreach ($id in $ids) { New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id) }
@@ -508,24 +536,34 @@ function D2TrayPoint([IntPtr]$root, [string[]]$names, [string[]]$ids = @(), [swi
         $pt = New-Object System.Windows.Point(($r.X + $r.Width / 2), ($r.Y + $r.Height / 2))
         # 代理没给可点坐标时，还须 UIA 命中原控件，不能仅凭窗口范围或固定坐标点。
         $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+        while ($hit -and -not $hit.Equals($window) -and -not $hit.Equals($el)) { $hit = $walker.GetParent($hit) }
         if (-not $hit -or -not $hit.Equals($el)) { continue }
       }
       $x = [int]$pt.X; $y = [int]$pt.Y
       if ([Audit.W]::RootAt($x, $y) -eq $root) { return @{ x = $x; y = $y; hwnd = $root; name = $state.Name; automationId = $state.AutomationId } }
     }
   } catch [System.Windows.Automation.ElementNotAvailableException] { }
+    catch [System.Runtime.InteropServices.COMException] { Log ('s30 UIA 提供端错误：' + $_.Exception.Message) }
 }
 function D2TrayStart {
-  $bar = [Audit.W]::FindWindowW('Shell_TrayWnd', $null)
+  # PowerShell 会把 $null 转成空字符串；FindWindowW 需要真正的 NULL 来忽略标题。
+  $bar = [Audit.W]::FindWindowW('Shell_TrayWnd', [NullString]::Value)
+  if ($bar -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($bar)) { throw '未验托盘：没有可见的 Shell_TrayWnd；设置路径独立看 s26' }
   $icon = D2TrayPoint $bar @('悬浮球') -NotificationOnly
   if (-not $icon) {
-    $chevron = D2TrayPoint $bar @('Show hidden icons', '显示隐藏的图标', '显示隐藏图标') @('SystemTrayIconOverflowButton', 'NotifyItemIconOverflowButton', 'SystemTray.ChevronIcon') -NotificationOnly
-    if (-not $chevron) { throw '未验托盘：通知区域无可点击的「悬浮球」，也没有可确认的折叠区按钮；设置路径独立看 s26' }
-    Note 's30' ("通知区域折叠按钮 UIA「{0}」，AutomationId={1}，坐标 {2},{3}" -f $chevron.name, $chevron.automationId, $chevron.x, $chevron.y)
+    $chevron = D2TrayPoint $bar @('Show hidden icons', '显示隐藏的图标', '显示隐藏图标') @('SystemTrayIconOverflowButton', 'NotifyItemIconOverflowButton', 'SystemTray.ChevronIcon', 'ChevronIcon')
+    if ($chevron) {
+      Note 's30' ("通知区域折叠按钮 UIA「{0}」，AutomationId={1}，坐标 {2},{3}" -f $chevron.name, $chevron.automationId, $chevron.x, $chevron.y)
+    } else {
+      $xy = [Audit.W]::VerifiedTrayChevron($bar, $SW, $SH)
+      if (-not $xy) { throw '未验托盘：UIA 没找到折叠按钮，且未匹配已核实的任务栏范围、归属与箭头图形；设置路径独立看 s26' }
+      $chevron = @{ x = $xy[0]; y = $xy[1]; hwnd = $bar }
+      Note 's30' ("折叠按钮由 Server 2025 任务栏范围、HWND 归属及上尖角像素确认，坐标 {0},{1}；仅折叠按钮用图形兜底" -f $xy[0], $xy[1])
+    }
     D2Click $chevron 'tray_overflow'
     $icon = D2Wait {
       foreach ($class in 'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland') {
-        $hit = D2TrayPoint ([Audit.W]::FindWindowW($class, $null)) @('悬浮球')
+        $hit = D2TrayPoint ([Audit.W]::FindWindowW($class, [NullString]::Value)) @('悬浮球')
         if ($hit) { return $hit }
       }
     } '未验托盘：折叠区内未定位到可点击的「悬浮球」图标；设置路径独立看 s26' 1800
@@ -562,7 +600,7 @@ function D2Audits {
   # 补录只接受指定前缀的调度，避免把全量旧审计的产物再撑大。
   if (-not $Only -or -not ((Want 's25') -or (Want 's26') -or (Want 's27') -or (Want 's28') -or (Want 's30'))) { return }
   Note 'd2_tray_gap' '没有托盘 → 技能库直达：src-tauri/src/commands/window.rs 的 build_menu(for_tray) 不含技能，只有设置可间接进入；原型 design-reference/index.html 的 #hzDrop 也无技能项。未用小球右键冒充托盘。'
-  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
   if ($script:appPid) { Stop-App }
   $saveName = 'D2 Audit Skill'
   $runs = @(
