@@ -20,7 +20,9 @@ async def test_hover_defaults_and_window_action(orb_page):
     assert all(abs(math.dist(a, b) - 42) < 0.2 for a, b in zip(offsets, offsets[1:]))
 
     # 指针从外面回到悬停桥时取消收起计时，但这里不是按钮点击区。
-    await pg.locator("#hvq").evaluate("q => Promise.all(q.getAnimations({subtree:true}).map(a => a.finished))")
+    await pg.wait_for_function("""() => hv.shown &&
+        document.querySelector('#hvq').getAnimations({subtree: true})
+            .every(a => a.playState !== 'running' && !a.pending)""")
     bridge = await pg.evaluate("""() => {
         const r = orb.getBoundingClientRect();
         const x = r.left + r.width / 2 - 44, y = r.top + r.height / 2;
