@@ -283,7 +283,10 @@ fn permission_mode_does_not_auto_approve_mcp_or_trust_its_read_only_label() {
         ready(&m).await;
         readonly.task.use_mcp(m.clone());
         assert_eq!(
-            readonly.task.call(readonly.task.cfg.lead(), &call, None).await,
+            readonly
+                .task
+                .call(readonly.task.cfg.lead(), &call, None)
+                .await,
             "只读模式下不能做这一步"
         );
         assert_eq!(asks(&readonly), 0);

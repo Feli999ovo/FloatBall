@@ -30,7 +30,10 @@ impl PermissionMode {
         d: D,
     ) -> Result<Self, D::Error> {
         let raw = Value::deserialize(d)?;
-        Ok(raw.as_str().and_then(Self::from_setting).unwrap_or_default())
+        Ok(raw
+            .as_str()
+            .and_then(Self::from_setting)
+            .unwrap_or_default())
     }
 }
 

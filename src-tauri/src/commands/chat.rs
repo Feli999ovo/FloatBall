@@ -171,9 +171,7 @@ pub fn chat(
             let mut l2 = lead.clone();
             l2.model = lead.fallback;
             l2.auto = false;
-            let t2 = agent::Task::new(
-                cfg, world, asks, trash, emit, plan, vec![], changes, backup,
-            );
+            let t2 = agent::Task::new(cfg, world, asks, trash, emit, plan, vec![], changes, backup);
             let _ = t2.task_id.set(task_id);
             *t2.catalog.lock().unwrap() = Some(catalog);
             t2.use_mcp(mcp);
@@ -307,7 +305,13 @@ mod tests {
             scope: "未获授权".into(),
         };
         cfg.always_allow.push(old.clone());
-        apply_perm(&mut cfg, Some(vec![old.clone(), forged]), None, Some("auto")).unwrap();
+        apply_perm(
+            &mut cfg,
+            Some(vec![old.clone(), forged]),
+            None,
+            Some("auto"),
+        )
+        .unwrap();
         assert_eq!(cfg.always_allow, vec![old]);
         assert_eq!(cfg.permission_mode, config::PermissionMode::Auto);
         let saved = cfg.clone();
