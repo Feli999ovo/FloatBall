@@ -152,6 +152,11 @@ export function initMonitors() {
           `定时任务：Agents ${((S.cfg && S.cfg.agents) || []).length} 个，头像条 ${!!$("#tasks .x-ags")}，任务区高 ${$("#tasks").clientHeight}，滚动 ${$("#tasks").scrollTop}`,
         );
         break;
+      case "wake":
+        // 移到菜单途中指针可能已经把小球唤醒；别再切回睡眠，也不覆盖刚完成的任务表情。
+        S.lastActive = Date.now();
+        if (orb.classList.contains("s-sleep")) mood("idle");
+        break;
       case "sleep": {
         const wake = orb.classList.contains("s-sleep");
         await collapse();

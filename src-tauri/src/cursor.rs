@@ -59,6 +59,11 @@ pub fn invalidate() {
     wake();
 }
 
+// 小球的表情变更由 orb.js 的 syncWatch 同步；右键菜单打开时复用这份睡眠状态。
+pub fn sleeping() -> bool {
+    WATCH.lock().unwrap().sleeping
+}
+
 pub fn set(w: Watch) {
     *WATCH.lock().unwrap() = w;
     wake();
@@ -963,7 +968,9 @@ mod tests {
                 sleeping: true
             }
         );
+        assert!(sleeping());
         set(Watch::default());
+        assert!(!sleeping());
         assert!(!WATCH.lock().unwrap().on);
     }
 }

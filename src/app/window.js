@@ -1230,6 +1230,7 @@ export function initWindow() {
   });
   orb.addEventListener("contextmenu", (e) => {
     e.preventDefault();
+    if (e.pointerType === "touch") return;
     invoke("show_context_menu", { sharing: !!activeShare(S.conv), orb: orbBox() }).catch(toastErr);
   });
   // 卡片随内容长高：消息、横幅、面板一变就重新量。在观察回调里（微任务）当场量、当场改高度，
