@@ -9,7 +9,7 @@
 """
 import asyncio, base64, io, json, os, sys, time
 from PIL import Image
-from playwright.async_api import async_playwright
+from playwright.async_api import CDPSession, Locator, Page, async_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VW, VH = 1024, 768
@@ -35,7 +35,8 @@ for (const t of ['pointerdown', 'pointerup', 'keydown'])
 # 动作标记 → 页面里对应的第一个输入事件（标记之后 1 秒内）。click 之后另记一个 up（页面收到松手的时刻，展开从这一刻起）。
 # Windows 那边 M 'click' 紧挨着 SendInput 按下，M 'up' 紧挨着松开，两边这样才对得上
 EV_MARK = {"click": ("pointerdown", 0), "down": ("pointerdown", 0), "rclick": ("pointerdown", 2), "dbl": ("pointerdown", 0),
-           "release": ("pointerup", 0), "up": ("pointerup", 0), "esc": ("keydown", "Escape"), "enter": ("keydown", "Enter")}
+           "release": ("pointerup", 0), "up": ("pointerup", 0), "open_skill": ("pointerup", 0),
+           "esc": ("keydown", "Escape"), "enter": ("keydown", "Enter")}
 
 
 def fix_marks(run, ev):
@@ -63,6 +64,7 @@ class Run:
     def __init__(self, page, cdp):
         self.page, self.cdp, self.frames, self.marks, self.t0 = page, cdp, [], [], None
         self.mx, self.my = 0, 0
+        self.target: Locator | None = None  # D2：准备就绪的真实可见控件
 
     def now(self):
         return time.time()
@@ -173,6 +175,67 @@ async def s22(r):
 async def s23(r): r.mark("open"); await r.js_click("#setBtn")
 async def s24(r): await r.click(BX, BY, "right"); await r.sleep(900); r.mark("enter"); await r.js_click("#menu [data-act=skills]")
 
+
+# D2：预备步骤仍走可见控件，但不录等待菜单、滚动和假回复的时间；每条都从新页面开始。
+D2_NAME = "D2 Audit Skill"
+
+
+async def d2_menu(r, item):
+    await r.click(BX, BY, "right")
+    return r.page.locator(f"#menu.on [data-act={item}]")
+
+
+async def prep_s25(r):
+    return await d2_menu(r, "skills")
+
+
+async def prep_s26(r):
+    await (await d2_menu(r, "settings")).click(timeout=5000)
+    await r.page.locator("#scrim.on [data-tab=agents]").click(timeout=5000)
+    await r.page.locator('#agList [data-ag="lead"]').click(timeout=5000)
+    return r.page.locator("#paneAgEd .x-agx").filter(has_text="技能库 ›")
+
+
+async def prep_s27(r):
+    # 原型只有至少两个模拟工具步骤的回复才提供「存为技能」；真机沿用仓内假模型。
+    await r.click(BX, BY)
+    await r.page.locator("#ask").fill("搜索并总结 PDF", timeout=5000)
+    await r.key("Enter")
+    await r.page.locator("#msgs .x-skb").click(timeout=12000)
+    await r.page.locator("#skName").fill(D2_NAME, timeout=5000)
+    return r.page.locator("#skSave")
+
+
+async def prep_s28(r):
+    await (await d2_menu(r, "routines")).click(timeout=5000)
+    return r.page.locator("#tasks .x-lbgo")
+
+
+async def d2_open(r, expected="周报写法"):
+    assert r.target is not None
+    r.mark("open_skill")
+    await r.target.click(timeout=1500)
+    await r.sleep(950)
+    await r.page.locator("#lbScrim.on #lbRight").get_by_role("heading", name=expected, exact=True).wait_for(timeout=1500)
+    await r.page.wait_for_function("getComputedStyle(document.querySelector('#lbScrim .x-win')).opacity === '1'", timeout=1500)
+    r.mark("steady")
+
+
+async def s25(r):
+    await d2_open(r)
+    await r.sleep(225)
+    r.mark("esc"); await r.key("Escape")
+    await r.sleep(800)
+    await r.page.wait_for_function("!document.querySelector('#lbScrim').classList.contains('on') && getComputedStyle(document.querySelector('#lbScrim')).opacity === '0'", timeout=1500)
+    r.mark("hidden")
+
+
+async def s27(r):
+    await d2_open(r, D2_NAME)
+
+
+D2_PREP = {"s25": prep_s25, "s26": prep_s26, "s27": prep_s27, "s28": prep_s28}
+
 SCENES = [
     ("s01_待机呼吸", "orb", 3000, s01, False), ("s02_悬停眼睛跟随", "orb", 1200, s02, False),
     ("s03_点击展开", "wide", 1800, s03, False), ("s04_收起倒放", "wide", 1400, s04, True),
@@ -184,6 +247,8 @@ SCENES = [
     ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 900, s18, False), ("s18b_截屏飞行", "full", 3500, s18b, True), ("s19_共享屏幕弧", "orb", 3500, s19, False),
     ("s20_定时任务", "wide", 2500, s20, False), ("s21_交给终端", "wide", 3000, s21, False), ("s22_划词工具栏", "sel", 1800, s22, False),
     ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "full", 2500, s24, False),
+    ("s25_技能库预建与Esc关闭", "full", 225, s25, False), ("s26_设置入口开技能库", "full", 225, d2_open, False),
+    ("s27_回答存为技能后开库", "full", 225, s27, False), ("s28_任务入口开技能库", "full", 225, d2_open, False),
 ]
 
 
@@ -200,12 +265,15 @@ async def main():
 async def record(out, only, url):
     async with async_playwright() as p:
         b = await p.chromium.launch(args=["--disable-gpu-vsync"])
-        page = cdp = run = None
+        page: Page | None = None
+        cdp: CDPSession | None = None
         for sid, reg, tail, act, cont in SCENES:
-            if only and not any(sid.startswith(o) for o in only):
+            prep = D2_PREP.get(sid.split("_")[0])
+            if (only and not any(sid.startswith(o) for o in only)) or (prep and not only):
                 continue
             if not cont or page is None:
-                if page: await page.context.close()
+                if page is not None:
+                    await page.context.close()
                 ctx = await b.new_context(viewport={"width": VW, "height": VH}, device_scale_factor=1)
                 await ctx.add_init_script(CURSOR)
                 page = await ctx.new_page()
@@ -213,16 +281,30 @@ async def record(out, only, url):
                 await page.evaluate("document.getElementById('pnlTog').click()")   # 收起状态预览
                 await page.mouse.move(120, 700); await page.wait_for_timeout(800)
                 cdp = await ctx.new_cdp_session(page)
+            assert page is not None and cdp is not None
             run = Run(page, cdp)
+            err = None
+            if prep:
+                try:
+                    target = await asyncio.wait_for(prep(run), 30)
+                    await target.scroll_into_view_if_needed(timeout=5000)
+                    await target.hover(timeout=5000)
+                    run.target = target
+                except Exception as e:
+                    err = f"准备实际入口失败：{type(e).__name__} {e}"[:300]
             cdp.on("Page.screencastFrame", run.on_frame)
             await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 92, "maxWidth": VW, "maxHeight": VH, "everyNthFrame": 1})
             await asyncio.sleep(0.3); run.mark("start")
-            err = None
             print("…", sid, flush=True)
-            try:
-                await asyncio.wait_for(act(run), 30)
-            except Exception as e:  # 原型里没有这个入口、超时等
-                err = str(e)[:300]; print("  动作出错", sid, err)
+            if not err:
+                try:
+                    await asyncio.wait_for(act(run), 30)
+                except Exception as e:  # 原型里没有这个入口、超时等
+                    err = str(e)[:300] or (type(e).__name__ if prep else "")
+                    if not prep:
+                        print("  动作出错", sid, err)
+            if prep and err:
+                print("  动作出错", sid, err)
             await asyncio.sleep(tail / 1000); run.mark("end")
             try:
                 fix_marks(run, await page.evaluate("window.__ev.splice(0)"))
