@@ -371,7 +371,8 @@ impl Task {
 fn scheduled_write_path(raw: &Path) -> Option<PathBuf> {
     let real = if let Ok(p) = guard::canon(raw) {
         p
-    } else if std::fs::symlink_metadata(raw).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    } else if std::fs::symlink_metadata(raw)
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     {
         guard::canon(raw.parent()?).ok()?.join(raw.file_name()?)
     } else {

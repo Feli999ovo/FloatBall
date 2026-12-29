@@ -77,9 +77,9 @@ pub fn chat(
             current: Arc::new(move || {
                 let state = handle.state::<AppState>();
                 let cfg = state.cfg.lock().unwrap();
-                cfg.routines.iter().any(|r| {
-                    r.id == start.id && r.approval == start.approval && r.is_approved()
-                })
+                cfg.routines
+                    .iter()
+                    .any(|r| r.id == start.id && r.approval == start.approval && r.is_approved())
             }),
         };
         (cfg, messages, Some(access))
@@ -190,7 +190,15 @@ pub fn chat(
             l2.model = lead.fallback;
             l2.auto = false;
             let t2 = agent::Task::new(
-                cfg, world, asks, trash, emit, plan, routine_access, changes, backup,
+                cfg,
+                world,
+                asks,
+                trash,
+                emit,
+                plan,
+                routine_access,
+                changes,
+                backup,
             );
             let _ = t2.task_id.set(task_id);
             *t2.catalog.lock().unwrap() = Some(catalog);

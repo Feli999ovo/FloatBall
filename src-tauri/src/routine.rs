@@ -39,9 +39,10 @@ impl Routine {
 
     pub fn is_approved(&self) -> bool {
         !self.prompt.is_empty()
-            && self.approval.split_once('\n').is_some_and(|(id, saved)| {
-                !id.is_empty() && saved == self.approval_snapshot()
-            })
+            && self
+                .approval
+                .split_once('\n')
+                .is_some_and(|(id, saved)| !id.is_empty() && saved == self.approval_snapshot())
     }
 
     pub(crate) fn approve(&mut self, expected: &Self, protected: &[PathBuf]) -> Result<(), String> {
