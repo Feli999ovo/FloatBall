@@ -85,6 +85,72 @@ async def test_global_cursor_drives_eyes(orb_page):
     check(not errs, f"没有前端报错 {errs}")
 
 
+async def test_idle_sleep_and_first_real_move(orb_page):
+    """时钟桩直接走空闲检查，不真等一分钟；自动睡眠没有右键睡眠的宽限。"""
+    pg, _, errs = orb_page
+    g = await pg.evaluate("""async () => {
+        const { checkIdle } = await import('./app/orb.js');
+        const realNow = Date.now, start = realNow();
+        let now = start;
+        Date.now = () => now;
+        try {
+            mood('idle');
+            const move = (x, moved) => __emit('orb:cursor', { x, y: 700, moved });
+            const sleeping = () => orb.classList.contains('s-sleep');
+            move(900, true);
+            now += 59999;
+            move(900, false);
+            const remaining = checkIdle(), early = sleeping();
+            move(901, true);
+            now += 59999;
+            checkIdle();
+            const reset = !sleeping() && S.lastActive === start + 59999;
+            now++;
+            checkIdle();
+            await Promise.resolve();
+            const watch = __mock.cursorWatch;
+            move(902, false);
+            const asleep = sleeping() && S.lastActive === start + 59999;
+            move(903, true);
+            return { remaining, early, reset, watch, asleep, woke: !sleeping() && S.lastActive === now };
+        } finally {
+            Date.now = realNow;
+            S.lastActive = realNow();
+        }
+    }""")
+    check(g["remaining"] == 1 and not g["early"] and g["reset"], f"59,999 毫秒不睡，真移动重新计时 {g}")
+    check(g["asleep"] and g["watch"] == {"on": True, "sleeping": True, "autoSleep": True},
+          f"满 60 秒自动睡，位置同步不重置计时也不唤醒 {g}")
+    check(g["woke"], f"自动睡眠后第一下真移动立刻醒 {g}")
+    check(not errs, f"没有前端报错 {errs}")
+
+
+async def test_idle_sleep_does_not_override_work(orb_page):
+    pg, _, errs = orb_page
+    states = await pg.evaluate("""async () => {
+        const { checkIdle } = await import('./app/orb.js');
+        mood('idle');
+        S.lastActive = Date.now() - 61000;
+        const check = () => { checkIdle(); return orb.classList.contains('s-sleep'); };
+        S.busy = 'request';
+        const busy = check();
+        S.busy = null;
+        S.tasks.push({ st: 'run' });
+        const background = check();
+        S.tasks.pop();
+        orb.classList.add('sharing');
+        const sharing = check();
+        orb.classList.remove('sharing');
+        mood('listen');
+        const listen = check();
+        mood('idle');
+        return { busy, background, sharing, listen, idle: check() };
+    }""")
+    check(states == {"busy": False, "background": False, "sharing": False, "listen": False, "idle": True},
+          f"忙碌、后台任务、共享、聆听中不自动睡眠 {states}")
+    check(not errs, f"没有前端报错 {errs}")
+
+
 async def test_global_cursor_wakes_sleeping_orb(orb_page):
     """睡着时光标在屏幕上一动就醒（刚睡下 1.2 秒内不算；Rust 刚开始读的第一下不算动）"""
     pg, shot, errs = orb_page

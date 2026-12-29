@@ -323,6 +323,8 @@ async def test_settings(b, base_url, platform):
         # S8 外观
         await sp.click(".x-tabs button:has-text('外观')")
         check(await vis("#lkGlassF") == (plat == "windows"), P + "玻璃通透度只在 Windows 显示")
+        check(await sp.input_value("#lkIdle") == "60000", P + "默认空闲 1 分钟后睡觉")
+        await sp.select_option("#lkIdle", "600000"); await sp.wait_for_timeout(150)
         await sp.click("#lkSize button:has-text('大')"); await sp.wait_for_timeout(150)
         await sp.click("#lkEye [aria-label='蜜桃']"); await sp.wait_for_timeout(150)
         if plat == "windows":

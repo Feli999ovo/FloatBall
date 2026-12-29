@@ -28,8 +28,8 @@ export async function reload() {
   radio("lkEye", mutable.cfg.eye);
   $("lkGlass").value = mutable.cfg.glass;
   showGlass();
-  $("lkIdle").value = String(mutable.cfg.idle_ms ?? 600000);
-  if ($("lkIdle").selectedIndex < 0) $("lkIdle").value = "600000";
+  $("lkIdle").value = String(mutable.cfg.idle_ms ?? 60000);
+  if ($("lkIdle").selectedIndex < 0) $("lkIdle").value = "60000";
   const hv = mutable.cfg.hover || { on: true, delay: 350, order: [] };
   mutable.hvOrder = hv.order.map((o) => ({ ...o }));
   $("hvOn").setAttribute("aria-checked", hv.on !== false);

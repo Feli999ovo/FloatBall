@@ -28,11 +28,13 @@ pub const GRACE: Duration = Duration::from_millis(1200);
 pub struct Watch {
     pub on: bool,
     pub sleeping: bool,
+    pub auto_sleep: bool,
 }
 
 static WATCH: Mutex<Watch> = Mutex::new(Watch {
     on: false,
     sleeping: false,
+    auto_sleep: false,
 });
 static WAKE: Condvar = Condvar::new();
 static SIGNAL: Mutex<Signal> = Mutex::new(Signal {
@@ -88,6 +90,8 @@ pub fn edge(p: (f64, f64), w: f64, h: f64) -> f64 {
 /// 节流：决定这一次要不要发、多久后再读
 #[derive(Default)]
 pub struct Pace {
+    /// 只有手动睡眠需要吸收挪开菜单的动作，自动入睡后第一次真移动就通知网页。
+    auto_sleep: bool,
     last: Option<(f64, f64)>,
     /// 上一次真的动是什么时候（还没动过 = 停着）
     moved_at: Option<Instant>,
@@ -107,7 +111,7 @@ impl Pace {
         self.last = None;
     }
 
-    /// p：相对窗口的逻辑像素；near：在球附近；返回（要发的位置，下次多久后读）
+    /// p：屏幕物理像素；near：在球附近；返回（要发的位置，下次多久后读）
     pub fn step(
         &mut self,
         now: Instant,
@@ -119,7 +123,7 @@ impl Pace {
             .last
             .is_some_and(|q| (q.0 - p.0).abs() >= 0.5 || (q.1 - p.1).abs() >= 0.5);
         if sleeping {
-            // 睡着：50ms 读一次、位置随时记下（刚睡下时的移动被吸收掉），过了 1.2 秒真动了才发一次
+            // 睡着：50ms 读一次、位置随时记下，手动睡眠的前 1.2 秒不发移动。
             let since = *self.slept_at.get_or_insert(now);
             let first = self.last.is_none();
             self.last = Some(p);
@@ -130,7 +134,7 @@ impl Pace {
                     moved: false,
                 })
             } else if moved
-                && now.duration_since(since) >= GRACE
+                && (self.auto_sleep || now.duration_since(since) >= GRACE)
                 && self.woke_at.is_none_or(|t| now.duration_since(t) >= SLOW)
             {
                 self.woke_at = Some(now);
@@ -254,6 +258,7 @@ struct Eyes {
     pace: Pace,
     due: Option<Instant>,
     last: u64,
+    origin: Option<(f64, f64)>,
     sleeping: bool,
     near: bool,
 }
@@ -270,9 +275,19 @@ impl Eyes {
         self.last = s.seq;
         self.sleeping = sleeping;
         self.near = near;
-        let (out, delay) = self
-            .pace
-            .step(s.at, relative(s.cursor, s.win, s.scale), near, sleeping);
+        // 按屏幕坐标判定真移动，避免窗口自己挪动叫醒球；发给眼睛时才转为窗口坐标。
+        let shifted = self.origin.replace(s.win) != Some(s.win);
+        let (out, delay) = self.pace.step(s.at, s.cursor, near, sleeping);
+        let out = if out.is_some() || (shifted && !sleeping) {
+            let (x, y) = relative(s.cursor, s.win, s.scale);
+            Some(Pos {
+                x,
+                y,
+                moved: out.is_some_and(|p| p.moved),
+            })
+        } else {
+            None
+        };
         self.due = Some(s.at + delay);
         (out, delay)
     }
@@ -409,6 +424,7 @@ fn run<R: Runtime>(app: AppHandle<R>) {
                 },
                 |g| g <= NEAR,
             );
+            eyes.pace.auto_sleep = w.auto_sleep;
             let (out, delay) = eyes.step(&s, near, w.sleeping);
             if let Some(p) = out {
                 let _ = app.emit_to("main", "orb:cursor", p);
@@ -821,6 +837,26 @@ mod tests {
     }
 
     #[test]
+    fn auto_sleep_wakes_on_first_real_move_not_window_motion_or_sync() {
+        let mut eyes = Eyes::default();
+        eyes.pace.auto_sleep = true;
+        let mut s = Sample::test(Instant::now(), (900.0, 100.0));
+        s.scale = 3.0;
+        let (first, delay) = eyes.step(&s, false, true);
+        assert_eq!((first.unwrap().moved, delay), (false, SLEEP_POLL));
+        s.seq += 1;
+        s.at += SLEEP_POLL;
+        s.win.0 += 30.0;
+        assert!(eyes.step(&s, false, true).0.is_none());
+        s.seq += 1;
+        s.at += SLEEP_POLL;
+        s.cursor.0 += 1.0;
+        let moved = eyes.step(&s, false, true).0.unwrap();
+        assert!(moved.moved);
+        assert_eq!(moved.x, 871.0 / 3.0);
+    }
+
+    #[test]
     fn sleeping_polls_at_20hz_and_wakes_once() {
         let t = Instant::now();
         let mut p = Pace::new();
@@ -955,12 +991,14 @@ mod tests {
         set(Watch {
             on: true,
             sleeping: true,
+            auto_sleep: true,
         });
         assert_eq!(
             *WATCH.lock().unwrap(),
             Watch {
                 on: true,
-                sleeping: true
+                sleeping: true,
+                auto_sleep: true
             }
         );
         set(Watch::default());
