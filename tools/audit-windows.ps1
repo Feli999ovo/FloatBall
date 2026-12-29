@@ -606,6 +606,8 @@ function D2TrayStart {
     }
     D2Click $chevron 'tray_overflow'
     $trayPng = Join-Path $PSScriptRoot '..\src-tauri\icons\tray.png'  # 与 Windows 产品 TrayIconBuilder 使用同一素材
+    # D2Wait 每次以子作用域调用探针，相邻探针间隔至少 100 ms；用同一对象保存上次取样。
+    $traySample = @{ last = $null }
     $icon = D2Wait {
       foreach ($class in 'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland') {
         $hit = D2TrayPoint ([Audit.W]::FindWindowW($class, [NullString]::Value)) @('悬浮球')
@@ -614,9 +616,17 @@ function D2TrayStart {
       if ($env:GITHUB_ACTIONS -eq 'true' -and (Test-Path -LiteralPath $trayPng -PathType Leaf)) {
         $owner = [IntPtr]::Zero
         $xy = [Audit.W]::VerifiedTrayOverflowIcon($bar, $SW, $SH, $chevron.x, $trayPng, [ref]$owner)
-        if ($xy) { return @{ x = $xy[0]; y = $xy[1]; hwnd = $owner; pixels = $true } }
+        if ($xy) {
+          $previous = $traySample.last
+          $traySample.last = @{ x = $xy[0]; y = $xy[1]; hwnd = $owner; pixels = $true }
+          if ($previous -and $previous.hwnd -eq $owner -and $previous.x -eq $xy[0] -and $previous.y -eq $xy[1]) {
+            return $traySample.last
+          }
+          return
+        }
       }
-    } '未验托盘：折叠区 UIA 没找到「悬浮球」，同属 Shell 的折叠窗内也未唯一匹配项目图标；设置路径独立看 s26' 1800
+      $traySample.last = $null
+    } '未验托盘：折叠区 UIA 没找到「悬浮球」，同属 Shell 的折叠窗内也未连续两次唯一匹配同一图标落点；设置路径独立看 s26' 1800
   }
   if ($icon.pixels) {
     Note 's30' ("托盘图标匹配项目 tray.png，坐标 {0},{1}，折叠窗 HWND={2}" -f $icon.x, $icon.y, $icon.hwnd)
