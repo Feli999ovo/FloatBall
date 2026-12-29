@@ -232,6 +232,87 @@ public static class W {
     var l = WindowsOf(pid);
     return l.Count > 0 ? (IntPtr)l[0][4] : IntPtr.Zero;
   }
+  [StructLayout(LayoutKind.Sequential)] struct WINDOWINFO {
+    public uint size; public RECT window, client;
+    public uint style, exStyle, status, borderX, borderY;
+    public ushort type, version;
+  }
+  [DllImport("user32.dll")] static extern bool GetWindowInfo(IntPtr h, ref WINDOWINFO info);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, uint attr, out RECT r, int size);
+  [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr h, IntPtr region);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
+  [DllImport("gdi32.dll")] static extern int GetRgnBox(IntPtr region, out RECT box);
+  [DllImport("gdi32.dll")] static extern bool PtInRegion(IntPtr region, int x, int y);
+  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+  [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
+  static readonly string[] roles = { "main", "skills", "settings" };
+  static readonly string[] titles = { "悬浮球", "技能库", "悬浮球设置" };
+  const string Unknown = "unknown";
+  const int WhiteX = 800, WhiteY = 23;
+  static string Hex(long n) { return "0x" + n.ToString("X"); }
+  static string Bit(bool yes) { return yes ? "1" : "0"; }
+  static string Box(RECT r) { return string.Format("{0},{1},{2},{3}", r.Left, r.Top, r.Right, r.Bottom); }
+  static bool Contains(RECT r) { return WhiteX >= r.Left && WhiteX < r.Right && WhiteY >= r.Top && WhiteY < r.Bottom; }
+  static readonly int RectSize = Marshal.SizeOf(typeof(RECT));
+  static readonly uint InfoSize = (uint)Marshal.SizeOf(typeof(WINDOWINFO));
+  public const string WindowHeader = "frame\tms\tprobe_ms\trole\thwnd\tpid\tvisible\tforeground\tstyle\tex_style\twindow_ltrb_screen\tclient_ltrb_screen\tdwm_ltrb_screen\tregion_kind\tregion_ltrb_local\twindow_contains_800_23\tclient_contains_800_23\tdwm_contains_800_23\tregion_contains_800_23\tdisplay_affinity";
+  static string[] WindowFields(IntPtr h, uint expectedPid, IntPtr foreground) {
+    var f = new string[16];
+    for (int i = 0; i < f.Length; i++) f[i] = Unknown;
+    uint pid;
+    if (h == IntPtr.Zero || expectedPid == 0 || GetWindowThreadProcessId(h, out pid) == 0 || pid != expectedPid) return f;
+    f[0] = Hex(h.ToInt64()); f[1] = pid.ToString();
+    f[2] = Bit(IsWindowVisible(h)); if (foreground != IntPtr.Zero) f[3] = Bit(h == foreground);
+    var info = new WINDOWINFO { size = InfoSize };
+    bool haveInfo = GetWindowInfo(h, ref info);
+    if (haveInfo) {
+      f[4] = Hex(info.style); f[5] = Hex(info.exStyle);
+      f[6] = Box(info.window); f[7] = Box(info.client);
+      f[11] = Bit(Contains(info.window)); f[12] = Bit(Contains(info.client));
+    }
+    RECT rect;
+    if (DwmGetWindowAttribute(h, 9, out rect, RectSize) == 0) { // DWMWA_EXTENDED_FRAME_BOUNDS
+      f[8] = Box(rect); f[13] = Bit(Contains(rect));
+    }
+    IntPtr region = CreateRectRgn(0, 0, 0, 0);
+    if (region != IntPtr.Zero) {
+      try {
+        int kind = GetWindowRgn(h, region); // ERROR 无法区分无自定义区域和查询失败，记 unknown
+        if (kind > 0) {
+          f[9] = kind.ToString(); // NULLREGION=1, SIMPLEREGION=2, COMPLEXREGION=3
+          if (GetRgnBox(region, out rect) != 0) f[10] = Box(rect);
+          if (haveInfo) f[14] = Bit(PtInRegion(region, WhiteX - info.window.Left, WhiteY - info.window.Top));
+        }
+      } finally { DeleteObject(region); }
+    }
+    uint affinity;
+    if (GetWindowDisplayAffinity(h, out affinity)) f[15] = Hex(affinity);
+    return f;
+  }
+  // 先按启动 PID 过滤，才读目标标题及窗口数据；前台只比较句柄，不采集其它窗口的信息。
+  public static string WindowFrame(uint pid, int frame, long ms, long probeMs) {
+    var matches = new List<IntPtr>[] { new List<IntPtr>(), new List<IntPtr>(), new List<IntPtr>() };
+    IntPtr foreground = IntPtr.Zero;
+    if (pid != 0) {
+      foreground = GetForegroundWindow();
+      EnumWindows(delegate (IntPtr h, IntPtr l) {
+        uint owner;
+        if (GetWindowThreadProcessId(h, out owner) == 0 || owner != pid) return true;
+        var title = new StringBuilder(128);
+        if (GetWindowTextW(h, title, title.Capacity) > 0) {
+          int index = Array.IndexOf(titles, title.ToString());
+          if (index >= 0) matches[index].Add(h);
+        }
+        return true;
+      }, IntPtr.Zero);
+    }
+    var rows = new StringBuilder();
+    for (int i = 0; i < roles.Length; i++) {
+      if (matches[i].Count == 0) matches[i].Add(IntPtr.Zero);
+      foreach (IntPtr h in matches[i]) rows.AppendFormat("{0}\t{1}\t{2}\t{3}\t{4}\n", frame, ms, probeMs, roles[i], string.Join("\t", WindowFields(h, pid, foreground)));
+    }
+    return rows.ToString();
+  }
 }
 // 后台线程按固定帧率截一块屏幕（含鼠标指针），帧先放内存，停下后再存 PNG，免得存盘拖慢帧率
 public class Rec {
@@ -243,8 +324,12 @@ public class Rec {
   public List<long> Ts = new List<long>();
   public List<int[]> Cur = new List<int[]>();
   public List<string> Marks = new List<string>();
-  public void Start(int x, int y, int w, int h, int fps) {
+  bool watchWindows;
+  uint watchPid;
+  readonly StringBuilder windowRows = new StringBuilder();
+  public void Start(int x, int y, int w, int h, int fps, bool sampleWindows, uint pid) {
     X = x; Y = y; Wd = w; Ht = h; Fps = fps;
+    watchWindows = sampleWindows; watchPid = pid; windowRows.Clear();
     foreach (var b in F) b.Dispose();
     F.Clear(); Ts.Clear(); Cur.Clear(); Marks.Clear();
     Sw.Restart(); run = true;
@@ -261,6 +346,7 @@ public class Rec {
         try { g.CopyFromScreen(X, Y, 0, 0, new Size(Wd, Ht)); } catch (Exception) { }
         if (W.GetCursorInfo(ref ci) && ci.flags == 1) { IntPtr hdc = g.GetHdc(); W.DrawIcon(hdc, ci.pt.X - X, ci.pt.Y - Y, ci.hCursor); g.ReleaseHdc(hdc); }
       }
+      if (watchWindows) windowRows.Append(W.WindowFrame(watchPid, F.Count, t, Sw.ElapsedMilliseconds));
       lock (F) { F.Add(b); Ts.Add(t); Cur.Add(new int[] { ci.pt.X, ci.pt.Y }); }
       next += iv;
       long d = next - Sw.ElapsedMilliseconds;
@@ -281,6 +367,7 @@ public class Rec {
     }
     File.WriteAllText(Path.Combine(dir, "frames.tsv"), sb.ToString());
     File.WriteAllText(Path.Combine(dir, "marks.tsv"), string.Join("\n", Marks.ToArray()) + "\n", new UTF8Encoding(false));
+    if (watchWindows) File.WriteAllText(Path.Combine(dir, "windows.tsv"), W.WindowHeader + "\n" + windowRows.ToString());
     int n = F.Count;
     foreach (var b in F) b.Dispose();
     F.Clear();
@@ -515,7 +602,8 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
   Log "场景 $id $title 开始"
   $dlg = [Audit.W]::CloseDialogs(); if ($dlg) { Log "关掉了提示框：$dlg"; Start-Sleep -Milliseconds 300 }
   $r = $REG[$region]
-  $rec.Start($r[0], $r[1], $r[2], $r[3], $fps)
+  $watchWindows = $id -match '^s(26|28)_'
+  $rec.Start($r[0], $r[1], $r[2], $r[3], $fps, $watchWindows, [uint32]$script:appPid)
   Start-Sleep -Milliseconds 300
   $rec.Mark('start')
   $err = $null
