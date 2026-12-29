@@ -137,7 +137,7 @@ impl Task {
         hi: bool,
         no_always: bool,
     ) -> (Answer, bool) {
-        if self.pre_authorized(kind) {
+        if !no_always && self.pre_authorized(kind) {
             return (
                 Answer {
                     allow: true,

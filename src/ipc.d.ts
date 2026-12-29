@@ -88,8 +88,8 @@ export const commands = {
 	openTrash: (options?: InvokeOptions) => __TAURI_INVOKE<null>("open_trash", undefined, options),
 	/**  确认卡片上的选择 */
 	answerAsk: (ask: number, answer: Answer_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("answer_ask", { ask, answer }, options),
-	/**  权限页：撤销一条「总是允许」、开关「离开电脑时暂停敏感操作」 */
-	savePerm: (alwaysAllow: Allow_Deserialize[], pauseAway: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_perm", { alwaysAllow, pauseAway }, options),
+	/**  权限页：选择 Agent 权限和可写文件夹、撤销「总是允许」、设置离开时暂停 */
+	savePerm: (alwaysAllow: Allow_Deserialize[] | null, pauseAway: boolean | null, permissionMode: string | null, writeFolder: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_perm", { alwaysAllow, pauseAway, permissionMode, writeFolder }, options),
 	listModels: (baseUrl: string, apiKey: string | null, id: number | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_models", { baseUrl, apiKey, id }, options),
 	/**  查模型能力（models.dev 资料） */
 	modelCaps: (provider: string, baseUrl: string, model: string, options?: InvokeOptions) => __TAURI_INVOKE<Caps_Serialize>("model_caps", { provider, baseUrl, model }, options),

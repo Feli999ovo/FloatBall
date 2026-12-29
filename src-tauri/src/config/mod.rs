@@ -66,6 +66,11 @@ pub struct Config {
     pub routines: Vec<Routine>,
     /// 交给终端（B4）：上次的选择
     pub handoff: Handoff,
+    /// Agent 工具的权限上限：旧设置和未知值按「先问我」处理
+    #[serde(deserialize_with = "PermissionMode::deserialize_compat")]
+    pub permission_mode: PermissionMode,
+    /// 自动执行模式的可写范围；只有设置窗口的系统文件夹选择器可以设置
+    pub auto_write_dir: Option<PathBuf>,
     /// 权限：总是允许的操作
     pub always_allow: Vec<Allow>,
     /// 离开电脑时暂停敏感操作：确认卡片一直等；关掉则 5 分钟没确认就跳过
@@ -136,6 +141,8 @@ impl Default for Config {
             limits: Limits::default(),
             routines: vec![],
             handoff: Handoff::default(),
+            permission_mode: PermissionMode::default(),
+            auto_write_dir: None,
             always_allow: vec![],
             pause_away: true,
             memory_ask: false,

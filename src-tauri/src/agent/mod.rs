@@ -1,6 +1,7 @@
 //! Agent：模型 + 工具的循环。主控回答提问，需要时调用工具，或把一步交给别的 Agent（delegate）。
 //!
-//! 工具按风险分三档（设置 → 权限）：
+//! 权限模式由后端按任务读取：「只读」禁止副作用，「先问我」沿用风险审批，
+//! 「自动执行」仅放行用户选定文件夹内可撤回的写入。工具的风险规则：
 //! - 只读（搜索网页、打开网页读内容；读文件、看文件夹限于拖进来的文件和已授权的文件夹）：自动允许
 //! - 写入（写文件）、打开浏览器、读允许范围外的文件或文件夹：每个范围第一次问，允许后这次任务里不再问
 //! - 发送（发邮件）、删除：每次都问；可以「总是允许」，记在设置里，可撤销
@@ -48,7 +49,7 @@ pub use world::RealWorld;
 #[cfg(test)]
 use world::{html_text, parse_ddg};
 
-use crate::config::{Agent, Allow, Config, Model};
+use crate::config::{Agent, Allow, Config, Model, PermissionMode};
 use crate::llm::{self, ChatEvent};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -229,6 +230,11 @@ impl Task {
                     "\n\n现在是只规划模式：只分析、读资料、给出方案和步骤，不要修改任何东西。",
                 );
             }
+            if self.cfg.permission_mode == PermissionMode::ReadOnly {
+                prompt.push_str(
+                    "\n\n现在是只读模式：可以查阅资料，不要修改、删除、写入记忆或执行外部操作。",
+                );
+            }
             // 附件、划词内容也算读过本地内容（之后外发要确认）
             {
                 let mut b = self.boundary.lock().unwrap();
@@ -326,7 +332,14 @@ impl Task {
                     .enumerate()
                     .map(|(step, (i, c))| {
                         let from = if step == 0 { previous.as_ref() } else { None };
-                        async move { (i, self.delegate(c, from).await) }
+                        async move {
+                            let result = if lead && !no_tools && m.tools != Some(false) {
+                                self.delegate(c, from).await
+                            } else {
+                                ("只有主控可以交给别的 Agent".into(), None)
+                            };
+                            (i, result)
+                        }
                     });
                 let mut results: Vec<Option<String>> = vec![None; t.calls.len()];
                 let mut delegated = Vec::new();

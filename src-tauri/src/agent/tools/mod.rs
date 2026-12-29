@@ -129,6 +129,7 @@ impl Task {
             .iter()
             .copied()
             .chain(mcp.iter().map(|t| t as &dyn Tool))
+            .filter(|t| self.cfg.permission_mode != PermissionMode::ReadOnly || t.read_only_safe())
             .filter(|t| t.offered(self, a, lead))
             .map(|t| json!({"type": "function", "function": {"name": t.name(), "description": t.description(self), "parameters": t.parameters()}}))
             .collect()

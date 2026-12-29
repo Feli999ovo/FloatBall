@@ -11,8 +11,6 @@ pub(super) struct Ctx<'a> {
     pub(super) agent: &'a Agent,
     /// 界面上这次调用的编号（t0、t1…），药丸和确认卡按它对应
     pub(super) call: &'a str,
-    /// 模型发来的原始调用
-    pub(super) raw: &'a llm::Call,
     /// 子 Agent 的用量统计（主控为 None）
     pub(super) stats: Option<&'a DelegateStats>,
 }
@@ -112,6 +110,16 @@ pub(super) trait Tool: Send + Sync {
 
     /// 只规划模式下能不能用
     fn plan_safe(&self) -> bool {
+        false
+    }
+
+    /// 全局只读模式；MCP 的「只读」标签不构成可验证的副作用保证。
+    fn read_only_safe(&self) -> bool {
+        self.plan_safe()
+    }
+
+    /// 是否为可撤回的普通文件写入，且可以在用户选定的范围内自动执行。
+    fn auto_write_safe(&self) -> bool {
         false
     }
 

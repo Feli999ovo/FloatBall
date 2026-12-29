@@ -62,6 +62,11 @@ impl Task {
         if self.plan_only && !found.as_ref().is_some_and(|t| t.get().plan_safe()) {
             return "只规划模式下不能做这一步".into();
         }
+        if self.cfg.permission_mode == PermissionMode::ReadOnly
+            && !found.as_ref().is_some_and(|t| t.get().read_only_safe())
+        {
+            return "只读模式下不能做这一步".into();
+        }
         let a: Value = match serde_json::from_str(if c.args.trim().is_empty() {
             "{}"
         } else {
@@ -78,7 +83,6 @@ impl Task {
             task: self,
             agent,
             call: &call,
-            raw: c,
             stats: stats.as_deref(),
         };
         if let Err(e) = tool.check(&a, &cx) {

@@ -1,4 +1,5 @@
 use crate::*;
+use std::path::Path;
 
 /// 加系统提示词；模型不支持图片时把图片换成一句说明
 pub(crate) fn prepare_messages(
@@ -135,11 +136,9 @@ pub fn chat(
     boundary.granted = std::mem::take(&mut *state.dropped.lock().unwrap());
     let task_id = id.clone();
     let task = tauri::async_runtime::spawn(async move {
-        let pre_allow = if review {
-            vec![]
-        } else {
-            pre_allow.unwrap_or_default()
-        };
+        // 旧 IPC 仍可传 preAllow，但界面提供的操作种类不是授权凭据。
+        // 定时任务若要预授权，必须由后端验证本次运行已获用户批准（B1.4）。
+        let _ = pre_allow;
         let t = agent::Task::new(
             cfg.clone(),
             world.clone(),
@@ -147,7 +146,7 @@ pub fn chat(
             trash.clone(),
             emit.clone(),
             plan,
-            pre_allow.clone(),
+            vec![],
             changes.clone(),
             backup.clone(),
         );
@@ -173,7 +172,7 @@ pub fn chat(
             l2.model = lead.fallback;
             l2.auto = false;
             let t2 = agent::Task::new(
-                cfg, world, asks, trash, emit, plan, pre_allow, changes, backup,
+                cfg, world, asks, trash, emit, plan, vec![], changes, backup,
             );
             let _ = t2.task_id.set(task_id);
             *t2.catalog.lock().unwrap() = Some(catalog);
@@ -212,19 +211,76 @@ pub fn answer_ask(state: State<'_, AppState>, ask: u64, answer: agent::Answer) -
     state.asks.answer(ask, answer)
 }
 
-/// 权限页：撤销一条「总是允许」、开关「离开电脑时暂停敏感操作」
+/// 权限页：选择 Agent 权限和可写文件夹、撤销「总是允许」、设置离开时暂停
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn save_perm(
+pub async fn save_perm(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppState>,
-    always_allow: Vec<config::Allow>,
-    pause_away: bool,
+    always_allow: Option<Vec<config::Allow>>,
+    pause_away: Option<bool>,
+    permission_mode: Option<String>,
+    write_folder: Option<String>,
 ) -> Result<(), String> {
+    if window.label() != "settings" {
+        return Err("只能在设置窗口里操作".into());
+    }
+    let folder = match write_folder.as_deref() {
+        None => None,
+        Some("clear") => Some(None),
+        Some("choose") => {
+            let start = state
+                .cfg
+                .lock()
+                .unwrap()
+                .auto_write_dir
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            // 只接收系统选择器确认的目录，IPC 不接受界面指定的路径。
+            let Some(path) = commands::handoff::handoff_pick(start).await? else {
+                return Ok(());
+            };
+            let protected = [&state.cfg_dir, &state.data_dir]
+                .map(|d| agent::guard::canon(d).unwrap_or_else(|_| d.to_path_buf()));
+            let dir = agent::guard::auto_write_dir(Path::new(&path), &protected)
+                .ok_or("请选择非敏感的本机项目文件夹，不能选根目录或主文件夹")?;
+            Some(Some(dir))
+        }
+        Some(_) => return Err("未知的文件夹操作".into()),
+    };
     let mut next = state.cfg.lock().unwrap().clone();
-    next.always_allow = always_allow;
-    next.pause_away = pause_away;
+    apply_perm(
+        &mut next,
+        always_allow,
+        pause_away,
+        permission_mode.as_deref(),
+    )?;
+    if let Some(folder) = folder {
+        next.auto_write_dir = folder;
+    }
     commit(&app, &state, next)
+}
+
+fn apply_perm(
+    cfg: &mut Config,
+    keep: Option<Vec<config::Allow>>,
+    pause_away: Option<bool>,
+    mode: Option<&str>,
+) -> Result<(), String> {
+    if let Some(mode) = mode {
+        cfg.permission_mode =
+            config::PermissionMode::from_setting(mode).ok_or("未知的 Agent 权限模式")?;
+    }
+    if let Some(keep) = keep {
+        // 这个入口只能撤销。新的范围只能从工具确认卡上的明确授权获得。
+        cfg.always_allow.retain(|a| keep.contains(a));
+    }
+    if let Some(away) = pause_away {
+        cfg.pause_away = away;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -238,6 +294,30 @@ pub fn cancel_chat(state: State<'_, AppState>, id: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_settings_can_only_revoke_existing_grants() {
+        let mut cfg = Config::default();
+        let old = config::Allow {
+            kind: "写入".into(),
+            scope: "旧范围".into(),
+        };
+        let forged = config::Allow {
+            kind: "删除".into(),
+            scope: "未获授权".into(),
+        };
+        cfg.always_allow.push(old.clone());
+        apply_perm(&mut cfg, Some(vec![old.clone(), forged]), None, Some("auto")).unwrap();
+        assert_eq!(cfg.always_allow, vec![old]);
+        assert_eq!(cfg.permission_mode, config::PermissionMode::Auto);
+        let saved = cfg.clone();
+        assert!(apply_perm(&mut cfg, Some(vec![]), Some(false), Some("unknown")).is_err());
+        assert_eq!(cfg, saved);
+        apply_perm(&mut cfg, Some(vec![]), Some(false), None).unwrap();
+        assert!(cfg.always_allow.is_empty());
+        assert!(!cfg.pause_away);
+        assert_eq!(cfg.permission_mode, config::PermissionMode::Auto);
+    }
 
     #[test]
     fn strips_images_for_text_models() {
