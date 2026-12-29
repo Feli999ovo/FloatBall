@@ -118,6 +118,60 @@ public static class W {
     return b.GetPixel(9, 8).GetBrightness() >= .70 && b.GetPixel(10, 9).GetBrightness() >= .70 &&
            b.GetPixel(10, 11).GetBrightness() >= .70;
   }
+  // Server 2025 s30 录帧中的折叠窗位于箭头正上方。仅在独立的同 PID Shell 弹窗内匹配项目自有图标，排列顺序可变。
+  public static int[] VerifiedTrayOverflowIcon(IntPtr bar, int sw, int sh, int arrowX, string iconPath, out IntPtr owner) {
+    owner = IntPtr.Zero;
+    RECT task, pop;
+    if (sw != 1024 || sh != 768 || !GetWindowRect(bar, out task) || task.Left != 0 || task.Top != 720 ||
+        task.Right != sw || task.Bottom != sh || Math.Abs(arrowX - (task.Right - 218)) > 8) return null;
+    int cx = task.Right - 218, cy = task.Top - 37;
+    var h = RootAt(cx, cy);
+    uint popupPid, shellPid;
+    if (h == IntPtr.Zero || h == bar || !IsWindowVisible(h) || !GetWindowRect(h, out pop)) return null;
+    GetWindowThreadProcessId(h, out popupPid); GetWindowThreadProcessId(bar, out shellPid);
+    if (shellPid == 0 || shellPid != popupPid || pop.Right - pop.Left > 200 || pop.Bottom - pop.Top > 100) return null;
+    int left = cx - 56, top = cy - 13, width = 112, height = 26;
+    if (left < pop.Left || top < pop.Top || left + width > pop.Right || top + height > pop.Bottom ||
+        RootAt(left, top) != h || RootAt(left + width - 1, top + height - 1) != h) return null;
+    using (var screenshot = new Bitmap(width, height))
+    using (var icon = new Bitmap(iconPath)) {
+      using (var g = Graphics.FromImage(screenshot)) g.CopyFromScreen(left, top, 0, 0, screenshot.Size);
+      var hit = MatchTrayIcon(screenshot, icon);
+      if (hit == null || RootAt(left + hit[0], top + hit[1]) != h) return null;
+      owner = h;
+      return new int[] { left + hit[0], top + hit[1] };
+    }
+  }
+  static int[] MatchTrayIcon(Bitmap screenshot, Bitmap icon) {
+    const int size = 16;
+    var pixels = new List<int[]>();
+    using (var scaled = new Bitmap(size, size)) {
+      using (var g = Graphics.FromImage(scaled)) {
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+        g.DrawImage(icon, new Rectangle(0, 0, size, size));
+      }
+      for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
+        var c = scaled.GetPixel(x, y);
+        if (c.A >= 224) pixels.Add(new int[] { x, y, c.R, c.G, c.B });
+      }
+    }
+    if (pixels.Count < 150) return null;
+    int[] hit = null;
+    int maxError = pixels.Count * 3 * 24; // 平均每色道误差；留缩放/压缩余量，不接受第二处候选
+    for (int y = 0; y <= screenshot.Height - size; y++) for (int x = 0; x <= screenshot.Width - size; x++) {
+      int sum = 0;
+      foreach (var p in pixels) {
+        var c = screenshot.GetPixel(x + p[0], y + p[1]);
+        sum += Math.Abs(c.R - p[2]) + Math.Abs(c.G - p[3]) + Math.Abs(c.B - p[4]);
+        if (sum > maxError) break;
+      }
+      if (sum > maxError) continue;
+      if (hit != null) return null;
+      hit = new int[] { x + size / 2, y + size / 2 };
+    }
+    return hit;
+  }
   public static uint PidAt(int x, int y) {
     var h = RootAt(x, y);
     uint pid = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid); return pid;
@@ -514,19 +568,34 @@ function D2TrayStart {
       $xy = [Audit.W]::VerifiedTrayChevron($bar, $SW, $SH)
       if (-not $xy) { throw '未验托盘：UIA 没找到折叠按钮，且未匹配已核实的任务栏范围、归属与箭头图形；设置路径独立看 s26' }
       $chevron = @{ x = $xy[0]; y = $xy[1]; hwnd = $bar }
-      Note 's30' ("折叠按钮由 Server 2025 任务栏范围、HWND 归属及上尖角像素确认，坐标 {0},{1}；仅折叠按钮用图形兜底" -f $xy[0], $xy[1])
+      Note 's30' ("折叠按钮由 Server 2025 任务栏范围、HWND 归属及上尖角像素确认，坐标 {0},{1}" -f $xy[0], $xy[1])
     }
     D2Click $chevron 'tray_overflow'
+    $trayPng = Join-Path $PSScriptRoot '..\src-tauri\icons\tray.png'  # 与 Windows 产品 TrayIconBuilder 使用同一素材
     $icon = D2Wait {
       foreach ($class in 'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland') {
         $hit = D2TrayPoint ([Audit.W]::FindWindowW($class, [NullString]::Value)) @('悬浮球')
         if ($hit) { return $hit }
       }
-    } '未验托盘：折叠区内未定位到可点击的「悬浮球」图标；设置路径独立看 s26' 1800
+      if ($env:GITHUB_ACTIONS -eq 'true' -and (Test-Path -LiteralPath $trayPng -PathType Leaf)) {
+        $owner = [IntPtr]::Zero
+        $xy = [Audit.W]::VerifiedTrayOverflowIcon($bar, $SW, $SH, $chevron.x, $trayPng, [ref]$owner)
+        if ($xy) { return @{ x = $xy[0]; y = $xy[1]; hwnd = $owner; pixels = $true } }
+      }
+    } '未验托盘：折叠区 UIA 没找到「悬浮球」，同属 Shell 的折叠窗内也未唯一匹配项目图标；设置路径独立看 s26' 1800
   }
-  Note 's30' ("托盘 UIA 图标「{0}」，AutomationId={1}，坐标 {2},{3}" -f $icon.name, $icon.automationId, $icon.x, $icon.y)
+  if ($icon.pixels) {
+    Note 's30' ("托盘图标匹配项目 tray.png，坐标 {0},{1}，折叠窗 HWND={2}" -f $icon.x, $icon.y, $icon.hwnd)
+  } else {
+    Note 's30' ("托盘 UIA 图标「{0}」，AutomationId={1}，坐标 {2},{3}" -f $icon.name, $icon.automationId, $icon.x, $icon.y)
+  }
   if ([Audit.W]::IsWindowVisible((D2Window '悬浮球设置'))) { throw '未验托盘：打开菜单前设置窗口已经可见' }
   MoveTo $icon.x $icon.y; Start-Sleep -Milliseconds 150
+  if ($icon.pixels) {
+    $owner = [IntPtr]::Zero
+    $again = [Audit.W]::VerifiedTrayOverflowIcon($bar, $SW, $SH, $chevron.x, $trayPng, [ref]$owner)
+    if (-not $again -or $owner -ne $icon.hwnd -or $again[0] -ne $icon.x -or $again[1] -ne $icon.y) { throw '未验托盘：移动到折叠框后，项目图标像素未在同一落点再次匹配' }
+  }
   if ([Audit.W]::RootAt($icon.x, $icon.y) -ne $icon.hwnd) { throw '未验托盘：图标被遮挡或位置已变化' }
   [Audit.W]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90
   M 'tray_icon'; [Audit.W]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
