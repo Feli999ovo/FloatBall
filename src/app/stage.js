@@ -144,7 +144,7 @@ export function measure() {
     if (v[2] < 1 || v[3] < 1) continue;
     visible.push(v);
     // 原型 .x-hvb::before 比可见小泡多 5px 的点击区；不把悬停桥加入原生命中区。
-    if (bubble) hit.push(shape(el, 999, 5));
+    if (bubble && el.matches(".x-hvq.ready .x-hvb")) hit.push(shape(el, 999, 5));
     else if (el.matches("#peek,#toast:has(.toast-action)")) hit.push(v);
   }
   drops = targets;

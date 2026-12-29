@@ -51,6 +51,23 @@ function hvBridge(x, y) {
   } else if (!hv.hideT) hv.hideT = setTimeout(hvHide, 400);
 }
 
+function showTip(label, x, y, { left, top, right, bottom }) {
+  hvTip.textContent = label;
+  const w = hvTip.offsetWidth,
+    h = hvTip.offsetHeight,
+    gap = 24,
+    before = x - gap - w,
+    after = x + gap,
+    side = x < hv.box.E ? [before, after] : [after, before],
+    tx = side.find((p) => p >= left && p + w <= right);
+  // 窗口只为弧线留了空间，朝外放不下时翻到另一侧；两侧都放不下就换到上下。
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const ty = tx === undefined ? (y + gap + h <= bottom ? y + gap : y - gap - h) : y - h / 2;
+  hvTip.style.left = (tx ?? clamp(x - w / 2, left, right - w)) + "px";
+  hvTip.style.top = clamp(ty, top, bottom - h) + "px";
+  hvTip.classList.add("on");
+}
+
 export async function hvShow() {
   const ids = hvIds();
   if (!ids.length) return;
@@ -93,8 +110,17 @@ export async function hvShow() {
       }
       if (fit) break;
     }
-    hv.box = { p, E, R, ring, step, mid, pts };
-    await reshape(side, side, cxs - E, cys - E, true, () => {
+    const box = (hv.box = { p, E, R, ring, step, mid, pts });
+    const x = cxs - E,
+      y = cys - E,
+      tipArea = {
+        left: Math.max(0, a.x - x) + 2,
+        top: Math.max(0, a.y - y) + 2,
+        right: Math.min(side, a.x + a.w - x) - 2,
+        bottom: Math.min(side, a.y + a.h - y) - 2,
+      };
+    let tipOwner, focusTip;
+    await reshape(side, side, x, y, true, () => {
       body.classList.add("hovering");
       $("#app").style.padding = `${E - ORB / 2}px 0 0 ${E - ORB / 2}px`;
       hvQ.innerHTML = "";
@@ -111,26 +137,38 @@ export async function hvShow() {
         b.style.setProperty("--dx", pts[i].x.toFixed(1) + "px");
         b.style.setProperty("--dy", pts[i].y.toFixed(1) + "px");
         b.style.setProperty("--dl", i * 40 + "ms");
-        b.addEventListener("click", async () => {
-          if (!hv.shown) return;
+        b.addEventListener("click", async (e) => {
+          if (!hv.shown || (e.detail && !hvQ.classList.contains("ready"))) return;
           hv.block = true;
           await hvHide(true);
           run();
         });
         const tip = () => {
-          hvTip.textContent = label;
-          const left = pts[i].x < 0,
-            tw = hvTip.offsetWidth,
-            th = hvTip.offsetHeight;
-          hvTip.style.left =
-            Math.max(2, Math.min(side - tw - 2, left ? E + pts[i].x - 23 - tw : E + pts[i].x + 23)) + "px";
-          hvTip.style.top = Math.max(2, Math.min(side - th - 2, E + pts[i].y - th / 2)) + "px";
-          hvTip.classList.add("on");
+          if (tipOwner === b || !hv.shown || !hvQ.classList.contains("ready")) return;
+          tipOwner = b;
+          showTip(label, E + pts[i].x, E + pts[i].y, tipArea);
         };
-        b.addEventListener("pointerenter", tip);
-        b.addEventListener("focus", tip);
-        b.addEventListener("pointerleave", () => hvTip.classList.remove("on"));
-        b.addEventListener("blur", () => hvTip.classList.remove("on"));
+        const untip = () => {
+          if (tipOwner !== b) return;
+          tipOwner = null;
+          hvTip.classList.remove("on");
+        };
+        // 扩窗和动画也会产生 pointerenter；只有主动移动指针或键盘聚焦才显示提示。
+        b.addEventListener("pointermove", (e) => {
+          if (e.pointerType !== "touch") tip();
+        });
+        b.addEventListener("focus", () => {
+          if (!b.matches(":focus-visible")) return;
+          focusTip = tip;
+          tip();
+        });
+        b.addEventListener("pointerleave", () => {
+          if (!b.matches(":focus-visible")) untip();
+        });
+        b.addEventListener("blur", () => {
+          if (focusTip === tip) focusTip = null;
+          untip();
+        });
         hvQ.appendChild(b);
       });
     });
@@ -138,6 +176,13 @@ export async function hvShow() {
     hvQ.classList.add("on");
     hvQ.setAttribute("aria-hidden", "false");
     hv.shown = true;
+    // 小泡飞过球心期间只画、不接点击；等当前过渡结束才启用命中。
+    const opening = hvQ.getAnimations({ subtree: true });
+    Promise.allSettled(opening.map((a) => a.finished)).then(() => {
+      if (!hv.shown || hv.box !== box) return;
+      hvQ.classList.add("ready");
+      focusTip?.();
+    });
   } finally {
     mutable.morphing = false;
   }
@@ -158,7 +203,7 @@ export function hvHide(picked = false) {
     if (picked) document.activeElement.blur();
     else orb.focus({ preventScroll: true });
   }
-  hvQ.classList.remove("on");
+  hvQ.classList.remove("on", "ready");
   hvQ.setAttribute("aria-hidden", "true");
   hvTip.classList.remove("on");
   hv.hiding = (async () => {
