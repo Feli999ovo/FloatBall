@@ -1,13 +1,14 @@
 import { applyLook } from "./appearance.js";
-import { captureAsk, toggleShare } from "./attach.js";
+import { captureAsk, sharingConvs, stopSharing, toggleShare } from "./attach.js";
 import { newChat, newTmpChat, updateEmpty } from "./conversation.js";
-import { hv } from "./hover.js";
+import { hv, hvHide } from "./hover.js";
 import { mood } from "./orb.js";
-import { peekBox } from "./peek.js";
+import { hidePeek, peekBox } from "./peek.js";
 import { rtRefresh } from "./routines.js";
 import * as stage from "./stage.js";
 import { $, appWin, ask, invoke, jslog, listen, mutable, orb, PhysicalPosition, S } from "./state.js";
 import { renderTasks } from "./tasks.js";
+import { toastErr } from "./toast.js";
 import { collapse, expand, gliding, press, setDock, settle, toggle } from "./window.js";
 
 export let inScr, scrBusy;
@@ -70,6 +71,62 @@ export async function screenCheck() {
     jslog("换屏失败：" + (e && e.message ? e.message : e));
   } finally {
     scrBusy = false;
+  }
+}
+
+// 共享可能属于后台对话或处于暂停状态。只有明确选择「继续」才能结束它们。
+function askHide() {
+  const box = $("#hideQ");
+  return new Promise((resolve) => {
+    const events = new AbortController();
+    const opts = { signal: events.signal, capture: true };
+    function finish(ok) {
+      events.abort();
+      box.hidden = true;
+      resolve(ok);
+    }
+    $("#hideNo").addEventListener("click", () => finish(false), opts);
+    $("#hideOk").addEventListener("click", () => finish(true), opts);
+    window.addEventListener("blur", () => finish(false), { signal: events.signal });
+    window.addEventListener("pointerdown", (e) => !box.contains(e.target) && finish(false), opts);
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        finish(false);
+      },
+      opts,
+    );
+    box.hidden = false;
+    $("#hideOk").focus();
+  });
+}
+
+let hiding = false;
+async function hideBall(mode) {
+  if (hiding) return;
+  hiding = true;
+  try {
+    if (sharingConvs.size) {
+      const wasOpen = S.open;
+      await expand("chat");
+      if (!S.open) return;
+      await appWin.setFocus();
+      if (!(await askHide())) {
+        if (!wasOpen) await collapse();
+        return;
+      }
+      for (const conv of [...sharingConvs.keys()]) stopSharing(conv);
+    }
+    await hvHide();
+    if (peekBox) await hidePeek();
+    await collapse();
+    // 收起途中用户又展开或开始共享，不把刚打开的内容藏掉。
+    if (!S.open && !sharingConvs.size) await invoke("hide_ball", { mode });
+  } finally {
+    hiding = false;
   }
 }
 
@@ -156,6 +213,12 @@ export function initMonitors() {
         // 移到菜单途中指针可能已经把小球唤醒；别再切回睡眠，也不覆盖刚完成的任务表情。
         S.lastActive = Date.now();
         if (orb.classList.contains("s-sleep")) mood("idle");
+        break;
+      case "hide_hour":
+      case "hide_today":
+      case "hide_boot":
+      case "hide_call":
+        await hideBall(payload).catch(toastErr);
         break;
       case "sleep": {
         const wake = orb.classList.contains("s-sleep");

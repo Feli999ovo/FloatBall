@@ -453,7 +453,9 @@ pub async fn stage_hit(
             #[cfg(target_os = "macos")]
             w.set_ignore_cursor_events(true)
                 .map_err(|e| e.to_string())?;
-            w.show().map_err(|e| e.to_string())?;
+            if !crate::ball_hide::hidden() {
+                w.show().map_err(|e| e.to_string())?;
+            }
         }
         cursor::wake();
         Ok(true)
@@ -483,7 +485,10 @@ fn restore<R: Runtime>(w: &WebviewWindow<R>) -> Result<(), String> {
     destroy();
     cursor::invalidate();
     let _ = w.emit_to("main", "stage:reset", ());
-    w.show().map_err(|e| e.to_string())
+    if !crate::ball_hide::hidden() {
+        w.show().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -940,7 +940,8 @@ export function focusAsk() {
   // 30ms 后再看一次：这期间打开了「存为技能」「交给终端」并把光标放进去了，就不抢
   if (!$("#vChat").hidden)
     setTimeout(() => {
-      if (S.open && !$("#vChat").hidden && !document.activeElement?.closest?.("#vSkill, #vHo, #moreDd")) ask.focus();
+      if (S.open && !$("#vChat").hidden && !document.activeElement?.closest?.("#vSkill, #vHo, #moreDd, #hideQ"))
+        ask.focus();
     }, 30);
 }
 
