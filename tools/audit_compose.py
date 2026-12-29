@@ -43,10 +43,13 @@ KEYS = {
     "s25": [("open_skill", t) for t in (0, 80, 180, 400)] + [("steady", 0)]
            + [("esc", t) for t in (0, 50, 100, 180)] + [("hidden", 0)],
     **{key: [("open_skill", t) for t in (0, 80, 180, 400)] + [("steady", 0)] for key in ("s26", "s27", "s28")},
+    "s30": [("tray_icon", -80), ("tray_settings", -80), ("settings_visible", 0),
+            ("open_skill", 0), ("open_skill", 180), ("steady", 0)],
 }
-D2 = {"s25", "s26", "s27", "s28"}
+D2 = {"s25", "s26", "s27", "s28", "s30"}
 MISSING = {
-    "proto": {"s14": "原型没有「出错」表情", "s10": "（网页演示：文件卡从左下飞来）"},
+    "proto": {"s14": "原型没有「出错」表情", "s10": "（网页演示：文件卡从左下飞来）",
+              "s30": "原型没有 Windows 托盘；设置后半段对照见 s26"},
     "win": {"s10": ""},
 }
 
@@ -65,6 +68,8 @@ def load(d):
 
 def check_d2(side, key, platform):
     """补录必须真的到达入口和相应稳态；不以 start 帧代替缺失的动作。"""
+    if key == "s30" and platform == "proto":
+        return None, MISSING[platform][key]
     if side is None or not side["ts"]:
         return None, "这一边没有可用录帧"
     try:
@@ -77,6 +82,8 @@ def check_d2(side, key, platform):
     required = (["prewarmed"] if platform == "win" else []) + ["open_skill", "steady"]
     if key == "s25":
         required += ["esc", "hidden"]
+    elif key == "s30":
+        required[1:1] = (["tray_overflow"] if "tray_overflow" in side["marks"] else []) + ["tray_icon", "tray_settings", "settings_visible"]
     marks, ts = side["marks"], side["ts"]
     if not all(m in marks for m in required):
         return None, "缺少验证标记：" + ", ".join(m for m in required if m not in marks)
@@ -177,7 +184,8 @@ def main():
             fr = Image.new("RGB", (w * 2 + 10, h + 30), (24, 22, 34)); dd = ImageDraw.Draw(fr)
             for j, (name, side, t0) in enumerate([("原型", P, t0p), ("Windows 真机", Wn, t0w)]):
                 if side is None:
-                    fr.paste(placeholder(w, h, "没有", Fs), (j * (w + 10), 30))
+                    msg = missing[("proto", "win")[j]] if key == "s30" else "没有"
+                    fr.paste(placeholder(w, h, msg, Fs), (j * (w + 10), 30))
                 else:
                     fr.paste(frame_at(side, t0 + i)[0], (j * (w + 10), 30))
                 dd.text((j * (w + 10) + 6, 4), f"{name}  {i - 300}ms", font=Fs, fill=(255, 241, 220))

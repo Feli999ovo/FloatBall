@@ -429,6 +429,84 @@ function D2Click($point, [string]$mark = '') {
   LUp
 }
 function D2Menu { RClick $BX $BY; Start-Sleep -Milliseconds 500 }
+function D2SettingsSkill([int]$ms = 5000) {
+  D2Click (D2Target '悬浮球设置' 'Agents' $ms)
+  D2Click (D2Target '悬浮球设置' '编辑 主控' $ms -Scroll)
+  D2Target '悬浮球设置' '技能库 ›' $ms -Scroll
+}
+# Explorer 的按钮与 FloatBall 自己的 HWND 不同，必须在通知区域 / 折叠窗 UIA 子树里找到真落点。
+function D2TrayPoint([IntPtr]$root, [string[]]$names, [string[]]$ids = @(), [switch]$NotificationOnly) {
+  if ($root -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($root)) { return }
+  try {
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($root)
+    $conditions = @(
+      foreach ($name in $names) { New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name) }
+      foreach ($id in $ids) { New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id) }
+    )
+    $condition = if ($conditions.Count -eq 1) { $conditions[0] } else { [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions) }
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+      $state = $el.Current
+      if (-not $state.IsEnabled -or $state.IsOffscreen) { continue }
+      if ($state.ControlType.ProgrammaticName -in 'ControlType.Text', 'ControlType.ToolTip', 'ControlType.Window') { continue }
+      if ($NotificationOnly) {
+        $inTray = $false
+        for ($node = $el; $node -and -not $node.Equals($window); $node = $walker.GetParent($node)) {
+          $cur = $node.Current
+          if ($cur.ClassName -match 'TrayNotifyWnd|SystemTray' -or $cur.AutomationId -match '^SystemTray|^NotifyIcon' -or $cur.Name -in 'Notification Area', 'User Promoted Notification Area', 'System tray', '通知区域', '系统托盘') { $inTray = $true; break }
+        }
+        if (-not $inTray) { continue }
+      }
+      $pt = New-Object System.Windows.Point
+      if (-not $el.TryGetClickablePoint([ref]$pt)) {
+        $r = $state.BoundingRectangle
+        if ($r.IsEmpty -or $r.Width -lt 1 -or $r.Height -lt 1) { continue }
+        $pt = New-Object System.Windows.Point(($r.X + $r.Width / 2), ($r.Y + $r.Height / 2))
+        # 代理没给可点坐标时，还须 UIA 命中原控件，不能仅凭窗口范围或固定坐标点。
+        $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+        if (-not $hit -or -not $hit.Equals($el)) { continue }
+      }
+      $x = [int]$pt.X; $y = [int]$pt.Y
+      if ([Audit.W]::RootAt($x, $y) -eq $root) { return @{ x = $x; y = $y; hwnd = $root; name = $state.Name; automationId = $state.AutomationId } }
+    }
+  } catch [System.Windows.Automation.ElementNotAvailableException] { }
+}
+function D2TrayStart {
+  $bar = [Audit.W]::FindWindowW('Shell_TrayWnd', $null)
+  $icon = D2TrayPoint $bar @('悬浮球') -NotificationOnly
+  if (-not $icon) {
+    $chevron = D2TrayPoint $bar @('Show hidden icons', '显示隐藏的图标', '显示隐藏图标') @('SystemTrayIconOverflowButton', 'NotifyItemIconOverflowButton', 'SystemTray.ChevronIcon') -NotificationOnly
+    if (-not $chevron) { throw '未验托盘：通知区域无可点击的「悬浮球」，也没有可确认的折叠区按钮；设置路径独立看 s26' }
+    Note 's30' ("通知区域折叠按钮 UIA「{0}」，AutomationId={1}，坐标 {2},{3}" -f $chevron.name, $chevron.automationId, $chevron.x, $chevron.y)
+    D2Click $chevron 'tray_overflow'
+    $icon = D2Wait {
+      foreach ($class in 'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland') {
+        $hit = D2TrayPoint ([Audit.W]::FindWindowW($class, $null)) @('悬浮球')
+        if ($hit) { return $hit }
+      }
+    } '未验托盘：折叠区内未定位到可点击的「悬浮球」图标；设置路径独立看 s26' 1800
+  }
+  Note 's30' ("托盘 UIA 图标「{0}」，AutomationId={1}，坐标 {2},{3}" -f $icon.name, $icon.automationId, $icon.x, $icon.y)
+  if ([Audit.W]::IsWindowVisible((D2Window '悬浮球设置'))) { throw '未验托盘：打开菜单前设置窗口已经可见' }
+  MoveTo $icon.x $icon.y; Start-Sleep -Milliseconds 150
+  if ([Audit.W]::RootAt($icon.x, $icon.y) -ne $icon.hwnd) { throw '未验托盘：图标被遮挡或位置已变化' }
+  [Audit.W]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90
+  M 'tray_icon'; [Audit.W]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+  $setting = D2Wait {
+    foreach ($row in (Wins)) {
+      $menu = [IntPtr]$row[4]; $cls = New-Object Text.StringBuilder 64
+      [void][Audit.W]::GetClassNameW($menu, $cls, $cls.Capacity)
+      if ($cls.ToString() -ne '#32768') { continue }
+      $hit = D2TrayPoint $menu @('设置')
+      if ($hit) { return $hit }
+    }
+  } '未验托盘：未在 FloatBall 的原生弹出菜单中定位到可点击的「设置」；设置路径独立看 s26' 1800
+  Note 's30' ("托盘原生菜单 UIA「{0}」，坐标 {1},{2}" -f $setting.name, $setting.x, $setting.y)
+  D2Click $setting 'tray_settings'
+  [void](D2Target '悬浮球设置' 'Agents' 3500)
+  M 'settings_visible'
+  D2SettingsSkill 3000
+}
 function Stop-D2App {
   if ($script:appPid -and $script:proc -and -not $script:proc.HasExited) {
     Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue
@@ -438,7 +516,7 @@ function Stop-D2App {
 }
 function D2Audits {
   # 补录只接受指定前缀的调度，避免把全量旧审计的产物再撑大。
-  if (-not $Only -or -not ((Want 's25') -or (Want 's26') -or (Want 's27') -or (Want 's28'))) { return }
+  if (-not $Only -or -not ((Want 's25') -or (Want 's26') -or (Want 's27') -or (Want 's28') -or (Want 's30'))) { return }
   Note 'd2_tray_gap' '没有托盘 → 技能库直达：src-tauri/src/commands/window.rs 的 build_menu(for_tray) 不含技能，只有设置可间接进入；原型 design-reference/index.html 的 #hzDrop 也无技能项。未用小球右键冒充托盘。'
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
   if ($script:appPid) { Stop-App }
@@ -449,9 +527,7 @@ function D2Audits {
       } },
     @{ id = 's26_设置入口开技能库'; title = '小球右键 → 设置 → Agents → 编辑主控 → 技能库'; prep = {
         D2Menu; D2Click (D2Target '悬浮球菜单' '设置')
-        D2Click (D2Target '悬浮球设置' 'Agents')
-        D2Click (D2Target '悬浮球设置' '编辑 主控' -Scroll)
-        D2Target '悬浮球设置' '技能库 ›' -Scroll
+        D2SettingsSkill
       } },
     @{ id = 's27_回答存为技能后开库'; title = '假模型回答 → 存为技能 → 保存技能 → 打开并选中'; prep = {
         if ($mockErr) { throw "本地假模型不可用：$mockErr" }
@@ -464,7 +540,8 @@ function D2Audits {
     @{ id = 's28_任务入口开技能库'; title = '小球右键 → 定时任务 → 任务页底部技能库'; prep = {
         D2Menu; D2Click (D2Target '悬浮球菜单' '定时任务')
         D2Target '悬浮球' '技能库 ›' -Scroll -Prefix
-      } }
+      } },
+    @{ id = 's30_托盘经设置开技能库'; title = 'Windows 托盘 → 设置 → Agents → 编辑主控 → 技能库' }
   )
   foreach ($run in $runs) {
     if (-not (Want $run.id)) { continue }
@@ -474,6 +551,7 @@ function D2Audits {
     $data = Join-Path $ExeDir 'data'; $cfg = Join-Path $data 'config.json'
     $prewarmLog = Join-Path $data 'logs\floatball.log'
     $prepErr = $null
+    $fromTray = $run.id.StartsWith('s30')
     try {
       New-Item -ItemType Directory -Force $data | Out-Null
       Copy-Item -LiteralPath (Resolve-Path $Exe).Path -Destination $ExeFull
@@ -487,13 +565,15 @@ function D2Audits {
           if (Select-String -LiteralPath $prewarmLog -Pattern '技能库窗口预先建好' -SimpleMatch -Quiet -Encoding UTF8) { $h }
         }
       } '启动后未观察到隐藏的预建技能库及其日志' 10000
-      $point = & $run.prep
+      if (-not $fromTray) { $point = & $run.prep }
       if ([Audit.W]::IsWindowVisible($prebuilt)) { throw '还未触发所选入口，技能库已经可见' }
     } catch { $prepErr = $_.Exception.Message }
 
-    Scene $run.id $run.title 'full' 25 225 {
+    $fps = if ($fromTray) { 15 } else { 25 }
+    Scene $run.id $run.title 'full' $fps 225 {
       if ($prepErr) { throw $prepErr }
       M 'prewarmed'
+      if ($fromTray) { $point = D2TrayStart }
       D2Click $point 'open_skill'
       Start-Sleep -Milliseconds 950
       if ((D2Window '技能库') -ne $prebuilt -or -not [Audit.W]::IsWindowVisible($prebuilt)) { throw '入口未显示启动时预建的同一个技能库窗口' }
@@ -558,7 +638,7 @@ $script:starts = 0
 # 小球透镜底图：第一次截图时探测「窗口不进截图」要等多久才生效，写进 floatball.log（见 commands/capture.rs lens::probe_wait）
 $env:FLOATBALL_LENS_PROBE = '1'
 # 专门调度补录时，旧前缀的动作和未加 Want 的旧截图也不执行；混录时旧行为原样保留。
-$d2Only = $Only -and -not ($Only.Split(',') | Where-Object { $_ -notin 's25', 's26', 's27', 's28' })
+$d2Only = $Only -and -not ($Only.Split(',') | Where-Object { $_ -notin 's25', 's26', 's27', 's28', 's30' })
 try { if (-not $d2Only) {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
