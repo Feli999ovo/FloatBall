@@ -8,7 +8,7 @@ import { body, invoke, jslog, mutable, S } from "./state.js";
 import { toast } from "./toast.js";
 import { settle, stageCard, syncHover } from "./window.js";
 
-function showConfigNotice(msg) {
+function showStartupNotice(msg, repeatOnOpen = false) {
   let shownOpen = false;
   const showOpen = () => {
     if (shownOpen) return;
@@ -25,14 +25,14 @@ function showConfigNotice(msg) {
       showOpen();
     }
   });
-  ob.observe(body, { attributes: true, attributeFilter: ["class"] });
+  if (repeatOnOpen) ob.observe(body, { attributes: true, attributeFilter: ["class"] });
   setTimeout(async () => {
     for (let i = 0; mutable.morphing && i < 20; i++) await new Promise((r) => setTimeout(r, 25));
     if (S.open) {
       ob.disconnect();
       showOpen();
     } else {
-      showPeek(msg, true);
+      showPeek(msg, repeatOnOpen);
     }
   }, 100);
 }
@@ -57,6 +57,11 @@ export function initStartup() {
     if (S.cfg && S.cfg.screen === "main") setTimeout(screenCheck, 300); // 固定在主屏：上次在副屏也挪回来
     // 还没设置模型：小球露出好奇的表情提醒一下，不自动展开，免得挡住屏幕
     if (needsSetup()) mood("curious", 4000);
-    if (S.cfg && S.cfg.config_notice) showConfigNotice(S.cfg.config_notice);
+    if (S.cfg?.config_notice) showStartupNotice(S.cfg.config_notice, true);
+    else if (S.cfg?.shortcut_notice) {
+      const key = S.cfg.platform === "macos" ? "⌥ S" : "Alt+S";
+      const custom = S.cfg.capture_shortcut !== "Alt+S" || S.cfg.shortcut_warning;
+      showStartupNotice(custom ? `截屏默认 ${key}，原设置不变` : `截屏提问：${key}`);
+    }
   })();
 }

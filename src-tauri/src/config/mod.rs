@@ -139,10 +139,10 @@ impl Default for Config {
             always_allow: vec![],
             pause_away: true,
             memory_ask: false,
-            shortcut: "Alt+Space".into(),
-            capture_shortcut: "Alt+S".into(),
+            shortcut: TOGGLE_DEFAULT.into(),
+            capture_shortcut: CAPTURE_DEFAULT.into(),
             win_shortcut: "Alt+W".into(),
-            share_shortcut: "Alt+Shift+S".into(),
+            share_shortcut: SHARE_DEFAULT.into(),
             feed_shortcut: "Alt+C".into(),
             new_shortcut: "Alt+N".into(),
             tasks_shortcut: "Alt+T".into(),
@@ -226,7 +226,8 @@ fn parse_config(bytes: &[u8]) -> Result<Config, String> {
         return Err("设置文件顶层不是 JSON 对象".into());
     }
     let v = migrate(raw);
-    let mut config: Config = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    let mut config = Config::deserialize(&v).map_err(|e| e.to_string())?;
+    config.clear_conflicting_shortcut_defaults(&v);
     // Versioned files can still be edited by hand. Keep the lead Agent invariant on every load.
     config.fix_agents(None);
     Ok(config)

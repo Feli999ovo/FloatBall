@@ -36,6 +36,14 @@ pub fn get_config(app: AppHandle, state: State<'_, AppState>) -> Value {
     if let Some(notice) = &state.config_notice {
         v["config_notice"] = json!(notice);
     }
+    v["shortcut_notice"] = json!(state.shortcut_notice);
+    let shortcuts = state.shortcuts.lock().unwrap();
+    if shortcuts.toggle_fallback {
+        v["shortcut_fallback"] = json!(config::TOGGLE_FALLBACK);
+    }
+    if let Some(warning) = &shortcuts.warning {
+        v["shortcut_warning"] = json!(warning);
+    }
     v
 }
 
@@ -80,6 +88,11 @@ pub(crate) fn system_glass() -> bool {
 /// 存盘，并告诉小球窗口设置变了
 pub(crate) fn commit(app: &AppHandle, state: &AppState, next: Config) -> Result<(), String> {
     next.save(&state.cfg_dir)?;
+    apply_config(app, state, next);
+    Ok(())
+}
+
+fn apply_config(app: &AppHandle, state: &AppState, next: Config) {
     let mcp_changed = state.cfg.lock().unwrap().mcp != next.mcp;
     if mcp_changed {
         let (m, servers) = (state.mcp.clone(), next.mcp.clone());
@@ -89,7 +102,6 @@ pub(crate) fn commit(app: &AppHandle, state: &AppState, next: Config) -> Result<
     selection::wake();
     let _ = app.emit_to("main", "config", ());
     let _ = app.emit_to("selbar", "config", ()); // 划词工具栏缓存着配置（弹出时不再现取，省一次往返）
-    Ok(())
 }
 
 /// 新增或修改模型库里的一个模型。api_key：None 表示不改；Some("") 表示删除。返回模型的编号。
@@ -375,8 +387,13 @@ pub fn save_prefs(
     if let Some(v) = prefs.catalog_auto {
         next.catalog_auto = v;
     }
-    let busy = register_shortcuts(&app, &state, &next)?;
-    commit(&app, &state, next)?;
+    let plan = next.shortcut_plan()?;
+    // 存盘失败时保留原来的注册；占用只影响实际注册，不改用户写下的快捷键。
+    next.save(&state.cfg_dir)?;
+    let shortcuts = register_shortcuts(&app, &plan);
+    let busy = shortcuts.warning.clone();
+    *state.shortcuts.lock().unwrap() = shortcuts;
+    apply_config(&app, &state, next);
     if turned_on {
         refresh_catalog(&app, false);
     }

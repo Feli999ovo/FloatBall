@@ -1,5 +1,5 @@
 import { KEY_DEF, keyVal, savePrefs } from "./appearance.js";
-import { $, toast } from "./state.js";
+import { $, mutable, toast } from "./state.js";
 
 export let keyRec, isMac, SYM, KEYN, SHOWN, warn, SEL_ACT, SEL_MAX;
 
@@ -22,6 +22,17 @@ export function showCombo(v) {
 }
 
 export function renderKeys() {
+  const { shortcut_fallback, shortcut_warning } = mutable.cfg || {};
+  const status = $("keyStatus");
+  status.textContent = [
+    shortcut_fallback
+      ? `${showCombo(mutable.cfg.shortcut)} 被占用，暂用 ${showCombo(shortcut_fallback)} 唤起/收起`
+      : "",
+    shortcut_warning,
+  ]
+    .filter(Boolean)
+    .join("；");
+  status.hidden = !status.textContent;
   const ul = $("keyList");
   if (!ul.children.length)
     KEY_DEF.forEach(([k, label]) => {
