@@ -35,7 +35,8 @@ for (const t of ['pointerdown', 'pointerup', 'keydown'])
 # 动作标记 → 页面里对应的第一个输入事件（标记之后 1 秒内）。click 之后另记一个 up（页面收到松手的时刻，展开从这一刻起）。
 # Windows 那边 M 'click' 紧挨着 SendInput 按下，M 'up' 紧挨着松开，两边这样才对得上
 EV_MARK = {"click": ("pointerdown", 0), "down": ("pointerdown", 0), "rclick": ("pointerdown", 2), "dbl": ("pointerdown", 0),
-           "release": ("pointerup", 0), "up": ("pointerup", 0), "esc": ("keydown", "Escape"), "enter": ("keydown", "Enter")}
+           "release": ("pointerup", 0), "up": ("pointerup", 0), "esc": ("keydown", "Escape"), "enter": ("keydown", "Enter"),
+           "moreDown": ("pointerdown", 0), "moreOpen": ("pointerup", 0), "againDown": ("pointerdown", 0), "moreClose": ("pointerup", 0)}
 
 
 def fix_marks(run, ev):
@@ -173,6 +174,28 @@ async def s22(r):
 async def s23(r): r.mark("open"); await r.js_click("#setBtn")
 async def s24(r): await r.click(BX, BY, "right"); await r.sleep(900); r.mark("enter"); await r.js_click("#menu [data-act=skills]")
 
+
+async def s29(r):
+    # 原型自行流完预设短回复再量按钮（没有 Windows 假模型的 2 秒首字等待）。
+    # 保留原型三项 pin/tmp/ho；不注入菜单，也不让 locator 自动重定位或重试点击。
+    await ask(r, "slow please"); r.mark("sent"); await r.sleep(1900)
+    btn = r.page.locator("#chatMore")
+    box = await btn.bounding_box()
+    if not box:
+        raise RuntimeError("未找到短卡片标题「⋯」")
+    x, y = round(box["x"] + box["width"] / 2), round(box["y"] + box["height"] / 2)
+    await r.move(x, y); await r.sleep(150)
+    for down, up, expanded in [("moreDown", "moreOpen", "true"), ("againDown", "moreClose", "false")]:
+        if not await btn.evaluate("(b, [x, y]) => b.contains(document.elementFromPoint(x, y))", [x, y]):
+            raise RuntimeError(f"{down} 原位 ({x},{y}) 未命中 #chatMore")
+        r.mark(f"hit:{down} ({x},{y}) #chatMore")
+        r.mark(down); await r.page.mouse.down(); await r.sleep(90)
+        r.mark(up); await r.page.mouse.up()
+        await r.sleep(520 if expanded == "true" else 200)
+        if await btn.get_attribute("aria-expanded") != expanded:
+            raise RuntimeError(f"{up} 后 #chatMore 状态不符")
+
+
 SCENES = [
     ("s01_待机呼吸", "orb", 3000, s01, False), ("s02_悬停眼睛跟随", "orb", 1200, s02, False),
     ("s03_点击展开", "wide", 1800, s03, False), ("s04_收起倒放", "wide", 1400, s04, True),
@@ -184,6 +207,7 @@ SCENES = [
     ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 900, s18, False), ("s18b_截屏飞行", "full", 3500, s18b, True), ("s19_共享屏幕弧", "orb", 3500, s19, False),
     ("s20_定时任务", "wide", 2500, s20, False), ("s21_交给终端", "wide", 3000, s21, False), ("s22_划词工具栏", "sel", 1800, s22, False),
     ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "full", 2500, s24, False),
+    ("s29_短卡片更多菜单", "wide", 350, s29, False),
 ]
 
 
@@ -213,6 +237,8 @@ async def record(out, only, url):
                 await page.evaluate("document.getElementById('pnlTog').click()")   # 收起状态预览
                 await page.mouse.move(120, 700); await page.wait_for_timeout(800)
                 cdp = await ctx.new_cdp_session(page)
+            if cdp is None:
+                raise RuntimeError(f"{sid} 没有可用的 CDP 录制会话")
             run = Run(page, cdp)
             cdp.on("Page.screencastFrame", run.on_frame)
             await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 92, "maxWidth": VW, "maxHeight": VH, "everyNthFrame": 1})
