@@ -107,12 +107,15 @@ pub struct Task {
     /// 这次任务里已经允许过的「工具 · 范围」（写文件、打开浏览器只问一次）
     allowed: Mutex<HashSet<String>>,
     par: Semaphore,
+    active_delegates: std::sync::atomic::AtomicUsize,
     seq: AtomicU64,
     /// 预算用满后用户「再给」加上的 token / 步数
     more_tokens: AtomicU64,
     more_steps: AtomicU64,
     /// 几个子 Agent 同时撞上预算时只问一次
     budget_ask: tokio::sync::Mutex<()>,
+    /// 令牌、步数、并行数共用一次预警，和用满后的审批无关
+    budget_warned: std::sync::atomic::AtomicBool,
     /// 用户在预算卡上选了「停止」：之后谁再撞上预算都直接停，不再问
     budget_stop: std::sync::atomic::AtomicBool,
     pub(crate) catalog: Mutex<Option<crate::catalog::Catalog>>,
@@ -156,10 +159,12 @@ impl Task {
             steps: AtomicU64::new(0),
             allowed: Mutex::new(HashSet::new()),
             par: Semaphore::new(par),
+            active_delegates: Default::default(),
             seq: AtomicU64::new(0),
             more_tokens: AtomicU64::new(0),
             more_steps: AtomicU64::new(0),
             budget_ask: tokio::sync::Mutex::new(()),
+            budget_warned: Default::default(),
             budget_stop: Default::default(),
             catalog: Mutex::new(None),
             last_delegate: Mutex::new(None),
@@ -242,10 +247,9 @@ impl Task {
             loop {
                 self.budget().await?;
                 let used = self.steps.fetch_add(1, Ordering::Relaxed) + 1;
-                (self.emit)(ChatEvent::Step {
-                    used,
-                    limit: self.cfg.limits.steps as u64 + self.more_steps.load(Ordering::Relaxed),
-                });
+                let limit = self.cfg.limits.steps as u64 + self.more_steps.load(Ordering::Relaxed);
+                (self.emit)(ChatEvent::Step { used, limit });
+                self.warn_budget("steps", used, limit);
                 // 每一步重新列：MCP 服务器的工具列表可能变了（notifications/tools/list_changed）
                 let tools = if no_tools {
                     vec![]
@@ -280,9 +284,17 @@ impl Task {
                     }
                     r => r?,
                 };
-                self.tokens.fetch_add(t.tokens, Ordering::Relaxed);
+                let prev_tokens = self.tokens.fetch_add(t.tokens, Ordering::Relaxed);
                 if t.tokens > 0 {
                     self.has_usage.store(true, Ordering::Relaxed);
+                    let limit = self.cfg.limits.tokens;
+                    if limit > 0 {
+                        self.warn_budget(
+                            "tokens",
+                            prev_tokens.saturating_add(t.tokens),
+                            limit + self.more_tokens.load(Ordering::Relaxed),
+                        );
+                    }
                 }
                 self.prompt.fetch_add(t.prompt, Ordering::Relaxed);
                 self.completion.fetch_add(t.completion, Ordering::Relaxed);

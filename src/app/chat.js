@@ -7,7 +7,7 @@ import { autosize } from "./input.js";
 import { md } from "./markdown.js";
 import { mood, poke } from "./orb.js";
 import { showPeek } from "./peek.js";
-import { syncProgress } from "./progress.js";
+import { showBudgetWarning, syncProgress } from "./progress.js";
 import { agentModel, renderChanges, renderReceipt, setMeta } from "./receipt.js";
 import { HO_RE, renderQueue, submitPrompt } from "./send.js";
 import { $, ask, Channel, invoke, mutable, S } from "./state.js";
@@ -134,6 +134,8 @@ export function run(currentContent, conv = S.conv, plan = conv.plan, preAllow = 
     } else if (ev.type === "handoff") {
       handoffRow(el, ev);
       scrollEnd();
+    } else if (ev.type === "budgetWarning") {
+      showBudgetWarning(ev.kind);
     } else if (ev.type === "budget") {
       const card = budgetCard(el, ev, task, () => clearPending(ev.ask));
       addPending(ev, card, "预算用完，已暂停");

@@ -1,4 +1,4 @@
-import { orb, S } from "./state.js";
+import { $, orb, S } from "./state.js";
 
 // 小球进度环：后台有任务在跑时，收起也能看到「在忙、大概到哪了」。
 // 显示条件（收起、没睡、有任务在跑）在 CSS 里；这里只算进度、写 data-prog / title。
@@ -6,6 +6,18 @@ import { orb, S } from "./state.js";
 // 有任务拿不到步数（后端没发 step 事件）就转圈，不显示进度。
 const CAP = 0.9;
 let fadeT = 0;
+let budgetT = 0;
+
+export function showBudgetWarning(kind) {
+  const badge = $("#orbBudget");
+  const label = { tokens: "词元", steps: "步数", parallel: "并行" }[kind];
+  badge.textContent = `${label} ≥80%`;
+  // 最后一轮才报用量也能看见：预警自己消失，不抢完成气泡、不改任务状态。
+  clearTimeout(budgetT);
+  budgetT = setTimeout(() => {
+    badge.textContent = "";
+  }, 6000);
+}
 
 export function syncProgress(justDone = false) {
   const ring = orb.querySelector(".prog-v"),

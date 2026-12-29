@@ -36,6 +36,20 @@ pub const MORE_TOKENS: u64 = 20_000;
 pub const MORE_STEPS: u64 = 20;
 
 impl Task {
+    pub(super) fn warn_budget(&self, kind: &str, used: u64, limit: u64) {
+        // ceil(limit × 0.8) = limit − floor(limit / 5)，只用整数且不乘出溢出。
+        if limit == 0 || used < limit - limit / 5 {
+            return;
+        }
+        if !self.budget_warned.swap(true, Ordering::Relaxed) {
+            (self.emit)(ChatEvent::BudgetWarning {
+                kind: kind.into(),
+                used,
+                limit,
+            });
+        }
+    }
+
     /// 用满了哪一项：(种类, 已用, 上限)
     pub(super) fn over(&self) -> Option<(&'static str, u64, u64)> {
         let l = &self.cfg.limits;

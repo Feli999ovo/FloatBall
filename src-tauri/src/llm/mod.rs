@@ -113,6 +113,12 @@ pub enum ChatEvent {
         #[serde(skip_serializing_if = "is_false")]
         no_always: bool,
     },
+    // 任务预算达到 80% 的一次性预警（kind：tokens / steps / parallel），不暂停任务。
+    BudgetWarning {
+        kind: String,
+        used: u64,
+        limit: u64,
+    },
 }
 
 /// 本机地址（Ollama、LM Studio）不走系统代理，否则开着代理软件时会连不上本地模型

@@ -263,6 +263,10 @@ body.collapsed #orb.need .need { opacity: 1; scale: 1; }
 body.collapsed #orb[data-done] .dn { opacity: 1; }
 #orb[data-edge="r"] .dn { left: auto; right: 12%; }
 body.collapsed #orb.need[data-done] .dn { opacity: 0; }
+/* 预算预警沿用原型 .x-need 的暖白底；球下部单列，不遮住审批或完成角标，也不拦点击。 */
+#orbBudget { position: absolute; left: calc(var(--orb) / 2); top: 72%; z-index: 3; transform: translateX(-50%);
+  padding: 1px 5px; border-radius: var(--r-pill); background: #FFF1DC; color: #17142A; font: var(--type-caption); white-space: nowrap; pointer-events: none; }
+#orbBudget:empty { opacity: 0; }
 /* 后台任务进度环：收起、没睡、至少一个任务在跑时，球外一圈细环（progress.js 写 data-prog：run 按步数填 / spin 拿不到步数时转圈 / full 完成补满）。
    放在 .float 里跟着球浮动；半径比「!」和左上完成数的外沿大一圈，不压住它们，也不碰眼睛 */
 #orb .prog { position: absolute; left: -6px; top: -6px; width: calc(100% + 12px); height: calc(100% + 12px); pointer-events: none; fill: none; stroke-width: 2;
