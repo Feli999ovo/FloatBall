@@ -440,7 +440,7 @@ export type CtxShow = CtxShow_Serialize | CtxShow_Deserialize;
 export type CtxShow_Deserialize = {
 	items: CtxItem_Deserialize[],
 	hide_items: CtxItem_Deserialize[],
-	menu_left: number,
+	menu_left: number | null,
 	bd?: string | null,
 	/**  弹出动画的缩放原点（原型：菜单在球左边就从右边长出来，向上翻就从下边） */
 	origin: string,
@@ -449,7 +449,7 @@ export type CtxShow_Deserialize = {
 export type CtxShow_Serialize = {
 	items: CtxItem_Serialize[],
 	hide_items: CtxItem_Serialize[],
-	menu_left: number,
+	menu_left: number | null,
 	bd: string | null,
 	/**  弹出动画的缩放原点（原型：菜单在球左边就从右边长出来，向上翻就从下边） */
 	origin: string,
