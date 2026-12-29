@@ -13,6 +13,23 @@ REC = """async () => {
     const q = (s) => document.querySelector(s), bar = q('#bar'), card = q('#card'), orb = q('#orb'), app = q('#app');
     const glass = orb.querySelector('.glass'), cap = q('#bar .cap'), eye = orb.querySelector('.eye'), arc = orb.querySelector('.arc'), breath = orb.querySelector('.breath');
     window.__rec = [];
+    // 原型 design-reference/index.html:2322,2454–2460,2550,2703–2706：松手启动计时，T > 0 才开始形变。
+    // stage 隔离 CPU 1.5× 第 201 轮：REC 在首笔正进度写入的同一帧先读到 T=0，把 2 帧误数成 3 帧。
+    // src/app/morph.js:116–126 在 T > 0 时写入玻璃的变形；观察该写入，用与 rAF 相同的帧时钟归属。
+    let firstWriteFrame = null;
+    const observer = !S.open && M.T === 0 && !M.anim ? new MutationObserver(() => {
+        if (M.T > 0) {
+            firstWriteFrame = document.timeline.currentTime;
+            observer.disconnect();
+        }
+    }) : null;
+    observer?.observe(glass, { attributes: true, attributeFilter: ['style'] });
+    window.__stopRec = () => {
+        observer?.disconnect();
+        const rec = window.__rec;
+        window.__rec = window.__stopRec = null;
+        return { rec, firstWriteFrame };
+    };
     const f = (t) => {
         if (!window.__rec) return;
         const cs = getComputedStyle(card), g = glass.getBoundingClientRect();
@@ -25,7 +42,7 @@ REC = """async () => {
     };
     requestAnimationFrame(f);
 }"""
-STOP = "(() => { const r = window.__rec; window.__rec = null; return r; })()"
+STOP = "() => window.__stopRec()"
 FRAME_AT = "async ([T, S, dir]) => (await import('./app/morph.js')).frameAt(T, S, dir)"
 CAP_GEOM = """(() => { const q = (s) => document.querySelector(s), R = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
     const cap = R(q('#bar .cap')), orb = R(q('#orb')), eyes = [...q('#orb').querySelectorAll('.eye')].map(R);
@@ -79,12 +96,16 @@ async def test_timeline_capsule_only(morph_page):
     await pg.evaluate(REC)
     await pg.click("#orb")
     await pg.wait_for_timeout(1400)
-    rec = await pg.evaluate(STOP)
+    recording = await pg.evaluate(STOP)
+    rec, first_write_frame = recording["rec"], recording["firstWriteFrame"]
     up = await pg.evaluate("__up")
     mv = [f for f in rec if f["anim"]]
     check(len(mv) > 20, f"[{mode}] 录到形变帧 {len(mv)}")
-    t0 = next(f["t"] for f in rec if f["T"] > 0)
-    nf = sum(1 for f in rec if up <= f["t"] < t0)
+    t0 = next((f["t"] for f in rec if f["T"] > 0), None)
+    if (first_write_frame is None or t0 is None or not 0 < up <= first_write_frame <= t0
+            or sum(f["t"] == first_write_frame for f in rec) != 1):
+        raise AssertionError(f"[{mode}] 缺少首笔正进度写入或无法归属录制帧：松手 {up}，写入帧 {first_write_frame}，首个正进度采样 {t0}")
+    nf = sum(1 for f in rec if up <= f["t"] < first_write_frame)
     check(nf <= 2, f"[{mode}] 松手后一两帧内开始形变（中间 {nf} 帧）")
     end = next((f["t"] for f in rec if f["t"] > t0 and not f["anim"]), None)
     dur = round(end - t0) if end else None
@@ -133,7 +154,7 @@ async def test_timeline_capsule_only(morph_page):
     await pg.evaluate(REC)
     await pg.evaluate("collapse()")
     await pg.wait_for_timeout(1300)
-    rec = await pg.evaluate(STOP)
+    rec = (await pg.evaluate(STOP))["rec"]
     mv = [f for f in rec if f["anim"]]
     dur = round(mv[-1]["t"] - mv[0]["t"]) if mv else None
     check(dur is not None and 530 <= dur <= 680, f"[{mode}] 收起照原型 1.5 倍速倒放约 600ms {dur}ms")
