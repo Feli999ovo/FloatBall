@@ -20,7 +20,9 @@ pub struct HoverItem {
 }
 
 /// 原型 hoverEntries 的顺序；只有前 4 项默认勾选。
-const HOVER_IDS: [&str; 8] = ["shot", "win", "voice", "new", "hist", "skills", "cron", "tasks"];
+const HOVER_IDS: [&str; 8] = [
+    "shot", "win", "voice", "new", "hist", "skills", "cron", "tasks",
+];
 const HOVER_MAX: usize = 4;
 
 impl Default for Hover {
