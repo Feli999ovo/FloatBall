@@ -1,10 +1,11 @@
 import { askTmp, newChat } from "./conversation.js";
 import { hoOpen, openConversationSkillDraft } from "./handoff.js";
 import { hv } from "./hover.js";
+import * as stage from "./stage.js";
 import { $, body, mutable, PAD, S } from "./state.js";
 import { toast } from "./toast.js";
 import { showView } from "./views.js";
-import { expand, focusAsk, monitorArea, reshape, winPos } from "./window.js";
+import { expand, fitNow, focusAsk, monitorArea, reshape, winPos } from "./window.js";
 
 export let PEEK_W, PEEK_H, peekTimer, peekBox, peekFull, peekGo, moreDd, moreBtn;
 
@@ -82,17 +83,47 @@ export function setPin(v) {
   toast(v ? "已钉住，点别处不会收起" : "取消钉住");
 }
 
+// 原型 cmOpen（design-reference/index.html:6580）：按视口翻转。两边都不够时只滚菜单。
+// 用 scrollHeight 取完整高度，不让上一次的限高影响翻转；缩放动效不参与布局和小窗裁切。
+export function placeMore() {
+  const b = moreBtn.getBoundingClientRect();
+  if (!b.height || !S.card) {
+    moreOpen(false);
+    return null;
+  }
+  const above = b.top - 6 - 8,
+    below = innerHeight - 8 - b.bottom - 6,
+    full = moreDd.scrollHeight,
+    up = below < full && above > below,
+    height = Math.min(full, Math.max(0, up ? above : below)),
+    width = moreDd.offsetWidth,
+    left = Math.max(8, Math.min(b.right - width, innerWidth - width - 8)),
+    top = up ? b.top - 6 - height : b.bottom + 6;
+  // 舞台的 body 是平移过的虚拟窗口；只有写 CSS 时才换回局部坐标。
+  const p = stage.local({ x: left, y: top });
+  moreDd.style.left = `${p.x}px`;
+  moreDd.style.top = `${p.y}px`;
+  moreDd.style.maxHeight = `${height}px`;
+  moreDd.style.transformOrigin = up ? "100% 100%" : "100% 0";
+  return { top, bottom: top + height };
+}
+
 export function moreOpen(v) {
+  if (moreDd.classList.contains("on") === v) return;
   moreDd.classList.toggle("on", v);
   moreBtn.setAttribute("aria-expanded", v);
   if (v) {
-    const c = $("#card").getBoundingClientRect(),
-      b = moreBtn.getBoundingClientRect();
-    moreDd.style.left = Math.max(6, b.right - c.left - moreDd.offsetWidth) + "px";
-    // 原型 cmOpen 会把下拉夹在可用区域内。这里可点击区域最多到卡片边缘。
-    moreDd.style.top = Math.max(6, Math.min(b.bottom - c.top + 4, c.height - moreDd.offsetHeight - 6)) + "px";
+    moreDd.classList.add("present");
+    fitNow();
     moreDd.scrollTop = 0;
     moreDd.querySelector("button").focus({ preventScroll: true });
+  } else {
+    // 立刻放开点击，淡出结束才收回额外的原生可见区域。
+    Promise.allSettled(moreDd.getAnimations().map((a) => a.finished)).then(() => {
+      if (moreDd.classList.contains("on")) return;
+      moreDd.classList.remove("present");
+      fitNow();
+    });
   }
 }
 
@@ -139,6 +170,7 @@ export function initPeek() {
   // 「⋯」下拉（照原型 chatMoreDd）：钉住。钉住后标题旁出现实心图钉，点它取消
   moreDd = $("#moreDd");
   moreBtn = $("#moreBtn");
+  addEventListener("resize", () => moreOpen(false));
   moreBtn.onclick = (e) => {
     e.stopPropagation();
     moreOpen(!moreDd.classList.contains("on"));

@@ -5,7 +5,7 @@ import { calm, jellyDragStart, jellyGrab, jellyKick, jellyRelease, jellySample }
 import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
 import { barWidth, morph, morphing as morphRunning, morphTo } from "./morph.js";
 import { mood, poke } from "./orb.js";
-import { hidePeek, peekBox } from "./peek.js";
+import { hidePeek, moreDd, moreOpen, peekBox, placeMore } from "./peek.js";
 import * as stage from "./stage.js";
 import {
   $,
@@ -737,6 +737,7 @@ function restMood() {
 /* 收起（照原型 collapse()）：形变时间轴按 1.5 倍速倒放（约 600ms），卡片同时裁切着收回去；
    都放完后窗口再换回小球大小（有舞台窗口时只是网页里挪框，屏幕上什么都不动）。倒放途中又展开：由展开接着正放，这里不再换版面。 */
 export async function collapse() {
+  moreOpen(false);
   if (stage.host && S.open) return changeStage(false);
   if (!S.open || (mutable.morphing && !morphRunning())) return;
   mutable.morphing = true;
@@ -902,26 +903,30 @@ export async function fitNow() {
   const card = $("#card"),
     seq = ++fitSeq,
     h = cardNeed(),
-    grow = h > card.offsetHeight || !card.style.height || (S.card && region !== cardRegion);
-  if (stage.host) {
-    if (card.style.height !== `${h}px`) {
-      card.style.height = `${h}px`;
-      glassPos(card);
-    }
-    body.style.setProperty("--dead", `${body.classList.contains("flip-y") ? 0 : S.cardMax - h}px`);
-    stage.schedule();
-    return;
-  }
-  const [top, bottom] = solid(card, h);
-  // 卡片刚出来：先把收鼠标（也是画得出来）的区域放开到卡片，再让它裁切着长出来
-  body.style.setProperty("--dead", (body.classList.contains("flip-y") ? 0 : innerHeight - bottom) + "px");
+    grow = h > card.offsetHeight || !card.style.height || (S.card && region !== cardRegion),
+    menu = moreDd.classList.contains("present"),
+    strip = stage.host ? null : solid(card, h);
   // 长高：先放开再长（同一帧里，原型也是每帧跟着内容长）；变矮：先变矮，画完两帧再收，卡片的边不会被切掉
-  if (grow) setRegion(top, bottom);
+  if (strip && grow && !menu) setRegion(...strip);
   if (card.style.height !== h + "px") {
     card.style.height = h + "px";
     glassPos(card);
   }
-  if (grow) return;
+  // 向上长的卡片每次变高都会移动按钮。按新位置排菜单，不能只在点开时量一次。
+  const popup = menu && placeMore();
+  if (stage.host) {
+    body.style.setProperty("--dead", `${body.classList.contains("flip-y") ? 0 : S.cardMax - h}px`);
+    stage.schedule();
+    return;
+  }
+  const [top, bottom] = strip;
+  body.style.setProperty("--dead", (body.classList.contains("flip-y") ? 0 : innerHeight - bottom) + "px");
+  if (popup) {
+    // 小窗的 strip 同时控制裁切和命中，合并菜单实际需要的那一段；不改变卡片高度。
+    setRegion(Math.min(top, Math.floor(popup.top)), Math.max(bottom, Math.ceil(popup.bottom)));
+    return;
+  }
+  if (grow && !menu) return;
   await frame();
   await frame();
   if (seq === fitSeq && S.open) setRegion(...solid(card, h));
@@ -935,7 +940,7 @@ export function focusAsk() {
   // 30ms 后再看一次：这期间打开了「存为技能」「交给终端」并把光标放进去了，就不抢
   if (!$("#vChat").hidden)
     setTimeout(() => {
-      if (S.open && !$("#vChat").hidden && !document.activeElement?.closest?.("#vSkill, #vHo")) ask.focus();
+      if (S.open && !$("#vChat").hidden && !document.activeElement?.closest?.("#vSkill, #vHo, #moreDd")) ask.focus();
     }, 30);
 }
 

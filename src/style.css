@@ -432,11 +432,13 @@ body.collapsed #app { padding: var(--pad); }
 #card header .pnb .pnh { fill: currentColor; }
 #card header .ib:focus-visible { outline: 2px solid rgba(255, 241, 220, 0.8); outline-offset: 1px; }
 /* 「⋯」下拉：与右键菜单同一种玻璃（照原型 .x-cmdd） */
-.cmdd { position: absolute; left: 0; top: 0; z-index: 9; width: 196px; max-height: calc(100% - 12px); overflow-y: auto; padding: 6px; border-radius: 14px; transform-origin: 100% 0;
+.cmdd { position: fixed; left: 0; top: 0; z-index: 9; width: 196px; max-width: calc(100vw - 16px); overflow-y: auto; overscroll-behavior: contain; padding: 6px; border-radius: 14px; transform-origin: 100% 0;
   background: linear-gradient(180deg, #221e3a, #17142a); /* 和卡片同款的不透明底：半透明时后面的气泡会透出来 */
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25), 0 18px 44px rgba(0, 0, 0, 0.42);
   opacity: 0; visibility: hidden; pointer-events: none; transform: scale(0.96); transition: opacity 0.12s, transform 0.12s, visibility 0s linear 0.12s; }
 .cmdd.on { opacity: 1; visibility: visible; pointer-events: auto; transform: none; transition: opacity 0.12s, transform 0.12s; }
+/* 舞台退回小窗（stage:reset）时卡片当场消失，独立的菜单也不能留在视口。 */
+body:not(.card) .cmdd { opacity: 0; visibility: hidden; pointer-events: none; transition: none; }
 .cmdd button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 0 10px; border: 0; border-radius: 10px; background: none; color: #fff; font-size: 14px; text-align: left; }
 .cmdd button:hover, .cmdd button:focus-visible { background: rgba(255, 255, 255, 0.1); outline: none; }
 .cmdd button svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

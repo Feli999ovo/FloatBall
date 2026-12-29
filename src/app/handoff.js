@@ -403,13 +403,17 @@ export function initHandoff() {
       b.disabled = false;
     }
   };
-  moreDd.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
+  addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key !== "Escape" || !moreDd.classList.contains("on")) return;
+      e.preventDefault();
       e.stopPropagation();
       moreOpen(false);
-      moreBtn.focus();
-    }
-  });
+      moreBtn.focus({ preventScroll: true });
+    },
+    true,
+  );
   addEventListener("pointerdown", (e) => {
     if (moreDd.classList.contains("on") && !e.target.closest("#moreDd,#moreBtn")) moreOpen(false);
   });
