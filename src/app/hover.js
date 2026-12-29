@@ -8,6 +8,23 @@ import { docked, expand, monitorArea, peel, press, reshape, stopGlide, winPos } 
 
 export let HV_ACT, hv, hvQ, hvTip, hvIds, hvOk;
 
+// 原型 design-reference/index.html:5792–5799、5881–5897：从进球开始计时，贴边滑出不另加等待。
+// Windows 的 orb-hover 比网页早一两帧；两边共用一次计时，到点仍要命中球。
+export function hvTrack(on) {
+  if (!on) {
+    clearTimeout(hv.t);
+    hv.t = 0;
+    if (!mutable.morphing && !press) hv.block = false;
+    return;
+  }
+  clearTimeout(hv.hideT);
+  if (hv.shown || hv.hiding || hv.t || !hvOk()) return;
+  hv.t = setTimeout(() => {
+    hv.t = 0;
+    if (hvOk() && orb.matches(":hover")) hv.showing = hvShow().finally(() => (hv.showing = null));
+  }, S.cfg.hover.delay || 350);
+}
+
 export async function hvShow() {
   const ids = hvIds();
   mutable.morphing = true;
@@ -99,6 +116,10 @@ export async function hvShow() {
 // 正在收起时再调用，返回同一个收起过程：点小球展开时要等小泡收完，
 // 否则收起晚 200ms 才把窗口缩回小球大小，会把刚展开的卡片截掉（Windows 真机截图里见过）
 export function hvHide() {
+  clearTimeout(hv.t);
+  hv.t = 0;
+  // 到点的同一帧移开、按下或展开：即使扩窗还没完成，也不能漏掉这次收起。
+  if (hv.showing) return hv.showing.then(hvHide);
   if (!hv.shown) return hv.hiding || Promise.resolve();
   hv.shown = false;
   clearTimeout(hv.hideT);
@@ -167,33 +188,22 @@ export function initHover() {
     !mutable.vc &&
     !vcBox &&
     !S.open &&
+    !S.busy &&
+    !S.ctx &&
     !mutable.morphing &&
     !peekBox &&
     !press &&
     !eating() &&
     !orb.className.includes("s-sleep");
-  orb.addEventListener("pointerenter", () => {
-    clearTimeout(hv.hideT);
-    if (hv.shown || hv.t || !hvOk()) return;
-    hv.t = setTimeout(
-      () => {
-        hv.t = 0;
-        if (hvOk() && orb.matches(":hover")) hvShow();
-      },
-      (S.cfg.hover.delay || 350) + (docked ? 120 : 0),
-    );
+  orb.addEventListener("pointerenter", (e) => {
+    if (e.pointerType !== "touch") hvTrack(true);
   });
-  orb.addEventListener("pointerleave", () => {
-    clearTimeout(hv.t);
-    hv.t = 0;
-  });
+  orb.addEventListener("pointerleave", () => hvTrack(false));
   orb.addEventListener(
     "pointerdown",
     () => {
       hv.block = true;
-      clearTimeout(hv.t);
-      hv.t = 0;
-      if (hv.shown) hvHide();
+      hvHide();
     },
     true,
   );
@@ -203,14 +213,14 @@ export function initHover() {
   });
   // 指针离开窗口（小球和小泡以外的地方都在窗口外）就收起
   document.documentElement.addEventListener("pointerleave", () => {
-    if (!mutable.morphing && !press) hv.block = false;
-    if (hv.shown) {
+    hvTrack(false);
+    if (hv.shown || hv.showing) {
       clearTimeout(hv.hideT);
       hv.hideT = setTimeout(hvHide, 400);
     }
   });
   document.documentElement.addEventListener("pointerenter", () => clearTimeout(hv.hideT));
   addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && hv.shown) hvHide();
+    if (e.key === "Escape") hvHide();
   });
 }
