@@ -302,7 +302,9 @@ pub async fn stream_chat_with(
         body[k] = v.clone();
     }
     let request = |body: &Value| {
-        let mut req = request_client(endpoint, allow_retry).post(endpoint).json(body);
+        let mut req = request_client(endpoint, allow_retry)
+            .post(endpoint)
+            .json(body);
         for (k, v) in provider.headers {
             req = req.header(*k, *v);
         }
@@ -464,9 +466,15 @@ pub async fn turn(
     mut emit: impl FnMut(ChatEvent),
 ) -> Result<Turn, String> {
     let mut b = TurnBuilder::default();
-    stream_chat_with(endpoint, api_key, model, messages, extra, allow_retry, |ev| {
-        b.push(ev, &mut emit)
-    })
+    stream_chat_with(
+        endpoint,
+        api_key,
+        model,
+        messages,
+        extra,
+        allow_retry,
+        |ev| b.push(ev, &mut emit),
+    )
     .await;
     b.finish()
 }
