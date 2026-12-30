@@ -275,8 +275,8 @@ function sized(w, h) {
 
 // 改窗口的大小和位置。窗口往左或往上长（缩）的时候，有一两帧画的还是旧版面，小球会闪到别处；
 // 所以这种情况先挡掉旧版面，等新版面排好再显示。Windows 在原位临时画球（stage/bridge.rs）。
-// 藏着的时间能短就短：变大时先原地长（左上角不动、版面不变，小球不动，不用藏），只把「挪窗口 + 换版面」那一步藏起来；
-// Windows 缩窗也在托住原位时完成，否则刚露出的 WebView 又要重建表面。藏起来的 resizing 放在 finally 里去掉：
+// Windows 改尺寸会重建 WebView 表面，第一次改尺寸前就得托住原位球。其它系统仍先原地长、最后原地缩。
+// 藏起来的 resizing 放在 finally 里去掉：
 // 窗口调用出错或迟迟不返回（等确认时收起，审计 s15b）也不会把小球一直藏着
 export async function reshape(w, h, x, y, hide, relayout) {
   if (stage.host) {
@@ -293,8 +293,7 @@ export async function reshape(w, h, x, y, hide, relayout) {
     relayout();
     return;
   }
-  // 从 380×180 的小泡到 364×426 的卡片：高度要先长、宽度要后缩。
-  // 保留原版面的实际宽度到挪窗前；被挤掉的 16px 不能让右侧锚点随之移动。
+  // 从 380×180 的小泡到 364×426 的卡片：挪窗前保留旧宽度，免得右侧锚点被挤走 16px。
   const grow = w >= innerWidth && h >= innerHeight,
     mixed = !grow && (w > innerWidth || h > innerHeight),
     // Windows：用窗口区域（SetWindowRgn，系统合成那一层当场生效）藏，不等网页把 opacity: 0 画出来（要两帧），藏着的时间短一大截；
@@ -303,7 +302,7 @@ export async function reshape(w, h, x, y, hide, relayout) {
     keep = regionTB;
   let shrinkAfter = !grow && !mixed;
   try {
-    if (grow || mixed) {
+    if (!viaRegion && (grow || mixed)) {
       const width = Math.max(w, innerWidth),
         height = Math.max(h, innerHeight);
       await soon(appWin.setSize(new LogicalSize(width, height)));
@@ -318,7 +317,8 @@ export async function reshape(w, h, x, y, hide, relayout) {
     const move = appWin.setPosition(new LogicalPosition(x, y));
     // 程序主线程被占住（真机 s14 → s15b：等确认时收起，窗口调用、区域、日志都迟迟不回）：窗口还没挪就不换版面 ——
     // 换了的话小球被排到还没挪动的大窗口左上角，看起来就是消失了、一直不回来。等挪动真的回来再换（窗口一直不动就一直是原来的版面，小球留在原处看得见）
-    if (!(await soon(move))) {
+    const moved = await soon(move);
+    if (!moved) {
       jslog("挪窗口 400ms 没回：等它回来再换版面");
       if (viaRegion) await regionNow(...keep);
       body.classList.remove("resizing");
@@ -330,12 +330,13 @@ export async function reshape(w, h, x, y, hide, relayout) {
         await frame();
         await frame();
       }
-    } else if (viaRegion && shrinkAfter) {
-      // 只在正常托住球时先缩再露。慢挪窗已经撤过临时层，仍需先露新版面再缩。
+    }
+    if (viaRegion && (moved || !shrinkAfter)) {
+      // 已在旧锚点托住：只改一次最终尺寸，不先露着球长高再藏起来缩窄（s03）。
+      // 慢挪窗时已撤过临时层，纯缩窗仍先露新版面再缩。
       await soon(appWin.setSize(new LogicalSize(w, h)).then(() => sized(w, h)));
       shrinkAfter = false;
-    }
-    if (mixed) {
+    } else if (mixed) {
       await soon(appWin.setSize(new LogicalSize(w, h)));
       await sized(w, h);
     }
