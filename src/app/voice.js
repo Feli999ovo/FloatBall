@@ -18,7 +18,6 @@ export let VC_LEAD,
   vcTime,
   vcRings,
   vcBox,
-  vcAsk0,
   vcCfg,
   vcSys,
   vcFmt,
@@ -48,11 +47,32 @@ export function vcSay(t, dim) {
   } else vcTxt.textContent = t;
 }
 
+let hiding = null;
+
+// 新建的对话可能都还没有 id，必须比较对话对象。停止后仍由本轮持有识别结果，直到取消或交付。
+export function vcCurrent(me) {
+  return mutable.vc === me && S.conv === me.conv;
+}
+
+function recording(me) {
+  return vcCurrent(me) && !me.stopped;
+}
+
+// Windows 系统识别只有一个 LIVE。取消排在未返回的 begin 之后、下一轮 begin 之前。
+let systemTail = Promise.resolve();
+function systemCall(run) {
+  const result = systemTail.then(run);
+  systemTail = result.catch(() => {});
+  return result;
+}
+
 // 收起时窗口只有小球那么大：录音时扩成「小球 + 涟漪 + 一侧的气泡」，小球留在原地（同悬停小泡、回复气泡的做法）
-export async function vcOpenBox() {
+export async function vcOpenBox(me) {
   if (vcBox) return;
-  const p = await winPos(),
-    a = await monitorArea();
+  const p = await winPos();
+  if (!recording(me)) return;
+  const a = await monitorArea();
+  if (!recording(me)) return;
   const ORB = mutable.SMALL - PAD * 2,
     E = Math.ceil(ORB / 2 + 62),
     BW = 16 + 260,
@@ -74,7 +94,9 @@ export async function vcOpenBox() {
     // 气泡和对话卡片用同一种毛玻璃：扩开前截下窗口将要盖住的那块桌面（见 grabBackdrop）
     vcBub.classList.remove("glassy");
     const bd = await grabBackdrop({ x, y, w, h }, a);
+    if (!recording(me)) return;
     await reshape(w, h, x, y, true, () => {
+      if (!recording(me)) return;
       body.classList.add("voicing");
       $("#app").style.padding = `${ly - ORB / 2}px 0 0 ${lx - ORB / 2}px`;
       vcBub.style.transformOrigin = right ? "0 50%" : "100% 50%";
@@ -119,40 +141,53 @@ export function vcPlaceBub() {
   vcBub.style.setProperty("--bd-pos", -vcBub.offsetLeft + "px " + -vcBub.offsetTop + "px"); // 底图按窗口截的，挪到气泡自己的位置
 }
 
-export function vcTick() {
-  if (!mutable.vc || mutable.vc.stopped) return;
+export function vcTick(me) {
+  if (mutable.vc !== me || me.stopped) return;
+  if (!vcCurrent(me)) return me.mode === "dict" ? vcEnd(me) : vcCancel();
   const now = performance.now(),
-    el = now - mutable.vc.t0;
+    el = now - me.t0;
   let L = 0;
-  if (mutable.vc.an) {
-    mutable.vc.an.getByteTimeDomainData(mutable.vc.buf);
+  if (me.an) {
+    me.an.getByteTimeDomainData(me.buf);
     let sum = 0;
-    for (const v of mutable.vc.buf) {
+    for (const v of me.buf) {
       const d = (v - 128) / 128;
       sum += d * d;
     }
-    L = Math.min(1, Math.sqrt(sum / mutable.vc.buf.length) * 5);
+    L = Math.min(1, Math.sqrt(sum / me.buf.length) * 5);
   }
-  mutable.vc.lv += (L - mutable.vc.lv) * 0.35;
-  if (mutable.vc.mode === "dict") {
-    vcMic.style.setProperty("--vc-l", mutable.vc.lv.toFixed(3));
+  me.lv += (L - me.lv) * 0.35;
+  if (me.mode === "dict") {
+    vcMic.style.setProperty("--vc-l", me.lv.toFixed(3));
   } else {
-    body.style.setProperty("--vc-l", (0.8 + 0.45 * mutable.vc.lv).toFixed(3));
+    body.style.setProperty("--vc-l", (0.8 + 0.45 * me.lv).toFixed(3));
     vcTime.textContent = vcFmt(el);
     if (vcBox) {
       const { lx, ly, R } = vcBox;
       vcRings.forEach((g, i) => {
-        const d = R + 8 + i * 13 + mutable.vc.lv * (5 + i * 4) + Math.sin(now / 260 - i * 0.9) * 1.5;
+        const d = R + 8 + i * 13 + me.lv * (5 + i * 4) + Math.sin(now / 260 - i * 0.9) * 1.5;
         g.style.width = g.style.height = d * 2 + "px";
         g.style.transform = `translate(${lx - d}px,${ly - d}px)`;
-        g.style.opacity = ((0.7 - i * 0.2) * (0.35 + 0.65 * mutable.vc.lv)).toFixed(3);
+        g.style.opacity = ((0.7 - i * 0.2) * (0.35 + 0.65 * me.lv)).toFixed(3);
       });
       vcPlaceBub();
     }
   }
-  if ((mutable.vc.mode === "auto" && el >= 3000) || el > VC_MAXMS)
-    return mutable.vc.mode === "dict" ? vcDictStop() : vcRelease();
-  mutable.vc.raf = requestAnimationFrame(vcTick);
+  if ((me.mode === "auto" && el >= 3000) || el > VC_MAXMS) return me.mode === "dict" ? vcDictStop() : vcRelease();
+  me.raf = requestAnimationFrame(() => vcTick(me));
+}
+
+async function openMic() {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true },
+    });
+  } catch (e) {
+    if (e && e.name === "NotAllowedError")
+      throw new Error("没有麦克风权限。macOS：系统设置 → 隐私与安全性 → 麦克风；Windows：设置 → 隐私 → 麦克风");
+    if (e && e.name === "NotFoundError") throw new Error("没找到麦克风");
+    throw new Error("打不开麦克风：" + ((e && e.message) || e));
+  }
 }
 
 // 开始录音。mode：press 长按小球 / key 快捷键 / dict 胶囊麦克风 / auto 悬停入口（3 秒）
@@ -165,57 +200,55 @@ export async function vcStart(mode) {
     mood("error", 2400);
     return false;
   }
-  const me = { mode, t0: performance.now(), cancel: false, stopped: false, lv: 0, chunks: [], raf: 0 };
+  const me = {
+    conv: S.conv,
+    mode,
+    t0: performance.now(),
+    cancel: false,
+    stopped: false,
+    lv: 0,
+    chunks: [],
+    raf: 0,
+  };
   mutable.vc = me;
-  if (hv.shown || hv.hiding) await hvHide();
-  if (peekBox) await hidePeek();
-  if (mode === "key" && S.open) await collapse();
   try {
-    me.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true },
-    });
+    // 旧轮次气泡还在收起时，先登记本轮（允许松手取消），不复用旧窗口。
+    if (hiding) await hiding;
+    if (!recording(me)) return false;
+    if (hv.shown || hv.hiding) await hvHide();
+    if (!recording(me)) return false;
+    if (peekBox) await hidePeek();
+    if (!recording(me)) return false;
+    if (mode === "key" && S.open) await collapse();
+    if (!recording(me)) return false;
+    me.stream = await openMic();
+    if (!recording(me)) return false;
+    if (vcSys()) {
+      await systemCall(() => {
+        if (!recording(me)) return;
+        me.system = true;
+        return invoke("stt_begin");
+      });
+      if (!recording(me)) return false;
+    }
+    me.mime = vcMime();
+    const rec = new MediaRecorder(me.stream, me.mime ? { mimeType: me.mime } : undefined);
+    rec.ondataavailable = (e) => {
+      if (e.data && e.data.size) me.chunks.push(e.data);
+    };
+    rec.start(250);
+    me.rec = rec;
   } catch (e) {
-    mutable.vc = null;
-    const msg =
-      e && e.name === "NotAllowedError"
-        ? "没有麦克风权限。macOS：系统设置 → 隐私与安全性 → 麦克风；Windows：设置 → 隐私 → 麦克风"
-        : e && e.name === "NotFoundError"
-          ? "没找到麦克风"
-          : "打不开麦克风：" + ((e && e.message) || e);
+    if (!recording(me)) return false;
+    const msg = (e && e.message) || String(e);
     toast(msg);
     if (!S.open) showPeek(msg, true);
     mood("error", 2400);
     return false;
+  } finally {
+    // getUserMedia 无法中止，停止之后才交付的流也要回收。
+    if (!me.rec) vcEnd(me);
   }
-  if (mutable.vc !== me) {
-    me.stream.getTracks().forEach((t) => t.stop());
-    return false;
-  } // 等权限时已经松手、取消了
-  // 系统识别：Windows 从这里开始听（macOS 松开后识别录音文件）
-  if (vcSys()) {
-    try {
-      await invoke("stt_begin");
-    } catch (e) {
-      me.stream.getTracks().forEach((t) => t.stop());
-      if (mutable.vc === me) mutable.vc = null;
-      const msg = String(e);
-      toast(msg);
-      if (!S.open) showPeek(msg, true);
-      mood("error", 2400);
-      return false;
-    }
-    if (mutable.vc !== me) {
-      me.stream.getTracks().forEach((t) => t.stop());
-      invoke("stt_cancel").catch(() => {});
-      return false;
-    }
-  }
-  me.mime = vcMime();
-  me.rec = new MediaRecorder(me.stream, me.mime ? { mimeType: me.mime } : undefined);
-  me.rec.ondataavailable = (e) => {
-    if (e.data && e.data.size) me.chunks.push(e.data);
-  };
-  me.rec.start(250);
   try {
     me.ctx = new AudioContext();
     me.an = me.ctx.createAnalyser();
@@ -227,15 +260,23 @@ export async function vcStart(mode) {
   }
   me.t0 = performance.now();
   if (mode === "dict") {
-    vcAsk0 = ask.placeholder;
+    me.placeholder = ask.placeholder;
     ask.placeholder = "在听…";
     vcMic.classList.add("vc-on");
     vcMic.setAttribute("aria-pressed", "true");
     vcMic.setAttribute("aria-label", "停止听写");
     ask.focus();
   } else {
-    if (!S.open) await vcOpenBox();
-    if (mutable.vc !== me) return true;
+    if (!S.open) {
+      me.opening = vcOpenBox(me).catch((e) => {
+        if (recording(me)) vcCancel(String(e));
+      });
+      await me.opening;
+    }
+    if (!recording(me)) {
+      if (mutable.vc === me && !me.stopped) await vcCancel();
+      return false;
+    }
     mood("listen");
     body.classList.add("vc-rec");
     vcBub.classList.remove("vc-x", "vc-out");
@@ -245,53 +286,84 @@ export async function vcStart(mode) {
     vcBub.classList.add("on");
     vcRip.classList.add("on");
   }
-  vcTick();
+  vcTick(me);
   return true;
 }
 
-// 停止录音，返回录到的音频（取消时不要）
-export function vcStopRec(me) {
-  me.stopped = true;
-  cancelAnimationFrame(me.raf);
-  body.classList.remove("vc-rec");
-  body.style.removeProperty("--vc-l");
-  vcRip.classList.remove("on");
-  const done = new Promise((r) => {
-    if (!me.rec || me.rec.state === "inactive") return r();
-    me.rec.onstop = () => r();
-    me.rec.stop();
-  });
-  return done.then(() => {
-    me.stream && me.stream.getTracks().forEach((t) => t.stop());
-    me.ctx && me.ctx.close().catch(() => {});
-    return new Blob(me.chunks, { type: (me.mime || "audio/webm").split(";")[0] });
-  });
+function releaseMedia(me) {
+  const { stream, ctx } = me;
+  me.stream = me.ctx = null;
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  if (ctx) ctx.close().catch(() => {});
 }
 
-export function vcHideBub() {
+// stop() 后的最后一块音频仍要等 onstop；取消无需等它就能关闭麦克风。
+export function vcStopRec(me) {
+  if (me.stopped) return me.done;
+  me.stopped = true;
+  cancelAnimationFrame(me.raf);
+  if (mutable.vc === me) {
+    body.classList.remove("vc-rec");
+    body.style.removeProperty("--vc-l");
+    vcRip.classList.remove("on");
+  }
+  if (!me.rec) return releaseMedia(me);
+  const done = new Promise((resolve) => {
+    if (me.rec.state === "inactive") return resolve();
+    me.rec.onstop = () => resolve();
+    me.rec.stop();
+  });
+  releaseMedia(me);
+  me.done = done.then(() => new Blob(me.chunks, { type: (me.mime || "audio/webm").split(";")[0] }));
+  return me.done;
+}
+
+export function vcEnd(me) {
+  if (!me.stopped) vcStopRec(me);
+  else releaseMedia(me);
+  if (me.system) {
+    me.system = false;
+    systemCall(() => invoke("stt_cancel"));
+  }
+  if (mutable.vc !== me) return;
+  mutable.vc = null;
+  if (me.mode === "dict" && me.placeholder !== undefined) {
+    vcMic.classList.remove("vc-on", "vc-busy");
+    vcMic.setAttribute("aria-pressed", "false");
+    vcMic.setAttribute("aria-label", "语音输入：听写到输入框");
+    if (S.conv === me.conv && (ask.placeholder === "在听…" || ask.placeholder === "识别中…"))
+      ask.placeholder = me.placeholder;
+  }
+}
+
+export function vcHideBub(me) {
+  if (hiding) return hiding;
+  if (!vcBox && !vcBub.classList.contains("on")) return;
+  hiding = hideBubble(me).finally(() => {
+    hiding = null;
+  });
+  return hiding;
+}
+
+async function hideBubble(me) {
+  if (me.opening) await me.opening;
   vcBub.classList.add("vc-out");
-  return new Promise((r) =>
-    setTimeout(() => {
-      vcBub.classList.remove("on", "vc-out", "vc-x");
-      vcRip.classList.remove("vc-x");
-      r();
-    }, 220),
-  );
+  await new Promise((r) => setTimeout(r, 220));
+  vcBub.classList.remove("on", "vc-out", "vc-x");
+  vcRip.classList.remove("vc-x");
+  await vcCloseBox();
 }
 
 // 取消：气泡缩小淡出，小球「嗯？」眯一下眼
 export async function vcCancel(msg) {
   const me = mutable.vc;
   if (!me || me.mode === "dict") return false;
-  mutable.vc = null;
-  vcStopRec(me);
-  if (vcSys()) invoke("stt_cancel").catch(() => {});
+  vcEnd(me);
   body.classList.add("vc-eh");
   setTimeout(() => body.classList.remove("vc-eh"), 450);
   mood("idle");
-  await vcHideBub();
-  await vcCloseBox();
-  if (msg) {
+  await vcHideBub(me);
+  if (msg && !mutable.vc && S.conv === me.conv) {
     toast(msg);
     if (!S.open) showPeek(msg, true);
   }
@@ -307,9 +379,15 @@ export function blobB64(b) {
   });
 }
 
-export async function vcRecognize(blob) {
+export async function vcRecognize(me, blob) {
   const audio = await blobB64(blob);
-  return invoke("transcribe", { audio, mime: blob.type || "audio/webm" });
+  const recognize = async () => {
+    if (!vcCurrent(me)) return "";
+    const text = await invoke("transcribe", { audio, mime: blob.type || "audio/webm" });
+    me.system = false; // 系统识别已收尾
+    return text;
+  };
+  return me.system ? systemCall(recognize) : recognize();
 }
 
 export function initVoice() {
@@ -331,7 +409,6 @@ export function initVoice() {
   mutable.vc = null;
   vcBox = null;
   mutable.vcKeyT = 0;
-  vcAsk0 = "";
   vcCfg = () => (S.cfg && S.cfg.voice) || { lang: "auto", after: "send", tts: false, engine: "system" };
   vcSys = () => vcCfg().engine !== "provider";
   vcFmt = (ms) => {

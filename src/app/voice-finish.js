@@ -1,20 +1,20 @@
-import { ASK_PH, scrollEnd } from "./conversation.js";
+import { scrollEnd } from "./conversation.js";
 import { autosize } from "./input.js";
 import { mood } from "./orb.js";
 import { showPeek } from "./peek.js";
 import { hasZh } from "./selection.js";
 import { send } from "./send.js";
-import { ask, invoke, listen, mutable, S } from "./state.js";
+import { ask, listen, mutable, S } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import {
   VC_CANCEL,
   VC_LEAD,
   VC_MIN,
-  vcAsk0,
   vcBub,
   vcCancel,
   vcCfg,
-  vcCloseBox,
+  vcCurrent,
+  vcEnd,
   vcHideBub,
   vcMic,
   vcPlaceBub,
@@ -23,7 +23,6 @@ import {
   vcSay,
   vcStart,
   vcStopRec,
-  vcSys,
 } from "./voice.js";
 import { expand, press } from "./window.js";
 
@@ -33,79 +32,83 @@ export let VC_SPK;
 export async function vcRelease() {
   const me = mutable.vc;
   if (!me || me.mode === "dict" || me.stopped) return;
-  if (me.cancel) return vcCancel();
+  if (me.cancel || !vcCurrent(me)) return vcCancel();
   const el = performance.now() - me.t0;
   if (el < VC_MIN) return vcCancel("说话时间太短");
-  const blob = await vcStopRec(me);
-  vcSay("识别中…", true);
-  vcPlaceBub();
-  mood("think");
-  let text = "",
-    err = "";
+  if (!me.rec) return vcCancel();
   try {
-    text = (await vcRecognize(blob)).trim();
-  } catch (e) {
-    err = String(e);
-  }
-  if (mutable.vc !== me) return; // 识别途中按了 Esc
-  mutable.vc = null;
-  if (!err && text) {
-    vcSay(text);
+    const blob = await vcStopRec(me);
+    if (!vcCurrent(me)) return;
+    vcSay("识别中…", true);
     vcPlaceBub();
-    await new Promise((r) => setTimeout(r, 450));
+    mood("think");
+    let text = "",
+      err = "";
+    try {
+      text = (await vcRecognize(me, blob)).trim();
+    } catch (e) {
+      err = String(e);
+    }
+    if (!vcCurrent(me)) return;
+    if (!err && text) {
+      vcSay(text);
+      vcPlaceBub();
+      await new Promise((r) => setTimeout(r, 450));
+      if (!vcCurrent(me)) return;
+    }
+    await vcHideBub(me);
+    if (!vcCurrent(me)) return;
+    if (err || !text) {
+      mood(err ? "error" : "idle", 2400);
+      const m = err || "没听清，再说一次";
+      toast(m);
+      if (!S.open) showPeek(m, true);
+      return;
+    }
+    mood("idle");
+    await expand("chat");
+    if (!vcCurrent(me)) return;
+    if (vcCfg().after === "box") {
+      ask.value = text;
+      autosize();
+      ask.focus();
+      ask.setSelectionRange(text.length, text.length);
+    } else send(text);
+  } finally {
+    if (mutable.vc === me && S.conv !== me.conv) await vcCancel();
+    else vcEnd(me);
   }
-  await vcHideBub();
-  await vcCloseBox();
-  if (err || !text) {
-    mood(err ? "error" : "idle", 2400);
-    const m = err || "没听清，再说一次";
-    toast(m);
-    if (!S.open) showPeek(m, true);
-    return;
-  }
-  mood("idle");
-  await expand("chat");
-  if (vcCfg().after === "box") {
-    ask.value = text;
-    autosize();
-    ask.focus();
-    ask.setSelectionRange(text.length, text.length);
-  } else send(text);
 }
 
 // 胶囊麦克风：听写进输入框；点第二下停止，回车停止并发送
 export async function vcDictStop(thenSend) {
   const me = mutable.vc;
   if (!me || me.mode !== "dict" || me.stopped) return;
-  const blob = await vcStopRec(me);
-  vcMic.classList.remove("vc-on");
-  vcMic.setAttribute("aria-pressed", "false");
-  vcMic.setAttribute("aria-label", "语音输入：听写到输入框");
-  vcMic.classList.add("vc-busy");
-  ask.placeholder = "识别中…";
-  let text = "",
-    err = "";
+  if (!me.rec || !vcCurrent(me)) return vcEnd(me);
+  const longEnough = performance.now() - me.t0 >= VC_MIN;
   try {
-    if (performance.now() - me.t0 >= VC_MIN) text = (await vcRecognize(blob)).trim();
-    else if (vcSys()) invoke("stt_cancel").catch(() => {});
+    const blob = await vcStopRec(me);
+    if (!vcCurrent(me)) return;
+    vcMic.classList.remove("vc-on");
+    vcMic.setAttribute("aria-pressed", "false");
+    vcMic.setAttribute("aria-label", "语音输入：听写到输入框");
+    vcMic.classList.add("vc-busy");
+    ask.placeholder = "识别中…";
+    const text = longEnough ? (await vcRecognize(me, blob)).trim() : "";
+    if (!vcCurrent(me)) return;
+    if (text) {
+      const base = ask.value.replace(/\s+$/, "");
+      ask.value = base + (base && /[A-Za-z0-9]$/.test(base) && /^[A-Za-z0-9]/.test(text) ? " " : "") + text;
+      autosize();
+    } else if (!thenSend) toast("没听清，再说一次");
+    ask.focus();
+    ask.setSelectionRange(ask.value.length, ask.value.length);
+    if (thenSend && vcCurrent(me)) send();
   } catch (e) {
-    err = String(e);
+    if (vcCurrent(me)) toastErr(String(e));
+  } finally {
+    vcEnd(me);
   }
-  vcMic.classList.remove("vc-busy");
-  ask.placeholder = vcAsk0 || ASK_PH;
-  if (mutable.vc === me) mutable.vc = null;
-  if (err) {
-    toastErr(err);
-    return;
-  }
-  if (text) {
-    const base = ask.value.replace(/\s+$/, "");
-    ask.value = base + (base && /[A-Za-z0-9]$/.test(base) && /^[A-Za-z0-9]/.test(text) ? " " : "") + text;
-    autosize();
-  } else if (!thenSend) toast("没听清，再说一次");
-  ask.focus();
-  ask.setSelectionRange(ask.value.length, ask.value.length);
-  if (thenSend) send();
 }
 
 // 长按小球：按住 350ms 不动开始说话；拖开 48 像素「松开取消」，拖回来恢复
@@ -202,9 +205,10 @@ export function initVoiceFinish() {
   listen("voice:key", ({ payload: down }) => {
     if (down) {
       if (mutable.vc || mutable.vcKeyT) return;
+      const conv = S.conv;
       mutable.vcKeyT = setTimeout(() => {
         mutable.vcKeyT = 0;
-        vcStart("key");
+        if (S.conv === conv) vcStart("key");
       }, VC_LEAD);
     } else {
       clearTimeout(mutable.vcKeyT);
