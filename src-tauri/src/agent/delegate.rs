@@ -1,5 +1,13 @@
 use super::*;
 
+struct ActiveDelegate<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for ActiveDelegate<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DelegateStats {
     pub(super) tokens: std::sync::atomic::AtomicU64,
@@ -104,6 +112,14 @@ impl Task {
             self.emit_handoff(from, &to.id, &to.name, &call);
         }
         team("run", 0, 0, 0, None);
+        // 只数这次任务中已开始、尚未结束的子 Agent，不数主控或排队项。
+        let active = self.active_delegates.fetch_add(1, Ordering::Relaxed) + 1;
+        let _active = ActiveDelegate(&self.active_delegates);
+        self.warn_budget(
+            "parallel",
+            active as u64,
+            self.cfg.limits.parallel.max(1) as u64,
+        );
         let stats = Arc::new(DelegateStats {
             cost: Mutex::new(Some(0.0)),
             has_usage: Default::default(),

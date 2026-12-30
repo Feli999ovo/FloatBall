@@ -380,7 +380,7 @@ export type ChatEvent_Deserialize =
 /**  预算用满（kind：tokens / steps），任务暂停，等用户选「再给一些」或「停止」，答案也走 answer_ask（allow = 再给） */
 { type: "budget"; ask: number; kind: string; used: number; limit: number; more: number } | 
 /**  需要用户确认（发送、删除、写文件等）。界面显示确认卡片，用户的选择通过 answer_ask 传回 */
-{ type: "ask"; ask: number; call: string; kind: string; desc: string; scope: string; hi: boolean; no_always: boolean };
+{ type: "ask"; ask: number; call: string; kind: string; desc: string; scope: string; hi: boolean; no_always: boolean } | { type: "budgetWarning"; kind: string; used: number; limit: number };
 
 export type ChatEvent_Serialize = 
 /**  正文增量 */
@@ -398,7 +398,7 @@ export type ChatEvent_Serialize =
 /**  预算用满（kind：tokens / steps），任务暂停，等用户选「再给一些」或「停止」，答案也走 answer_ask（allow = 再给） */
 { type: "budget"; ask: number; kind: string; used: number; limit: number; more: number } | 
 /**  需要用户确认（发送、删除、写文件等）。界面显示确认卡片，用户的选择通过 answer_ask 传回 */
-{ type: "ask"; ask: number; call: string; kind: string; desc: string; scope: string; hi: boolean; no_always?: boolean };
+{ type: "ask"; ask: number; call: string; kind: string; desc: string; scope: string; hi: boolean; no_always?: boolean } | { type: "budgetWarning"; kind: string; used: number; limit: number };
 
 export type ConvSummary = {
 	id: number,

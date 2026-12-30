@@ -267,6 +267,7 @@ async fn answer(e: &Env, a: Answer) -> (String, String, bool) {
 
 mod ask;
 mod boundary;
+mod budget_warning;
 mod cost;
 mod delegate;
 mod exec;

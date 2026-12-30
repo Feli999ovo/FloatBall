@@ -92,6 +92,26 @@ async def test_orb_progress_ring(orb_page):
     check(not errs, f"没有前端报错 {errs}")
 
 
+async def test_orb_budget_warning_is_separate_from_done(orb_page):
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("__mock.progressProbe = { limit: 10 }")
+    await start(pg, "观察预算预警")
+    badge = pg.locator("#orbBudget")
+    await pg.evaluate("__mock.progressRuns[0].step(7)")
+    check(await badge.inner_text() == "", "预警事件到达前不显示预警")
+
+    await pg.evaluate("__mock.progressRuns[0].budgetWarning('steps', 8, 10)")
+    check(await badge.inner_text() == "步数 ≥80%" and await badge.is_visible(), "展开时球上也显示预警")
+    check(await pg.locator("#stopBtn").is_visible() and not await pg.locator(".x-ap").count(), "预警不暂停任务、不出审批卡")
+    await pg.evaluate("collapse()")
+    await pg.evaluate("__mock.progressRuns[0].done()")
+    await pg.wait_for_selector("#peek.on", timeout=3000)
+    check(await badge.inner_text() == "步数 ≥80%" and await pg.inner_text("#peek") == "做完了", "预警不抢完成气泡，也不被完成事件立刻抹掉")
+    check(await pg.evaluate("orb.classList.contains('s-done')"), "预警不改变完成表情")
+    check(not errs, f"没有前端报错 {errs}")
+
+
 async def test_orb_progress_indeterminate(orb_page):
     """拿不到步数时转圈、不写步数；reduced-motion 下不转，只显示静态半环；睡觉时不显示；mock 能自己跑完一轮"""
     pg, shot, errs = orb_page
