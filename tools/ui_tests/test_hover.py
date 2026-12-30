@@ -29,7 +29,8 @@ async def test_hover_defaults_and_window_action(orb_page):
     offsets = await buttons.evaluate_all("bs => bs.map(b => ['--dx', '--dy'].map(k => parseFloat(b.style.getPropertyValue(k))))")
     assert all(x < 0 for x, _ in offsets)  # 球在屏幕右边，小泡朝内
     assert [y for _, y in offsets] == sorted(y for _, y in offsets)
-    assert all(abs(math.hypot(*p) - 65) < 0.1 for p in offsets)
+    # 原型 s17：ring = R + 12 + 34 / 2，R = 48 × orbK；默认 96px 球（#114）R = 48 → 77。
+    assert all(abs(math.hypot(*p) - 77) < 0.1 for p in offsets)
     assert all(abs(math.dist(a, b) - 42) < 0.2 for a, b in zip(offsets, offsets[1:]))
 
     assert await pg.evaluate("window.hoverOpening") == {"hitsBubble": False, "showsTip": False}
