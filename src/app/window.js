@@ -1286,8 +1286,10 @@ export function initWindow() {
     if (p.crossed) startDrag(p, null, 0, true);
   });
   window.addEventListener("pointerup", release);
-  async function release(e) {
+  async function release() {
     if (!press) return;
+    // 点击以松手实际派发为准；事件 timeStamp 可能比上一帧还早，不能拿来回填形变。
+    const releasedAt = performance.now();
     const wasDrag = press.dragged,
       wasVoice = press.voice,
       own = press.own,
@@ -1313,9 +1315,8 @@ export function initWindow() {
     if (!wasDrag) {
       if (S.open) collapse();
       else {
-        const at = evTime(e);
         poke(); // 腮红；压扁、拉伸、弹开都从松手时刻起算
-        expand(undefined, undefined, at);
+        expand(undefined, undefined, releasedAt);
       }
       return;
     }

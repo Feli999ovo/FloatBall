@@ -181,20 +181,16 @@ function stopWobble() {
   parts().cap.style.transform = parts().cap.style.transformOrigin = "";
 }
 
-// 真窗口准备期间只在原地做压扁，避免还在小窗里时横向拉伸被裁掉。
-// 接手时按同一个时钟追上 T，不从最后一个 rAF 采样重新起表。
-function resumeOpening(a) {
-  a.preparing = false;
-  cancelAnimationFrame(raf);
-  a.tick(performance.now());
-  return a.done;
-}
-
 /* 朝展开（open = true）或收起走。dir：往哪边长（-1 往左）。paint：每帧写完后调一次（舞台把版面告诉程序）。
    返回的 Promise 在走到头时为 true；中途被反方向的一次接手时为 false（接手的那一次负责收尾）。 */
 export function morphTo(open, dir, paint, prepareAt) {
   if (dir) M.dir = dir;
-  if (open && dir && M.anim?.preparing) return resumeOpening(M.anim);
+  // 小窗里只压扁。换好版面只解除限幅，保留已安排的 rAF 和同一个起点。
+  // 此处可能还在松手前的文档帧，不能用 performance.now() 同步写入正进度。
+  if (open && dir && M.anim?.preparing) {
+    M.anim.preparing = false;
+    return M.anim.done;
+  }
   painter = paint || null;
   orb.classList.toggle("opening", open); // 原型 #orb.open → .x-ofade 淡出暗底和透镜（style.css .ofade）
   const target = open ? T_END : 0;
@@ -229,13 +225,12 @@ export function morphTo(open, dir, paint, prepareAt) {
     const tick = (now) => {
       if (M.anim !== a) return;
       const t = a.T0 + a.rate * (now - a.t0);
-      // 同帧里恢复后，rAF 的帧时刻可能比刚才的 performance.now() 早。
+      // 排队中的帧时刻可能早于本次派发；正放不倒退，反向接手也不向前跳。
       M.T = open ? clamp(t, M.T, a.preparing ? 250 : T_END) : clamp(t, 0, M.T);
       if ((a.rate > 0 && M.T >= T_END) || (a.rate < 0 && M.T <= 0)) return finish();
       apply();
       raf = requestAnimationFrame(tick);
     };
-    a.tick = tick;
     // 第一帧同步写上（这一帧就是 T0 的样子），之后每帧推进
     apply();
     cancelAnimationFrame(raf);
