@@ -42,7 +42,7 @@
       orb_size: 72,
       glass: 25,
       eye: "#FFF1DC",
-      idle_ms: 600000,
+      idle_ms: 60000,
       follow_system: false,
       auto_dock: true,
       calm: false,
@@ -779,7 +779,7 @@
         return true;
       case "cursor_watch":
         // 小球眼睛跟随：真机上 Rust 端开始 / 停止读全局光标；测试里用 __emit("orb:cursor", …) 假装光标动了
-        st.cursorWatch = { on: a.on, sleeping: a.sleeping };
+        st.cursorWatch = { ...a };
         (st.cursorWatchLog ||= []).push(st.cursorWatch);
         return null;
       case "stage_host": {

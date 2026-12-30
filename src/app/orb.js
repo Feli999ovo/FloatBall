@@ -1,6 +1,6 @@
 import { jellyDrivingHl } from "./jelly.js";
 import { schedule } from "./stage.js";
-import { body, invoke, listen, orb, S } from "./state.js";
+import { body, invoke, listen, mutable, orb, S } from "./state.js";
 
 export let doneTimer;
 let glance = null;
@@ -33,12 +33,12 @@ export function glanceAt(p) {
   orb.style.setProperty("--ly", cur.ey.toFixed(1) + "px");
 }
 
-// 什么时候睡着的：刚睡下的 1.2 秒里指针动了不算（照原型 sleptAt），免得右键「睡眠」后挪开鼠标就醒
-let sleptAt = 0;
+// 只有右键「睡眠」保留原型的 1.2 秒宽限，免得挪开菜单就醒。自动睡眠一动即醒。
+let manualSleepAt = null;
 
-export function mood(name, ms) {
+export function mood(name, ms, { automatic = false } = {}) {
   orb.className = orb.className.replace(/\bs-\w+/g, "").trim() + " s-" + name;
-  if (name === "sleep") sleptAt = Date.now();
+  manualSleepAt = name === "sleep" && !automatic ? Date.now() : null;
   clearTimeout(doneTimer);
   if (ms) doneTimer = setTimeout(() => mood("idle"), ms);
   follow();
@@ -147,7 +147,9 @@ export function pointer(x, y, moved) {
   if (moved) {
     S.lastActive = Date.now();
     // 睡着时指针在屏幕上一动就醒（照原型）
-    if (orb.className.includes("s-sleep") && Date.now() - sleptAt > 1200) mood("idle");
+    if (orb.classList.contains("s-sleep") && (manualSleepAt === null || S.lastActive - manualSleepAt > 1200)) {
+      mood("idle");
+    }
   }
   if (glance || eating()) return;
   P.x = x;
@@ -161,10 +163,11 @@ let watching = "";
 function syncWatch() {
   const on = body.classList.contains("collapsed") && !orb.classList.contains("dragging"),
     sleeping = on && orb.className.includes("s-sleep"),
-    key = on + "/" + sleeping;
+    autoSleep = sleeping && manualSleepAt === null,
+    key = on + "/" + sleeping + "/" + autoSleep;
   if (key === watching) return;
   watching = key;
-  invoke("cursor_watch", { on, sleeping }).catch(() => {});
+  invoke("cursor_watch", autoSleep ? { on, sleeping, autoSleep } : { on, sleeping }).catch(() => {});
 }
 
 /* 眨眼（照原型 blink()）：每 3–6 秒看一次，待机、好奇、需要确认时眨 120ms */
@@ -214,6 +217,32 @@ export function orbitKeyframes(steps = 72) {
   return css;
 }
 
+// 原型 index.html:2825 只在收起待机时睡；S.busy 不含切到后台的任务。
+function canSleep() {
+  return (
+    !S.open &&
+    !S.ctx &&
+    !S.busy &&
+    !S.sending &&
+    !mutable.vc &&
+    !mutable.morphing &&
+    body.classList.contains("collapsed") &&
+    orb.classList.contains("s-idle") &&
+    !orb.matches(".dragging, .sharing, .need") &&
+    !eating() &&
+    !S.tasks.some((t) => t.st === "run")
+  );
+}
+
+// 设置 → 外观：0 = 从不。保持原来的 5 秒检查上限，最后一次对齐空闲期限。
+export function checkIdle() {
+  const ms = S.cfg?.idle_ms ?? 60000;
+  const remaining = ms - (Date.now() - S.lastActive);
+  if (ms && remaining > 0) return Math.min(remaining, 5000);
+  if (ms && canSleep()) mood("sleep", 0, { automatic: true });
+  return 5000;
+}
+
 export function initOrb() {
   /* ───────── 小球表情 ───────── */
   doneTimer = 0;
@@ -221,7 +250,21 @@ export function initOrb() {
   st.textContent = orbitKeyframes();
   document.head.appendChild(st);
   blink();
-  document.addEventListener("mousemove", (e) => pointer(e.clientX, e.clientY, true));
+  let lastScreen;
+  document.addEventListener("mousemove", (e) => {
+    // 窗口移动也可能触发 mousemove，屏幕坐标不变不算操作。
+    const moved = lastScreen
+      ? e.screenX !== lastScreen.x || e.screenY !== lastScreen.y
+      : !!(e.movementX || e.movementY);
+    lastScreen = { x: e.screenX, y: e.screenY };
+    pointer(e.clientX, e.clientY, moved);
+  });
+  const active = () => {
+    S.lastActive = Date.now();
+  };
+  for (const type of ["pointerdown", "pointerup", "keydown", "wheel"]) {
+    document.addEventListener(type, active, { capture: true, passive: true });
+  }
   listen("orb:cursor", (e) => {
     const p = e.payload || {};
     if (typeof p.x === "number" && typeof p.y === "number") pointer(p.x, p.y, !!p.moved);
@@ -236,16 +279,13 @@ export function initOrb() {
   new MutationObserver(follow).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   syncWatch();
   orb.addEventListener("mouseenter", () => {
-    if (!S.open && !S.busy && !eating() && /s-(idle|sleep)/.test(orb.className)) mood("curious");
+    if (!S.open && !S.busy && !eating() && orb.classList.contains("s-idle")) mood("curious");
   });
   orb.addEventListener("mouseleave", () => {
     if (!S.open && orb.className.includes("s-curious")) mood("idle");
   });
-  // 没动静一段时间就睡觉（设置 → 外观「空闲多久后睡觉」，0 = 从不）
-  setInterval(() => {
-    const ms = S.cfg ? S.cfg.idle_ms : 600000;
-    if (ms && !S.open && !S.busy && !orb.className.includes("s-sleep") && Date.now() - S.lastActive > ms) mood("sleep");
-  }, 5000);
+  const poll = () => setTimeout(poll, checkIdle());
+  poll();
 }
 
 /* ───────── 吃东西（截屏提问的缩略图、拖进来的文件）：盯着看 → 大口吞 → 消化、打嗝（原型 startFeed 的眼睛 + swallow） ─────────

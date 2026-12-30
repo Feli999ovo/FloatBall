@@ -157,7 +157,7 @@ impl Default for Config {
             orb_size: 72,
             glass: 0,
             eye: "#FFF1DC".into(),
-            idle_ms: 10 * 60 * 1000,
+            idle_ms: 60 * 1000,
             follow_system: false,
             auto_dock: true,
             calm: false,

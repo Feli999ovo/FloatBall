@@ -200,7 +200,7 @@ export const commands = {
 	 */
 	testMcpServer: (server: McpServer_Deserialize, old: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_mcp_server", { server, old }, options),
 	/**  小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢） */
-	cursorWatch: (on: boolean, sleeping: boolean, options?: InvokeOptions) => __TAURI_INVOKE<void>("cursor_watch", { on, sleeping }, options),
+	cursorWatch: (on: boolean, sleeping: boolean, autoSleep: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("cursor_watch", { on, sleeping, autoSleep }, options),
 	stageHost: (generation: number | null, center: [number, number] | null, options?: InvokeOptions) => __TAURI_INVOKE<Host | null>("stage_host", { generation, center }, options),
 	stageHit: (frame: Frame_Deserialize | null, strip: [(number | null), (number | null)] | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("stage_hit", { frame, strip }, options),
 	stageAbort: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("stage_abort", { generation }, options),

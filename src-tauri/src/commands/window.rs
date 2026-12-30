@@ -971,8 +971,12 @@ pub fn hide_ball(app: AppHandle) {
 /// 小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢）
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn cursor_watch(on: bool, sleeping: bool) {
-    crate::cursor::set(crate::cursor::Watch { on, sleeping });
+pub fn cursor_watch(on: bool, sleeping: bool, auto_sleep: Option<bool>) {
+    crate::cursor::set(crate::cursor::Watch {
+        on,
+        sleeping,
+        auto_sleep: auto_sleep.unwrap_or(false),
+    });
 }
 
 /// 小窗回退也走 stage_hit：只把卡片上下的透明条让出去。

@@ -37,6 +37,17 @@ fn hover_normalizes() {
 }
 
 #[test]
+fn idle_sleep_defaults_to_one_minute_and_keeps_explicit_preferences() {
+    assert_eq!(Config::default().idle_ms, 60_000);
+    let old: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.idle_ms, 60_000);
+    for ms in [0, 60_000, 600_000] {
+        let cfg: Config = serde_json::from_value(serde_json::json!({ "idle_ms": ms })).unwrap();
+        assert_eq!(cfg.idle_ms, ms);
+    }
+}
+
+#[test]
 fn roundtrip_and_defaults() {
     let d = tempfile::tempdir().unwrap();
     assert_eq!(Config::load(d.path()), Config::default());
