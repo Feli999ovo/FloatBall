@@ -761,6 +761,13 @@ export type Prefs_Serialize = {
 
 export type Routine = Routine_Serialize | Routine_Deserialize;
 
+/**  发起一轮定时任务；仅定时派发携带到点时间，手动测试不消耗定时次数。 */
+export type RoutineStart = {
+	id: string,
+	approval: string,
+	due: number,
+};
+
 export type Routine_Deserialize = {
 	id?: string,
 	name?: string,
@@ -809,13 +816,6 @@ export type Routine_Serialize = {
 	last: number,
 	/**  最近几次运行记录，新的在前（最多 5 条） */
 	runs: Run_Serialize[],
-};
-
-/**  发起一轮定时任务；仅定时派发携带到点时间，手动测试不消耗定时次数。 */
-export type RoutineStart = {
-	id: string,
-	approval: string,
-	due: number,
 };
 
 export type Run = Run_Serialize | Run_Deserialize;
