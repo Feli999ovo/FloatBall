@@ -20,6 +20,8 @@ async def test_capsule_execution_mode(orb_page):
     for width in (364, 288, 264):
         await pg.set_viewport_size({"width": width, "height": pg.viewport_size["height"]})
         await pg.wait_for_function("w => document.querySelector('#bar').offsetWidth === w", arg=min(288, width - 24))
+        # #bar 宽度更新后，留一轮渲染让输入框的容器查询同步到新宽度。
+        await pg.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
         layout, fit_details = await toggle.evaluate("""button => {
             const box = el => el.getBoundingClientRect();
             const a = document.querySelector('#ask'), mic = box(document.querySelector('#vcMic'));
