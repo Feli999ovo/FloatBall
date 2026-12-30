@@ -21,6 +21,16 @@ pub struct Asks {
 }
 
 impl Asks {
+    pub(super) async fn receive(
+        rx: oneshot::Receiver<Answer>,
+        limit: Option<Duration>,
+    ) -> Option<Answer> {
+        match limit {
+            Some(d) => tokio::time::timeout(d, rx).await.ok()?.ok(),
+            None => rx.await.ok(),
+        }
+    }
+
     pub fn answer(&self, id: u64, a: Answer) -> bool {
         self.wait
             .lock()
@@ -28,6 +38,34 @@ impl Asks {
             .remove(&id)
             .is_some_and(|tx| tx.send(a).is_ok())
     }
+}
+
+// 任务取消会直接丢弃等待中的 future，也要撤销编号，不能留下可答复的卡片。
+struct PendingAsk<'a>(&'a Asks, u64);
+
+impl Drop for PendingAsk<'_> {
+    fn drop(&mut self) {
+        self.0.wait.lock().unwrap().remove(&self.1);
+    }
+}
+
+const IMAGE_KIND: &str = "发送图片";
+
+fn has_image(m: &Value) -> bool {
+    let image = |part: &Value| {
+        part.get("image_url").is_some()
+            || matches!(
+                part.get("type").and_then(Value::as_str),
+                Some("image_url" | "image" | "input_image")
+            )
+    };
+    m.get("images")
+        .and_then(Value::as_array)
+        .is_some_and(|v| !v.is_empty())
+        || match &m["content"] {
+            Value::Array(parts) => parts.iter().any(image),
+            part => image(part),
+        }
 }
 
 /// 预算用满时每次「再给」加多少（照原型「再给 2万」）
@@ -114,6 +152,7 @@ impl Task {
         let id = self.asks.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
         self.asks.wait.lock().unwrap().insert(id, tx);
+        let _pending = PendingAsk(&self.asks, id);
         (self.emit)(ChatEvent::Budget {
             ask: id,
             kind: kind.into(),
@@ -121,16 +160,36 @@ impl Task {
             limit,
             more,
         });
-        let r = if self.cfg.pause_away {
-            rx.await.ok()
+        let limit = (!self.cfg.pause_away).then_some(Duration::from_secs(300));
+        Asks::receive(rx, limit).await
+    }
+
+    /// 返回 true 表示本轮带图请求经过一次明确确认，不能自动重试。
+    pub(super) async fn confirm_images(&self, m: &Model, msgs: &[Value]) -> Result<bool, String> {
+        if !m.vision || m.vision_known || !msgs.iter().any(has_image) {
+            return Ok(false);
+        }
+        self.image_check_started.store(true, Ordering::Relaxed);
+        if self.routine.is_some() {
+            return Err("定时任务不能确认模型的图片能力，本轮未发送".into());
+        }
+        // 只展示配置的模型标识和主机，不把图片、消息、接口路径或查询参数放进确认卡。
+        let host = crate::catalog::host_of(&m.base_url).unwrap_or_default();
+        let name = if m.name.is_empty() || m.name == m.model {
+            m.model.clone()
         } else {
-            tokio::time::timeout(Duration::from_secs(300), rx)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
+            format!("{} / {}", m.name, m.model)
         };
-        self.asks.wait.lock().unwrap().remove(&id);
-        r
+        let desc = format!(
+            "模型「{name}」（#{id} · {host}）是否支持图片尚不确定。本轮允许将上下文中的图片（含历史图片）发送给该模型吗？请求可能收费，拒绝将停止本轮。",
+            id = m.id
+        );
+        let a = self.ask("vision", IMAGE_KIND, &desc, "", true, true).await;
+        if a.allow && !a.always && a.edit.is_empty() && a.reason.is_empty() {
+            Ok(true)
+        } else {
+            Err("未确认发送图片，本轮已停止，未发送给该模型".into())
+        }
     }
 
     pub(super) async fn ask(
@@ -145,6 +204,7 @@ impl Task {
         let id = self.asks.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
         self.asks.wait.lock().unwrap().insert(id, tx);
+        let _pending = PendingAsk(&self.asks, id);
         (self.emit)(ChatEvent::Ask {
             ask: id,
             call: call.into(),
@@ -154,17 +214,10 @@ impl Task {
             hi,
             no_always,
         });
-        // 「离开电脑时暂停敏感操作」开着：一直等到回来确认；关着：5 分钟没确认就跳过
-        let r = if self.cfg.pause_away {
-            rx.await.ok()
-        } else {
-            tokio::time::timeout(Duration::from_secs(300), rx)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-        };
-        self.asks.wait.lock().unwrap().remove(&id);
-        r.unwrap_or(Answer {
+        // 工具按离开设置等待；图片（含后台自动共享）最多等 5 分钟，超时即停止。
+        let bounded = !self.cfg.pause_away || kind == IMAGE_KIND;
+        let limit = bounded.then_some(Duration::from_secs(300));
+        Asks::receive(rx, limit).await.unwrap_or(Answer {
             reason: "5 分钟没有确认，已跳过".into(),
             ..Answer::default()
         })

@@ -254,7 +254,11 @@ export function run(
       conv.busy = conv.stop = null;
       convs.delete(conv);
     }
-    for (const [ask, pending] of pendingCards) if (pending.conv === conv) pendingCards.delete(ask);
+    for (const [ask, pending] of pendingCards) {
+      if (pending.conv !== conv) continue;
+      pending.card.querySelectorAll("button,input").forEach((control) => (control.disabled = true));
+      pendingCards.delete(ask);
+    }
     if (st !== "done") for (const item of conv.queue) item.paused = true;
     renderQueue(conv);
     if (here()) {

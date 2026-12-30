@@ -114,6 +114,8 @@ pub struct Task {
     steps: AtomicU64,
     /// 这次任务里已经允许过的「工具 · 范围」（写文件、打开浏览器只问一次）
     allowed: Mutex<HashSet<String>>,
+    /// 已进入图片确认的任务不能再换备用模型（包括无界面、未发出 Ask 的情况）。
+    image_check_started: std::sync::atomic::AtomicBool,
     par: Semaphore,
     active_delegates: std::sync::atomic::AtomicUsize,
     seq: AtomicU64,
@@ -166,6 +168,7 @@ impl Task {
             has_usage: Default::default(),
             steps: AtomicU64::new(0),
             allowed: Mutex::new(HashSet::new()),
+            image_check_started: Default::default(),
             par: Semaphore::new(par),
             active_delegates: Default::default(),
             seq: AtomicU64::new(0),
@@ -193,6 +196,22 @@ impl Task {
     /// 这个 Agent 用哪个模型：自动省钱时优先用本地免费的，其次自己选的，再次默认
     fn model(&self, a: &Agent) -> Option<Model> {
         self.cfg.effective_model_for(a).cloned()
+    }
+
+    pub(crate) fn fallback_agent(&self, lead: &Agent) -> Option<Agent> {
+        if self.image_check_started.load(Ordering::Relaxed)
+            || self
+                .cfg
+                .effective_model_for(lead)
+                .is_some_and(|m| m.id == lead.fallback)
+            || !self.cfg.models.iter().any(|m| m.id == lead.fallback)
+        {
+            return None;
+        }
+        let mut backup = lead.clone();
+        backup.model = lead.fallback;
+        backup.auto = false;
+        Some(backup)
     }
 
     /// 让一个 Agent 跑完：请求模型 → 执行工具 → 再请求，直到它不再调用工具。
@@ -257,6 +276,8 @@ impl Task {
                 }
             }
             msgs = crate::prepare_messages(&prompt, m.vision, msgs);
+            // 后续工具只追加文字。同一轮、同一模型只问一次；不因兼容性错误重发图片。
+            let confirmed_images = self.confirm_images(&m, &msgs).await?;
             loop {
                 self.budget().await?;
                 if !self.routine_current() {
@@ -283,6 +304,7 @@ impl Task {
                     &m.model,
                     &msgs,
                     &extra,
+                    !confirmed_images,
                     |ev| {
                         if lead {
                             emit(ev)
@@ -293,7 +315,9 @@ impl Task {
                 let t = match r {
                     // 有的服务 / 模型不认 tools：去掉工具再问一次
                     Err(e)
-                        if !tools.is_empty() && (e.contains("tool") || e.contains("function")) =>
+                        if !confirmed_images
+                            && !tools.is_empty()
+                            && (e.contains("tool") || e.contains("function")) =>
                     {
                         no_tools = true;
                         continue;

@@ -201,10 +201,12 @@ export function askCard(el, ev, onDecision) {
     ask.focus({ preventScroll: true });
   };
   const [bOnce, bAlways, bNo, bMore] = row0.querySelectorAll("button");
-  bAlways.hidden = bAlways.disabled = ev.no_always === true;
+  const images = ev.kind === "发送图片";
+  bAlways.hidden = bAlways.disabled = images || ev.no_always === true;
+  bMore.hidden = bMore.disabled = images; // 图片只能按原样允许一次或拒绝，不能编辑。
   bOnce.addEventListener("click", () => fin(bOnce, { allow: true }));
   bAlways.addEventListener("click", () => {
-    if (!ev.no_always) fin(bAlways, { allow: true, always: true });
+    if (!images && !ev.no_always) fin(bAlways, { allow: true, always: true });
   });
   bNo.addEventListener("click", () => fin(bNo, { allow: false }));
   bMore.addEventListener("click", () => {
@@ -259,7 +261,7 @@ export function askCard(el, ev, onDecision) {
       rsOk.click();
     }
   });
-  if (el.isConnected) bOnce.focus({ preventScroll: true });
+  if (el.isConnected) (images ? bNo : bOnce).focus({ preventScroll: true });
   return c;
 }
 
