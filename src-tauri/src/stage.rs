@@ -387,7 +387,7 @@ pub async fn stage_hit(
     window: WebviewWindow,
     frame: Option<Frame>,
     strip: Option<[f64; 2]>,
-    bridge: Option<[f64; 8]>,
+    bridge: Option<[f64; 12]>,
 ) -> Result<bool, String> {
     #[cfg(not(windows))]
     let _ = bridge;

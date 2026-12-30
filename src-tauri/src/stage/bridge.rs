@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     Graphics::{
         Dwm::DwmFlush,
         Gdi::{
-            CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, RedrawWindow,
+            self, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, RedrawWindow,
             SelectObject, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS,
             RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW,
         },
@@ -28,8 +28,56 @@ use windows_sys::Win32::{
 // 主动截图和透镜排除期间不得创建临时层；反过来截图等临时层撤掉（不阻塞 UI 线程）。
 pub(crate) static EXCLUSION: Mutex<()> = Mutex::const_new(());
 
+// 同一个预乘 DIB 最多提交两次：单独显示和真球重绘后的合成帧。
+struct Surface {
+    dc: Gdi::HDC,
+    bmp: Gdi::HBITMAP,
+    prev: Gdi::HGDIOBJ,
+    dst: POINT,
+    size: SIZE,
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.prev.is_null() {
+                SelectObject(self.dc, self.prev);
+            }
+            DeleteDC(self.dc);
+            if !self.bmp.is_null() {
+                DeleteObject(self.bmp);
+            }
+        }
+    }
+}
+
+impl Surface {
+    fn show(&self, hwnd: HWND, alpha: u8) -> bool {
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: 1, // AC_SRC_ALPHA
+        };
+        unsafe {
+            UpdateLayeredWindow(
+                hwnd,
+                null_mut(),
+                &self.dst,
+                &self.size,
+                self.dc,
+                &POINT { x: 0, y: 0 },
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0
+        }
+    }
+}
+
 struct Layer {
     hwnd: HWND,
+    surface: Option<Surface>,
     id: usize,
     presented: Option<oneshot::Sender<()>>,
     _guard: MutexGuard<'static, ()>,
@@ -54,8 +102,12 @@ pub(super) fn release() {
 }
 
 // HWND 可能复用。旧计时器和上一次 DWM 回执都不能撤掉下一次交接的图层。
+fn is_current(id: usize) -> bool {
+    HELD.with_borrow(|slot| slot.as_ref().is_some_and(|layer| layer.id == id))
+}
+
 fn release_if_current(id: usize) {
-    if HELD.with_borrow(|slot| slot.as_ref().is_some_and(|layer| layer.id == id)) {
+    if is_current(id) {
         release();
     }
 }
@@ -65,25 +117,28 @@ extern "system" fn expire(_: HWND, _: u32, id: usize, _: u32) {
 }
 
 pub(super) fn present<R: Runtime>(w: WebviewWindow<R>) -> Option<oneshot::Receiver<()>> {
-    let (id, rx) = HELD.with_borrow_mut(|slot| {
+    let (id, hwnd, surface, rx) = HELD.with_borrow_mut(|slot| {
         let layer = slot.as_mut()?;
-        if layer.presented.is_some() {
-            return None;
-        }
+        let surface = layer.surface.take()?;
         let (tx, rx) = oneshot::channel();
         layer.presented = Some(tx);
-        Some((layer.id, rx))
+        Some((layer.id, layer.hwnd, surface, rx))
     })?;
     // SetWindowRgn 成功并不等于新内容已上屏。让 WebView 子窗先处理露出的区域，
     // 再等 DWM 合成这一批更新；等合成时 UI 线程仍可处理绘制、挪窗和兜底计时器。
     if let Ok(owner) = w.hwnd() {
-        unsafe {
+        let redrawn = unsafe {
             RedrawWindow(
                 owner.0 as HWND,
                 null(),
                 null_mut(),
                 RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
-            );
+            )
+        };
+        // 交接帧以真球为主，临时层仅留四分之一。重绘或更新失败仍保留原层到 DWM 回执。
+        // RedrawWindow 可重入，不能误更新已复用的 HWND。
+        if redrawn != 0 && is_current(id) {
+            surface.show(hwnd, 64);
         }
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -93,7 +148,7 @@ pub(super) fn present<R: Runtime>(w: WebviewWindow<R>) -> Option<oneshot::Receiv
     Some(rx)
 }
 
-// 透明、预乘 alpha 的 BGRA。内核只用深蓝纯色；眼睛随网页的睁眼 / 眯眼交叉淡入。
+// 透明、预乘 alpha 的 BGRA。内核只用深蓝纯色；网页只传目标眼形。
 fn paint(w: u32, h: u32, fade: f64, eyes: f64, arcs: f64) -> Option<Vec<u8>> {
     static GLASS: OnceLock<Option<RgbaImage>> = OnceLock::new();
     let glass = GLASS.get_or_init(|| {
@@ -116,7 +171,11 @@ fn paint(w: u32, h: u32, fade: f64, eyes: f64, arcs: f64) -> Option<Vec<u8>> {
         let dy = y + 3.0;
         let eye = (6.5 - (dx * dx + (dy.abs() - 8.0).max(0.0).powi(2)).sqrt()).clamp(0.0, 1.0);
         let arc = (2.4 - ((dx * dx + y * y).sqrt() - 8.0).abs()).clamp(0.0, 1.0);
-        let face = (eyes * eye + arcs * arc * (-y).clamp(0.0, 1.0)).min(1.0);
+        let face = if arcs > eyes {
+            arcs * arc * (-y).clamp(0.0, 1.0)
+        } else {
+            eyes * eye
+        };
         let channel = |v: u8, bg: f64, fg: f64| {
             let body = v as f64 * glass + bg * base;
             (body * (1.0 - face) + fg * face).round() as u8
@@ -132,9 +191,46 @@ fn paint(w: u32, h: u32, fade: f64, eyes: f64, arcs: f64) -> Option<Vec<u8>> {
     Some(img.into_raw())
 }
 
+// CSS .need 的暖白圆底和深蓝叹号。按屏幕坐标并入 DIB，不裁掉球面以外的部分。
+fn badge(pixels: Vec<u8>, dst: &mut POINT, size: &mut SIZE, [x, y, d, a]: [f64; 4]) -> Vec<u8> {
+    let r = d / 2.0;
+    let left = (x - r).floor() as i32;
+    let top = (y - r).floor() as i32;
+    let right = (x + r).ceil() as i32;
+    let bottom = (y + r).ceil() as i32;
+    let glass = RgbaImage::from_raw(size.cx as u32, size.cy as u32, pixels).unwrap();
+    size.cx = (dst.x + size.cx).max(right) - dst.x.min(left);
+    size.cy = (dst.y + size.cy).max(bottom) - dst.y.min(top);
+    let mut img = RgbaImage::new(size.cx as u32, size.cy as u32);
+    let dx = (dst.x - left).max(0);
+    let dy = (dst.y - top).max(0);
+    imageops::replace(&mut img, &glass, dx.into(), dy.into());
+    dst.x -= dx;
+    dst.y -= dy;
+    for j in top..bottom {
+        for i in left..right {
+            let u = i as f64 + 0.5 - x;
+            let v = j as f64 + 0.5 - y;
+            let alpha = a * (r + 0.5 - u.hypot(v)).clamp(0.0, 1.0);
+            let t = v / r;
+            let mark = (-0.52..0.15).contains(&t) || (0.29..0.52).contains(&t);
+            let color = if mark && u.abs() < r * 0.12 {
+                [64, 22, 26, 255]
+            } else {
+                [220, 241, 255, 255]
+            };
+            let px = img.get_pixel_mut((i - dst.x) as u32, (j - dst.y) as u32);
+            for (out, c) in px.0.iter_mut().zip(color) {
+                *out = (*out as f64 * (1.0 - alpha) + c as f64 * alpha).round() as u8;
+            }
+        }
+    }
+    img.into_raw()
+}
+
 pub(super) fn hold<R: Runtime>(
     w: &WebviewWindow<R>,
-    [left, top, side, width, height, fade, eyes, arcs]: [f64; 8],
+    ball: [f64; 12],
     scale: f64,
     p: PhysicalPosition<i32>,
 ) -> bool {
@@ -144,6 +240,7 @@ pub(super) fn hold<R: Runtime>(
     };
     let Ok(owner) = w.hwnd() else { return false };
     let owner = owner.0 as HWND;
+    let [left, top, side, width, height, fade, eyes, arcs, bx, by, d, a] = ball;
     let cx = (width * scale).round() as i32;
     let cy = (height * scale).round() as i32;
     if !(1..=768).contains(&cx)
@@ -162,9 +259,19 @@ pub(super) fn hold<R: Runtime>(
     let Some(pixels) = paint(cx as u32, cy as u32, fade, eyes, arcs) else {
         return false;
     };
-    let dst = POINT {
+    let mut dst = POINT {
         x: p.x + ((left + (side - width) / 2.0) * scale).round() as i32,
         y: p.y + ((top + (side - height) / 2.0) * scale).round() as i32,
+    };
+    let mut size = SIZE { cx, cy };
+    let in_ball = (0.0..=side).contains(&bx) && (0.0..=side).contains(&by);
+    let visible = a > 0.0 && valid(a) && (1.0..=32.0).contains(&d);
+    let pixels = if visible && in_ball && scale <= 8.0 {
+        let x = p.x as f64 + (left + bx) * scale;
+        let y = p.y as f64 + (top + by) * scale;
+        badge(pixels, &mut dst, &mut size, [x, y, d * scale, a])
+    } else {
+        pixels
     };
     // 所有 HWND 操作都在主窗口的 UI 线程。仅随主窗口置顶，不单独抢焦点。
     unsafe {
@@ -175,8 +282,8 @@ pub(super) fn hold<R: Runtime>(
             WS_POPUP,
             dst.x,
             dst.y,
-            cx,
-            cy,
+            size.cx,
+            size.cy,
             owner,
             null_mut(),
             null_mut(),
@@ -192,41 +299,27 @@ pub(super) fn hold<R: Runtime>(
         }
         let mut info: BITMAPINFO = std::mem::zeroed();
         info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        info.bmiHeader.biWidth = cx;
-        info.bmiHeader.biHeight = -cy;
+        info.bmiHeader.biWidth = size.cx;
+        info.bmiHeader.biHeight = -size.cy;
         info.bmiHeader.biPlanes = 1;
         info.bmiHeader.biBitCount = 32;
         let mut bits = null_mut();
         let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        let mut ok = false;
-        if !bmp.is_null() && !bits.is_null() {
-            // paint 生成的正是 cx × cy 个 32 位像素，DIB 行宽已按 DWORD 对齐。
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
-            let prev = SelectObject(dc, bmp);
-            let blend = BLENDFUNCTION {
-                BlendOp: 0,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: 1, // AC_SRC_ALPHA
-            };
-            ok = !prev.is_null()
-                && UpdateLayeredWindow(
-                    h,
-                    null_mut(),
-                    &dst,
-                    &SIZE { cx, cy },
-                    dc,
-                    &POINT { x: 0, y: 0 },
-                    0,
-                    &blend,
-                    ULW_ALPHA,
-                ) != 0;
-            SelectObject(dc, prev);
+        let mut surface = Surface {
+            dc,
+            bmp,
+            prev: null_mut(),
+            dst,
+            size,
+        };
+        if bmp.is_null() || bits.is_null() {
+            DestroyWindow(h);
+            return false;
         }
-        DeleteDC(dc);
-        if !bmp.is_null() {
-            DeleteObject(bmp);
-        }
+        // 预乘 BGRA，DIB 每行正好 size.cx × 4 字节。
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
+        surface.prev = SelectObject(dc, bmp);
+        let ok = !surface.prev.is_null() && surface.show(h, 255);
         let id = NEXT.with(|next| {
             let id = next.get();
             next.set(id.wrapping_add(1).max(1));
@@ -239,6 +332,7 @@ pub(super) fn hold<R: Runtime>(
         HELD.with_borrow_mut(|slot| {
             *slot = Some(Layer {
                 hwnd: h,
+                surface: Some(surface),
                 id,
                 presented: None,
                 _guard: guard,

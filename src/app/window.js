@@ -947,8 +947,26 @@ function sendRegion(top, bottom, hold = false) {
   if (hold) {
     const r = orb.getBoundingClientRect(),
       g = orb.querySelector(".glass").getBoundingClientRect(),
-      alpha = (part) => Number(getComputedStyle(orb.querySelector(part)).opacity);
-    bridge = [r.left, r.top, r.width, g.width, g.height, alpha(".ofade"), alpha(".eye"), alpha(".arc")];
+      need = orb.querySelector(".need").getBoundingClientRect(),
+      alpha = (part) => Number(getComputedStyle(orb.querySelector(part)).opacity),
+      // 读目标眼形，不把 CSS 交叉过渡中的两种透明度画成两副完整的眼睛。
+      arc = orb.matches(".opening, .s-done, .s-sleep, .happy") || !!orb.querySelector(".face.squint"),
+      eye = !arc && !orb.matches(".s-listen, .s-think, .s-work");
+    bridge = [
+      r.left,
+      r.top,
+      r.width,
+      g.width,
+      g.height,
+      alpha(".ofade"),
+      eye ? alpha(".face") : 0,
+      arc ? alpha(".face") : 0,
+      // 角标在漂浮 / 压扁的玻璃之外，位置和显隐都按实际 DOM，不随球面缩放。
+      need.left + need.width / 2 - r.left,
+      need.top + need.height / 2 - r.top,
+      need.width,
+      alpha(".need"),
+    ];
   }
   regionNext = { strip: [top, bottom], bridge };
   if (!regionBusy)
