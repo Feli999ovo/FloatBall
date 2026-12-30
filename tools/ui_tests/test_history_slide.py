@@ -60,12 +60,24 @@ async def test_history_slide_round_trip(orb_page):
     await rows.first.locator('.x').click()
     await pg.wait_for_function("document.querySelectorAll('#histList li').length === 29")
     check(await pg.evaluate('__mock.deletedConvs') == [101] and await pg.is_visible('#vHist'), '删除只作用于目标行')
+    await rows.first.locator('.x').press('Enter')
+    await pg.wait_for_function("document.querySelectorAll('#histList li').length === 28")
+    check(await pg.evaluate("__mock.deletedConvs.join() === '101,102' && !__mock.calls.includes('history_load')")
+          and await pg.is_visible('#vHist'), '删除按钮回车只删除该行，不触发载入')
     await rows.last.scroll_into_view_if_needed()
     check(await pg.locator('#histList').evaluate('el => el.scrollTop > 0'), '历史末项可以滚到')
     await rows.last.press('Enter')
     await pg.locator('#vHist').wait_for(state='hidden')
     check(await pg.inner_text('#msgs .m.user') == '历史问题29' and await pg.is_visible('#newBtn'),
           '键盘打开末项后恢复原对话区和操作栏')
+    check(await pg.evaluate("document.activeElement.id === 'histBtn' && S.conv.id === 130"),
+          '选行回车只载入目标对话，焦点回到历史入口')
+    await pg.keyboard.press('Enter')
+    await pg.locator('#vHist').wait_for()
+    await pg.keyboard.press('Enter')
+    await pg.locator('#vHist').wait_for(state='hidden')
+    check(await pg.evaluate("document.activeElement.id === 'histBtn' && S.conv.id === 130"),
+          '历史入口仍可用回车打开和返回原对话')
     assert not errors
 
 

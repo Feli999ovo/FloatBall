@@ -34,7 +34,10 @@ export async function loadHistory() {
     li.querySelector(".d").textContent = fmtTime(c.updated);
     li.onclick = () => openConv(c);
     li.onkeydown = (e) => {
-      if (e.key === "Enter") openConv(c);
+      if (e.target !== li || e.key !== "Enter") return;
+      // 选行后焦点回到历史入口，不能让同一次回车再激活它；删除按钮仍走原生点击。
+      e.preventDefault();
+      openConv(c);
     };
     li.querySelector(".x").onclick = async (e) => {
       e.stopPropagation();
