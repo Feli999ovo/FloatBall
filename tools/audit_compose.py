@@ -34,7 +34,8 @@ KEYS = {
     "s18": [("key", 0), ("key", 400), ("key", 1000), ("down", 250), ("up", 0), ("up", 600)],
     # 飞行：缩略图弧线飞 620ms → 小卡片吞进球心 450ms → 大口吞 800 → 消化打嗝 600 → 打开对话（点下后约 3 秒）
     "s18b": [("ask", t) for t in (0, 150, 300, 450, 620, 800, 1000, 1300, 1700, 2100, 2600, 3300)],
-    "s19": [("pick", 0), ("pick", 400), ("fold", 300), ("fold", 1200), ("fold", 2400), ("fold", 3300)],
+    # 共享计时从选中来源起，不从收稳起；5.2s / 6.7s 附近看眼位偏转及回正，不预判已发生。
+    "s19": [("up", 0), ("up", 400), ("collapsed", 0)] + [("up", t) for t in (4800, 5200, 5400, 5900, 6500, 6700, 6900, 7400, 8000)],
     "s20": [("enter", t) for t in (0, 200, 500, 1000, 2300)],
     "s21": [("enter", t) for t in (0, 200, 500, 1200, 2800)],
     "s22": [("dbl", t) for t in (0, 300, 700, 1200, 1700)],
@@ -58,6 +59,15 @@ MISSING = {
 
 
 def load(d):
+    if d and os.path.basename(d).startswith("s19_"):
+        try:
+            return load_frames(d)
+        except (OSError, ValueError, IndexError):
+            return None
+    return load_frames(d)
+
+
+def load_frames(d):
     if not d or not os.path.isfile(os.path.join(d, "frames.tsv")):
         return None
     rows = [l.split("\t") for l in open(os.path.join(d, "frames.tsv")).read().split("\n") if l.strip()]
@@ -112,6 +122,29 @@ def at(side, mark, off):
     return base + off
 
 
+def check_share(side):
+    """只核对动作与录帧覆盖；眼位变化仍须看原帧。"""
+    if not side or not side["ts"]:
+        return None, "未验：没有有效帧或标记"
+    ts, marks = side["ts"], side["marks"]
+    try:
+        with open(os.path.join(side["dir"], "meta.json"), encoding="utf-8-sig") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None, "未验：缺少有效的 meta.json"
+    if (not isinstance(meta, dict) or meta.get("error", True) or meta.get("region") != [256, 0, 768, 544]
+            or meta.get("frames") != len(ts) or not all(os.path.isfile(fpath(side["dir"], i)) for i in range(len(ts)))):
+        return None, "未验：动作失败、裁框不符或录帧缺失，见原始产物"
+    if (not all(m in marks for m in ("pick", "up", "collapsed")) or ts != sorted(ts)
+            or not ts[0] <= marks["pick"] < marks["up"] < marks["collapsed"] <= ts[-1] - 8000):
+        return None, "未验：缺少选择、松手、收稳时标或收稳后不足 8 秒"
+    for mark, off in KEYS["s19"]:
+        t = marks[mark] + off
+        if t - ts[bisect.bisect_right(ts, t) - 1] > 250:
+            return None, f"未验：{mark}+{off}ms 前 250ms 内没有实帧"
+    return side, ""
+
+
 def font(path, size):
     for p in [path, os.path.expanduser("~/.fonts/NotoSansSC.otf"), "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"]:
         if p and os.path.exists(p):
@@ -130,6 +163,8 @@ def main():
     os.makedirs(out, exist_ok=True)
     F, Fs = font(fp, 20), font(fp, 15)
     ids = sorted({os.path.basename(p) for p in glob.glob(os.path.join(pdir, "s*")) + glob.glob(os.path.join(wdir, "s*")) if os.path.isfile(os.path.join(p, "frames.tsv"))})
+    if "s19" in os.environ.get("AUDIT_ONLY", "").split(",") and "s19_共享屏幕弧" not in ids:
+        ids.append("s19_共享屏幕弧")   # 两侧都缺帧也列出未验
     only = [o for o in os.environ.get("AUDIT_ONLY", "").split(",") if o]
     for sid in ids:
         key = sid.split("_")[0]
@@ -147,14 +182,21 @@ def main():
                     print("未验", sid, sk, msg)
         else:
             ref, missing = P or Wn, {sk: MISSING[sk].get(key, "这一边没录到") for sk in MISSING}
-            if ref is None:
+            if key == "s19":
+                P, missing["proto"] = check_share(P)
+                Wn, missing["win"] = check_share(Wn)
+                ref = P or Wn
+                for sk, msg in missing.items():
+                    if msg:
+                        print(sid, sk, msg)
+            elif ref is None:
                 raise RuntimeError(f"{sid} 两侧都缺少录制帧索引")
         if ref:
             with Image.open(fpath(ref["dir"], 0)) as im:
                 w, h = im.size
         else:
             w, h = 1024, 768   # D2 两侧没有可读取的帧时的占位尺寸
-        k = 1 if w <= 480 else 0.5 if w >= 900 else 0.75   # 大区域缩小一点
+        k = 1 if w <= 480 or key == "s19" else 0.5 if w >= 900 else 0.75   # s19 保留原尺寸看约 3px 的眼位变化
         cw, ch = int(w * k), int(h * k)
         keys = KEYS.get(key, [("start", t) for t in (0, 500, 1000, 1500, 2000)])
         cols = len(keys); lab = 40; pad = 6
@@ -176,10 +218,12 @@ def main():
                 if key == "s29" and mk not in side["marks"]:
                     sheet.paste(placeholder(cw, ch, f"缺少动作：{mk}", Fs), (x, y))
                     continue
-                im, _ = frame_at(side, at(side, mk, off))
+                im, actual = frame_at(side, at(side, mk, off))
                 sheet.paste(im.resize((cw, ch), Image.Resampling.LANCZOS), (x, y))
                 miss = "" if mk in side["marks"] else "?"
                 d.text((x + 2, y + ch + 2), f"{mk}{'+' if off >= 0 else ''}{off}ms{miss}", font=Fs, fill=(200, 196, 210))
+                if key == "s19":
+                    d.text((x + 2, y + ch + 20), f"实帧距松手 {actual - side['marks']['up']:+d}ms", font=Fs, fill=(255, 241, 220))
                 if key == "s29" and mk in ("moreDown", "againDown"):
                     prefix = f"hit:{mk} "
                     hit = next((m[len(prefix):] for m in side["marks"] if m.startswith(prefix)), "未记录落点")
@@ -187,12 +231,16 @@ def main():
         sheet.save(os.path.join(out, f"cmp_{sid}.png"))
         if key in D2 and not (P or Wn):
             continue
+        if key == "s19" and not ref:
+            continue
         if os.environ.get("AUDIT_NOVIDEO"):
             print("ok", sid); continue
         # 并排动画：以第一个关键帧的动作为零点，前 300ms 到两边都结束
         mk0 = keys[0][0]
         t0p = at(P, mk0, -300) if P else 0; t0w = at(Wn, mk0, -300) if Wn else 0
         dur = max((P["ts"][-1] - t0p) if P else 0, (Wn["ts"][-1] - t0w) if Wn else 0)
+        if key == "s19" and P and Wn:   # 不用短侧的末帧补长另一侧多等的时间
+            dur = min(P["ts"][-1] - t0p, Wn["ts"][-1] - t0w)
         tmp = tempfile.mkdtemp()
         n = 0
         for i in range(0, max(1, dur), 50):

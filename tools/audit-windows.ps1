@@ -396,6 +396,7 @@ $BX = 922; $BY = 370
 # 录制区域：orb 小球周围；drag 包含拖动轨迹；wide 小球 + 展开后的胶囊卡片；full 整个屏幕
 $REG = @{
   orb  = @(704, 210, 320, 320)
+  share = @(256, 0, 768, 544)   # 共享控制胶囊：从屏幕上方中间到球左侧
   drag = @(544, 210, 480, 320)
   wide = @(384, 40, 640, 640)
   full = @(0, 0, $SW, $SH)
@@ -1124,13 +1125,55 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   Reset-App   # 截图留在输入框里，Esc 收不干净：重启，让共享弧在收起的小球上看
 
   if (Want 's19') {
+    # 共享控制是独立窗口，比收起的球大，不能用 MainRect / Ball / Fold 判断开合。
+    $shareMain = D2Window '悬浮球'
     TypeText '%+s'; Start-Sleep -Seconds 2; Shot 's19_共享来源选择'
-    $sr = MainRect
-    if ($sr -and $sr[2] -ge 300) {
-      $scale = $sr[2] / 364.0
-      Scene 's19_共享屏幕弧' '选「整个屏幕」开始共享：收起后球外的共享弧' 'orb' 30 3500 { M 'pick'; Click ($sr[0] + [int](102 * $scale)) ($sr[1] + [int](199 * $scale)); Start-Sleep -Milliseconds 600; M 'fold'; Fold }
-      Shot 's19_共享中'
-    } else { Note 's19' '共享来源选择器没有展开，跳过' }
+    Scene 's19_共享屏幕弧' '选「整个屏幕」：收起后共享控制、光弧与眼位' 'share' 30 8500 {
+      function ShareState {
+        $box = New-Object Audit.W+RECT
+        if ($shareMain -eq [IntPtr]::Zero -or (D2Window '悬浮球') -ne $shareMain -or
+            -not [Audit.W]::IsWindowVisible($shareMain) -or -not [Audit.W]::GetWindowRect($shareMain, [ref]$box)) {
+          throw '未验：悬浮球主窗已变化或不可见'
+        }
+        $width = $box.Right - $box.Left; $height = $box.Bottom - $box.Top
+        M "main:$shareMain ${width}x${height}"
+        # CI 1 倍像素，state.js：96 + 2×12 / 340 + 2×12。未知尺寸不发切换键。
+        if ($width -eq 120 -and $height -eq 120) {
+          if ($box.Left -lt $REG.share[0] -or $box.Top -lt $REG.share[1] -or
+              $box.Right -gt ($REG.share[0] + $REG.share[2]) -or $box.Bottom -gt ($REG.share[1] + $REG.share[3])) {
+            throw '未验：小球不在录制范围内'
+          }
+          return 'closed'
+        }
+        if ($width -eq 364 -and $height -ge 120) { return 'open' }
+        throw "未验：主窗尺寸异常 ${width}x${height}"
+      }
+      Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
+      try { $target = D2Target '悬浮球' '整个屏幕' 4000 -Prefix } catch { throw "未验：$($_.Exception.Message)" }
+      if ($target.hwnd -ne $shareMain -or (ShareState) -ne 'open') { throw '未验：共享来源不在原主窗' }
+      M 'pick'; D2Click $target 'up'; MoveTo 120 700
+      Start-Sleep -Milliseconds 1200   # 倒放约 600ms，先等自行收起，再看同一 HWND
+      $pill = D2Wait {
+        $h = D2Window '共享控制'
+        if ($h -ne [IntPtr]::Zero -and [Audit.W]::IsWindowVisible($h)) { return $h }
+      } '未验：未见共享控制窗口' 2000
+      $state = ShareState
+      Start-Sleep -Milliseconds 200
+      if ($state -eq 'open' -and (ShareState) -eq 'open') {
+        M 'fold'; TypeText '% '; Start-Sleep -Milliseconds 1200
+      }
+      if ((ShareState) -ne 'closed') { throw '未验：主窗没有收起' }
+      Start-Sleep -Milliseconds 300
+      if ((ShareState) -ne 'closed') { throw '未验：主窗没有收稳' }
+      $box = New-Object Audit.W+RECT
+      if ((D2Window '共享控制') -ne $pill -or -not [Audit.W]::IsWindowVisible($pill) -or
+          -not [Audit.W]::GetWindowRect($pill, [ref]$box) -or $box.Left -lt $REG.share[0] -or $box.Top -lt $REG.share[1] -or
+          $box.Right -gt ($REG.share[0] + $REG.share[2]) -or $box.Bottom -gt ($REG.share[1] + $REG.share[3])) {
+        throw '未验：共享控制窗口不可见或不在录制范围内'
+      }
+      M 'collapsed'   # 确认收稳，不是松手、按键或瞥眼的起点
+    }
+    Shot 's19_共享中'
     TypeText '%+s'; Start-Sleep -Milliseconds 400; Reset-App
   }
 
