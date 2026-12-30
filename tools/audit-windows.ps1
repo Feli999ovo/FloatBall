@@ -64,6 +64,19 @@ public static class W {
   }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  // 按本次启动的 PID 查找同名窗口，包括预建后尚未显示的窗口。
+  public static IntPtr NamedWindow(uint pid, string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows(delegate (IntPtr h, IntPtr l) {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p != pid) return true;
+      var t = new StringBuilder(256); GetWindowTextW(h, t, 256);
+      if (t.ToString() != title) return true;
+      found = h; return false;
+    }, IntPtr.Zero);
+    return found;
+  }
   // 关掉桌面上所有可见的系统提示框（类名 #32770），返回它们的标题
   public static string CloseDialogs() {
     var names = new List<string>();
@@ -78,8 +91,123 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
   // 屏幕上这一点的鼠标落到哪个进程的窗口（看 SetWindowRgn 让出来的透明区是不是真的穿透到后面）
+  public static IntPtr RootAt(int x, int y) {
+    return GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
+  }
+  [DllImport("user32.dll", ExactSpelling = true)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr wp, IntPtr lp, uint flags, uint timeout, out IntPtr result);
+  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern int GetMenuStringW(IntPtr menu, uint item, StringBuilder text, int size, uint flags);
+  [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr menu, int item);
+  [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint item, out RECT r);
+  // 只读当前 FloatBall 的系统弹出菜单；按文本匹配并取真实菜单项矩形，操作仍由 D2Click 完成。
+  public static int[] NativePopupItem(IntPtr popup, uint expectedPid, string name) {
+    uint pid;
+    if (expectedPid == 0 || popup == IntPtr.Zero || !IsWindowVisible(popup)) return null;
+    GetWindowThreadProcessId(popup, out pid);
+    var cls = new StringBuilder(32);
+    if (pid != expectedPid || GetClassNameW(popup, cls, cls.Capacity) == 0 || cls.ToString() != "#32768") return null;
+    const uint getMenuHandle = 0x01E1, byPosition = 0x0400;
+    IntPtr menu;
+    // MN_GETHMENU 只查询 HMENU；限制等待，不投递或执行菜单命令。
+    if (SendMessageTimeoutW(popup, getMenuHandle, IntPtr.Zero, IntPtr.Zero, 3, 200, out menu) == IntPtr.Zero || menu == IntPtr.Zero) return null;
+    int count = GetMenuItemCount(menu), match = -1;
+    var text = new StringBuilder(128);
+    for (int i = 0; i < count; i++) {
+      text.Clear();
+      if (GetMenuStringW(menu, (uint)i, text, text.Capacity, byPosition) == 0 || text.ToString() != name) continue;
+      if (match != -1) return null;
+      match = i;
+    }
+    if (match == -1 || GetSubMenu(menu, match) != IntPtr.Zero) return null;
+    uint state = GetMenuState(menu, (uint)match, byPosition);
+    const uint unavailable = 0x0800 | 0x0010 | 0x0003; // 分隔条、弹出子菜单、禁用或灰显
+    RECT r;
+    if (state == uint.MaxValue || (state & unavailable) != 0 || !GetMenuItemRect(IntPtr.Zero, menu, (uint)match, out r) ||
+        r.Right <= r.Left || r.Bottom <= r.Top) return null;
+    int x = r.Left + (r.Right - r.Left) / 2, y = r.Top + (r.Bottom - r.Top) / 2;
+    return RootAt(x, y) == popup ? new int[] { x, y } : null;
+  }
+  // 只给 s30：上一轮 Server 2025 的 1024x768 / 48px 浅色底栏。先核对屏幕、任务栏归属和小块像素里的上尖角，不能盲点坐标。
+  public static int[] VerifiedTrayChevron(IntPtr bar, int sw, int sh) {
+    RECT r;
+    if (sw != 1024 || sh != 768 || bar == IntPtr.Zero || !GetWindowRect(bar, out r) ||
+        r.Left != 0 || r.Top != 720 || r.Right != sw || r.Bottom != sh) return null;
+    int x = r.Right - 218, y = r.Top + 24;
+    if (RootAt(x, y) != bar) return null;
+    using (var b = new Bitmap(20, 16)) {
+      using (var g = Graphics.FromImage(b)) g.CopyFromScreen(x - 10, y - 8, 0, 0, b.Size);
+      return LooksLikeTrayChevron(b) ? new int[] { x, y } : null;
+    }
+  }
+  // 逐行确认两边向外发散、正下方为空、背景浅色。不留额外截图。
+  static bool LooksLikeTrayChevron(Bitmap b) {
+    for (int i = 0; i < 5; i++) {
+      if (b.GetPixel(2, 5 + i).GetBrightness() < .70 || b.GetPixel(17, 5 + i).GetBrightness() < .70) return false;
+    }
+    for (int i = 0; i < 4; i++) {
+      int d = 1 + i, row = 6 + i;
+      if (b.GetPixel(10 - d, row).GetBrightness() > .43 || b.GetPixel(9 + d, row).GetBrightness() > .43) return false;
+    }
+    return b.GetPixel(9, 8).GetBrightness() >= .70 && b.GetPixel(10, 9).GetBrightness() >= .70 &&
+           b.GetPixel(10, 11).GetBrightness() >= .70;
+  }
+  // Server 2025 s30 录帧中的折叠窗位于箭头正上方。仅在独立的同 PID Shell 弹窗内匹配项目自有图标，排列顺序可变。
+  public static int[] VerifiedTrayOverflowIcon(IntPtr bar, int sw, int sh, int arrowX, string iconPath, out IntPtr owner) {
+    owner = IntPtr.Zero;
+    RECT task, pop;
+    if (sw != 1024 || sh != 768 || !GetWindowRect(bar, out task) || task.Left != 0 || task.Top != 720 ||
+        task.Right != sw || task.Bottom != sh || Math.Abs(arrowX - (task.Right - 218)) > 8) return null;
+    int cx = task.Right - 218, cy = task.Top - 37;
+    var h = RootAt(cx, cy);
+    uint popupPid, shellPid;
+    if (h == IntPtr.Zero || h == bar || !IsWindowVisible(h) || !GetWindowRect(h, out pop)) return null;
+    GetWindowThreadProcessId(h, out popupPid); GetWindowThreadProcessId(bar, out shellPid);
+    if (shellPid == 0 || shellPid != popupPid || pop.Right - pop.Left > 200 || pop.Bottom - pop.Top > 100) return null;
+    int left = cx - 56, top = cy - 13, width = 112, height = 26;
+    if (left < pop.Left || top < pop.Top || left + width > pop.Right || top + height > pop.Bottom ||
+        RootAt(left, top) != h || RootAt(left + width - 1, top + height - 1) != h) return null;
+    using (var screenshot = new Bitmap(width, height))
+    using (var icon = new Bitmap(iconPath)) {
+      using (var g = Graphics.FromImage(screenshot)) g.CopyFromScreen(left, top, 0, 0, screenshot.Size);
+      var hit = MatchTrayIcon(screenshot, icon);
+      if (hit == null || RootAt(left + hit[0], top + hit[1]) != h) return null;
+      owner = h;
+      return new int[] { left + hit[0], top + hit[1] };
+    }
+  }
+  static int[] MatchTrayIcon(Bitmap screenshot, Bitmap icon) {
+    const int size = 16;
+    var pixels = new List<int[]>();
+    using (var scaled = new Bitmap(size, size)) {
+      using (var g = Graphics.FromImage(scaled)) {
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+        g.DrawImage(icon, new Rectangle(0, 0, size, size));
+      }
+      for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
+        var c = scaled.GetPixel(x, y);
+        if (c.A >= 224) pixels.Add(new int[] { x, y, c.R, c.G, c.B });
+      }
+    }
+    if (pixels.Count < 150) return null;
+    int[] hit = null;
+    int maxError = pixels.Count * 3 * 24; // 平均每色道误差；留缩放/压缩余量，不接受第二处候选
+    for (int y = 0; y <= screenshot.Height - size; y++) for (int x = 0; x <= screenshot.Width - size; x++) {
+      int sum = 0;
+      foreach (var p in pixels) {
+        var c = screenshot.GetPixel(x + p[0], y + p[1]);
+        sum += Math.Abs(c.R - p[2]) + Math.Abs(c.G - p[3]) + Math.Abs(c.B - p[4]);
+        if (sum > maxError) break;
+      }
+      if (sum > maxError) continue;
+      if (hit != null) return null;
+      hit = new int[] { x + size / 2, y + size / 2 };
+    }
+    return hit;
+  }
   public static uint PidAt(int x, int y) {
-    var h = GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
+    var h = RootAt(x, y);
     uint pid = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid); return pid;
   }
   // s29，云桌面 100%：标题按钮 34px、间距 4px，18px SVG 三点中心距 4.875px。
@@ -104,6 +232,87 @@ public static class W {
     var l = WindowsOf(pid);
     return l.Count > 0 ? (IntPtr)l[0][4] : IntPtr.Zero;
   }
+  [StructLayout(LayoutKind.Sequential)] struct WINDOWINFO {
+    public uint size; public RECT window, client;
+    public uint style, exStyle, status, borderX, borderY;
+    public ushort type, version;
+  }
+  [DllImport("user32.dll")] static extern bool GetWindowInfo(IntPtr h, ref WINDOWINFO info);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, uint attr, out RECT r, int size);
+  [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr h, IntPtr region);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
+  [DllImport("gdi32.dll")] static extern int GetRgnBox(IntPtr region, out RECT box);
+  [DllImport("gdi32.dll")] static extern bool PtInRegion(IntPtr region, int x, int y);
+  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+  [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
+  static readonly string[] roles = { "main", "skills", "settings" };
+  static readonly string[] titles = { "悬浮球", "技能库", "悬浮球设置" };
+  const string Unknown = "unknown";
+  const int WhiteX = 800, WhiteY = 23;
+  static string Hex(long n) { return "0x" + n.ToString("X"); }
+  static string Bit(bool yes) { return yes ? "1" : "0"; }
+  static string Box(RECT r) { return string.Format("{0},{1},{2},{3}", r.Left, r.Top, r.Right, r.Bottom); }
+  static bool Contains(RECT r) { return WhiteX >= r.Left && WhiteX < r.Right && WhiteY >= r.Top && WhiteY < r.Bottom; }
+  static readonly int RectSize = Marshal.SizeOf(typeof(RECT));
+  static readonly uint InfoSize = (uint)Marshal.SizeOf(typeof(WINDOWINFO));
+  public const string WindowHeader = "frame\tms\tprobe_ms\trole\thwnd\tpid\tvisible\tforeground\tstyle\tex_style\twindow_ltrb_screen\tclient_ltrb_screen\tdwm_ltrb_screen\tregion_kind\tregion_ltrb_local\twindow_contains_800_23\tclient_contains_800_23\tdwm_contains_800_23\tregion_contains_800_23\tdisplay_affinity";
+  static string[] WindowFields(IntPtr h, uint expectedPid, IntPtr foreground) {
+    var f = new string[16];
+    for (int i = 0; i < f.Length; i++) f[i] = Unknown;
+    uint pid;
+    if (h == IntPtr.Zero || expectedPid == 0 || GetWindowThreadProcessId(h, out pid) == 0 || pid != expectedPid) return f;
+    f[0] = Hex(h.ToInt64()); f[1] = pid.ToString();
+    f[2] = Bit(IsWindowVisible(h)); if (foreground != IntPtr.Zero) f[3] = Bit(h == foreground);
+    var info = new WINDOWINFO { size = InfoSize };
+    bool haveInfo = GetWindowInfo(h, ref info);
+    if (haveInfo) {
+      f[4] = Hex(info.style); f[5] = Hex(info.exStyle);
+      f[6] = Box(info.window); f[7] = Box(info.client);
+      f[11] = Bit(Contains(info.window)); f[12] = Bit(Contains(info.client));
+    }
+    RECT rect;
+    if (DwmGetWindowAttribute(h, 9, out rect, RectSize) == 0) { // DWMWA_EXTENDED_FRAME_BOUNDS
+      f[8] = Box(rect); f[13] = Bit(Contains(rect));
+    }
+    IntPtr region = CreateRectRgn(0, 0, 0, 0);
+    if (region != IntPtr.Zero) {
+      try {
+        int kind = GetWindowRgn(h, region); // ERROR 无法区分无自定义区域和查询失败，记 unknown
+        if (kind > 0) {
+          f[9] = kind.ToString(); // NULLREGION=1, SIMPLEREGION=2, COMPLEXREGION=3
+          if (GetRgnBox(region, out rect) != 0) f[10] = Box(rect);
+          if (haveInfo) f[14] = Bit(PtInRegion(region, WhiteX - info.window.Left, WhiteY - info.window.Top));
+        }
+      } finally { DeleteObject(region); }
+    }
+    uint affinity;
+    if (GetWindowDisplayAffinity(h, out affinity)) f[15] = Hex(affinity);
+    return f;
+  }
+  // 先按启动 PID 过滤，才读目标标题及窗口数据；前台只比较句柄，不采集其它窗口的信息。
+  public static string WindowFrame(uint pid, int frame, long ms, long probeMs) {
+    var matches = new List<IntPtr>[] { new List<IntPtr>(), new List<IntPtr>(), new List<IntPtr>() };
+    IntPtr foreground = IntPtr.Zero;
+    if (pid != 0) {
+      foreground = GetForegroundWindow();
+      EnumWindows(delegate (IntPtr h, IntPtr l) {
+        uint owner;
+        if (GetWindowThreadProcessId(h, out owner) == 0 || owner != pid) return true;
+        var title = new StringBuilder(128);
+        if (GetWindowTextW(h, title, title.Capacity) > 0) {
+          int index = Array.IndexOf(titles, title.ToString());
+          if (index >= 0) matches[index].Add(h);
+        }
+        return true;
+      }, IntPtr.Zero);
+    }
+    var rows = new StringBuilder();
+    for (int i = 0; i < roles.Length; i++) {
+      if (matches[i].Count == 0) matches[i].Add(IntPtr.Zero);
+      foreach (IntPtr h in matches[i]) rows.AppendFormat("{0}\t{1}\t{2}\t{3}\t{4}\n", frame, ms, probeMs, roles[i], string.Join("\t", WindowFields(h, pid, foreground)));
+    }
+    return rows.ToString();
+  }
 }
 // 后台线程按固定帧率截一块屏幕（含鼠标指针），帧先放内存，停下后再存 PNG，免得存盘拖慢帧率
 public class Rec {
@@ -115,8 +324,12 @@ public class Rec {
   public List<long> Ts = new List<long>();
   public List<int[]> Cur = new List<int[]>();
   public List<string> Marks = new List<string>();
-  public void Start(int x, int y, int w, int h, int fps) {
+  bool watchWindows;
+  uint watchPid;
+  readonly StringBuilder windowRows = new StringBuilder();
+  public void Start(int x, int y, int w, int h, int fps, bool sampleWindows, uint pid) {
     X = x; Y = y; Wd = w; Ht = h; Fps = fps;
+    watchWindows = sampleWindows; watchPid = pid; windowRows.Clear();
     foreach (var b in F) b.Dispose();
     F.Clear(); Ts.Clear(); Cur.Clear(); Marks.Clear();
     Sw.Restart(); run = true;
@@ -133,6 +346,7 @@ public class Rec {
         try { g.CopyFromScreen(X, Y, 0, 0, new Size(Wd, Ht)); } catch (Exception) { }
         if (W.GetCursorInfo(ref ci) && ci.flags == 1) { IntPtr hdc = g.GetHdc(); W.DrawIcon(hdc, ci.pt.X - X, ci.pt.Y - Y, ci.hCursor); g.ReleaseHdc(hdc); }
       }
+      if (watchWindows) windowRows.Append(W.WindowFrame(watchPid, F.Count, t, Sw.ElapsedMilliseconds));
       lock (F) { F.Add(b); Ts.Add(t); Cur.Add(new int[] { ci.pt.X, ci.pt.Y }); }
       next += iv;
       long d = next - Sw.ElapsedMilliseconds;
@@ -153,6 +367,7 @@ public class Rec {
     }
     File.WriteAllText(Path.Combine(dir, "frames.tsv"), sb.ToString());
     File.WriteAllText(Path.Combine(dir, "marks.tsv"), string.Join("\n", Marks.ToArray()) + "\n", new UTF8Encoding(false));
+    if (watchWindows) File.WriteAllText(Path.Combine(dir, "windows.tsv"), W.WindowHeader + "\n" + windowRows.ToString());
     int n = F.Count;
     foreach (var b in F) b.Dispose();
     F.Clear();
@@ -387,7 +602,8 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
   Log "场景 $id $title 开始"
   $dlg = [Audit.W]::CloseDialogs(); if ($dlg) { Log "关掉了提示框：$dlg"; Start-Sleep -Milliseconds 300 }
   $r = $REG[$region]
-  $rec.Start($r[0], $r[1], $r[2], $r[3], $fps)
+  $watchWindows = $id -match '^s(26|28)_'
+  $rec.Start($r[0], $r[1], $r[2], $r[3], $fps, $watchWindows, [uint32]$script:appPid)
   Start-Sleep -Milliseconds 300
   $rec.Mark('start')
   $err = $null
@@ -403,6 +619,270 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
   Log ("场景 {0} 录了 {1} 帧 / {2} 毫秒（{3:n1} 帧/秒）" -f $id, $n, $dur, ($n * 1000.0 / [Math]::Max(1, $dur)))
 }
 function M([string]$s) { $rec.Mark($s) }
+
+# ── D2 技能库补录：用真控件定位，只用鼠标和键盘激活 ──
+function D2Window([string]$title) { [Audit.W]::NamedWindow([uint32]$script:appPid, $title) }
+function D2Wait([scriptblock]$probe, [string]$missing, [int]$ms = 5000) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $value = & $probe
+    if ($value) { return $value }
+    Start-Sleep -Milliseconds 100
+  } while ($clock.ElapsedMilliseconds -lt $ms)
+  throw $missing
+}
+function D2Target([string]$title, [string]$name, [int]$ms = 5000, [switch]$Scroll, [switch]$Prefix) {
+  $condition = if ($Prefix) {
+    New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  } else {
+    New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+  }
+  D2Wait {
+    $hw = D2Window $title
+    if ($hw -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($hw)) { return }
+    try {
+      $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+      foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+        if ($Prefix -and -not $el.Current.Name.StartsWith($name)) { continue }
+        if (-not $el.Current.IsEnabled) { continue }
+        $pt = New-Object System.Windows.Point
+        if (-not $el.Current.IsOffscreen -and $el.TryGetClickablePoint([ref]$pt)) {
+          $x = [int]$pt.X; $y = [int]$pt.Y
+          if ([Audit.W]::RootAt($x, $y) -eq $hw) { return @{ x = $x; y = $y; hwnd = $hw } }
+        }
+        $r = $el.Current.BoundingRectangle
+        if (-not $el.Current.IsOffscreen -and -not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1) {
+          $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+          if ([Audit.W]::RootAt($x, $y) -eq $hw) { return @{ x = $x; y = $y; hwnd = $hw } }
+        }
+        if ($Scroll) {
+          $pattern = $null
+          if ($el.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) { $pattern.ScrollIntoView() }
+          else { $el.SetFocus() }   # 只用无障碍导航滚到控件，不调用可绕过命中的 InvokePattern
+          return   # 下一次重取边界
+        }
+      }
+    } catch [System.Windows.Automation.ElementNotAvailableException] { }
+  } "窗口「$title」内未找到可点的控件「$name」" $ms
+}
+function D2Click($point, [string]$mark = '') {
+  MoveTo $point.x $point.y; Start-Sleep -Milliseconds 120
+  if ([Audit.W]::RootAt($point.x, $point.y) -ne $point.hwnd) { throw '目标控件被遮住或窗口已变化' }
+  LDown; Start-Sleep -Milliseconds 90
+  if ($mark) { M $mark }
+  LUp
+}
+function D2Menu { RClick $BX $BY; Start-Sleep -Milliseconds 500 }
+function D2SettingsSkill([int]$ms = 5000) {
+  D2Click (D2Target '悬浮球设置' 'Agents' $ms)
+  D2Click (D2Target '悬浮球设置' '编辑 主控' $ms -Scroll)
+  D2Target '悬浮球设置' '技能库 ›' $ms -Scroll
+}
+# Explorer 的按钮与 FloatBall 自己的 HWND 不同，必须在通知区域 / 折叠窗 UIA 子树里找到真落点。
+function D2TrayPoint([IntPtr]$root, [string[]]$names, [string[]]$ids = @(), [switch]$NotificationOnly) {
+  if ($root -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($root)) { return }
+  try {
+    $desktop = [System.Windows.Automation.AutomationElement]::RootElement
+    $handleCondition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NativeWindowHandleProperty, $root.ToInt32())
+    $window = $desktop.FindFirst([System.Windows.Automation.TreeScope]::Children, $handleCondition)
+    if (-not $window) { $window = [System.Windows.Automation.AutomationElement]::FromHandle($root) }
+    if (-not $window) { return }
+    $conditions = @(
+      foreach ($name in $names) { New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name) }
+      foreach ($id in $ids) { New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id) }
+    )
+    $condition = if ($conditions.Count -eq 1) { $conditions[0] } else { [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions) }
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+      $state = $el.Current
+      if (-not $state.IsEnabled -or $state.IsOffscreen) { continue }
+      if ($state.ControlType.ProgrammaticName -in 'ControlType.Text', 'ControlType.ToolTip', 'ControlType.Window') { continue }
+      if ($NotificationOnly) {
+        $inTray = $false
+        for ($node = $el; $node -and -not $node.Equals($window); $node = $walker.GetParent($node)) {
+          $cur = $node.Current
+          if ($cur.ClassName -match 'TrayNotifyWnd|SystemTray' -or $cur.AutomationId -match '^SystemTray|^NotifyIcon' -or $cur.Name -in 'Notification Area', 'User Promoted Notification Area', 'System tray', '通知区域', '系统托盘') { $inTray = $true; break }
+        }
+        if (-not $inTray) { continue }
+      }
+      $pt = New-Object System.Windows.Point
+      if (-not $el.TryGetClickablePoint([ref]$pt)) {
+        $r = $state.BoundingRectangle
+        if ($r.IsEmpty -or $r.Width -lt 1 -or $r.Height -lt 1) { continue }
+        $pt = New-Object System.Windows.Point(($r.X + $r.Width / 2), ($r.Y + $r.Height / 2))
+        # 代理没给可点坐标时，还须 UIA 命中原控件，不能仅凭窗口范围或固定坐标点。
+        $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+        while ($hit -and -not $hit.Equals($window) -and -not $hit.Equals($el)) { $hit = $walker.GetParent($hit) }
+        if (-not $hit -or -not $hit.Equals($el)) { continue }
+      }
+      $x = [int]$pt.X; $y = [int]$pt.Y
+      if ([Audit.W]::RootAt($x, $y) -eq $root) { return @{ x = $x; y = $y; hwnd = $root; name = $state.Name; automationId = $state.AutomationId } }
+    }
+  } catch [System.Windows.Automation.ElementNotAvailableException] { }
+    catch [System.Runtime.InteropServices.COMException] { Log ('s30 UIA 提供端错误：' + $_.Exception.Message) }
+}
+function D2TrayStart {
+  # PowerShell 会把 $null 转成空字符串；FindWindowW 需要真正的 NULL 来忽略标题。
+  $bar = [Audit.W]::FindWindowW('Shell_TrayWnd', [NullString]::Value)
+  if ($bar -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($bar)) { throw '未验托盘：没有可见的 Shell_TrayWnd；设置路径独立看 s26' }
+  $icon = D2TrayPoint $bar @('悬浮球') -NotificationOnly
+  if (-not $icon) {
+    $chevron = D2TrayPoint $bar @('Show hidden icons', '显示隐藏的图标', '显示隐藏图标') @('SystemTrayIconOverflowButton', 'NotifyItemIconOverflowButton', 'SystemTray.ChevronIcon', 'ChevronIcon')
+    if ($chevron) {
+      Note 's30' ("通知区域折叠按钮 UIA「{0}」，AutomationId={1}，坐标 {2},{3}" -f $chevron.name, $chevron.automationId, $chevron.x, $chevron.y)
+    } else {
+      $xy = [Audit.W]::VerifiedTrayChevron($bar, $SW, $SH)
+      if (-not $xy) { throw '未验托盘：UIA 没找到折叠按钮，且未匹配已核实的任务栏范围、归属与箭头图形；设置路径独立看 s26' }
+      $chevron = @{ x = $xy[0]; y = $xy[1]; hwnd = $bar }
+      Note 's30' ("折叠按钮由 Server 2025 任务栏范围、HWND 归属及上尖角像素确认，坐标 {0},{1}" -f $xy[0], $xy[1])
+    }
+    D2Click $chevron 'tray_overflow'
+    $trayPng = Join-Path $PSScriptRoot '..\src-tauri\icons\tray.png'  # 与 Windows 产品 TrayIconBuilder 使用同一素材
+    # D2Wait 每次以子作用域调用探针，相邻探针间隔至少 100 ms；用同一对象保存上次取样。
+    $traySample = @{ last = $null }
+    $icon = D2Wait {
+      foreach ($class in 'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland') {
+        $hit = D2TrayPoint ([Audit.W]::FindWindowW($class, [NullString]::Value)) @('悬浮球')
+        if ($hit) { return $hit }
+      }
+      if ($env:GITHUB_ACTIONS -eq 'true' -and (Test-Path -LiteralPath $trayPng -PathType Leaf)) {
+        $owner = [IntPtr]::Zero
+        $xy = [Audit.W]::VerifiedTrayOverflowIcon($bar, $SW, $SH, $chevron.x, $trayPng, [ref]$owner)
+        if ($xy) {
+          $previous = $traySample.last
+          $traySample.last = @{ x = $xy[0]; y = $xy[1]; hwnd = $owner; pixels = $true }
+          if ($previous -and $previous.hwnd -eq $owner -and $previous.x -eq $xy[0] -and $previous.y -eq $xy[1]) {
+            return $traySample.last
+          }
+          return
+        }
+      }
+      $traySample.last = $null
+    } '未验托盘：折叠区 UIA 没找到「悬浮球」，同属 Shell 的折叠窗内也未连续两次唯一匹配同一图标落点；设置路径独立看 s26' 1800
+  }
+  if ($icon.pixels) {
+    Note 's30' ("托盘图标匹配项目 tray.png，坐标 {0},{1}，折叠窗 HWND={2}" -f $icon.x, $icon.y, $icon.hwnd)
+  } else {
+    Note 's30' ("托盘 UIA 图标「{0}」，AutomationId={1}，坐标 {2},{3}" -f $icon.name, $icon.automationId, $icon.x, $icon.y)
+  }
+  if ([Audit.W]::IsWindowVisible((D2Window '悬浮球设置'))) { throw '未验托盘：打开菜单前设置窗口已经可见' }
+  MoveTo $icon.x $icon.y; Start-Sleep -Milliseconds 150
+  if ($icon.pixels) {
+    $owner = [IntPtr]::Zero
+    $again = [Audit.W]::VerifiedTrayOverflowIcon($bar, $SW, $SH, $chevron.x, $trayPng, [ref]$owner)
+    if (-not $again -or $owner -ne $icon.hwnd -or $again[0] -ne $icon.x -or $again[1] -ne $icon.y) { throw '未验托盘：移动到折叠框后，项目图标像素未在同一落点再次匹配' }
+  }
+  if ([Audit.W]::RootAt($icon.x, $icon.y) -ne $icon.hwnd) { throw '未验托盘：图标被遮挡或位置已变化' }
+  [Audit.W]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90
+  M 'tray_icon'; [Audit.W]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+  $setting = D2Wait {
+    $point = $null
+    foreach ($row in (Wins)) {
+      $menu = [IntPtr]$row[4]
+      $xy = [Audit.W]::NativePopupItem($menu, [uint32]$script:appPid, '设置')
+      if (-not $xy) { continue }
+      if ($point) { return }   # 多个弹出窗均命中，不点击
+      $point = @{ x = $xy[0]; y = $xy[1]; hwnd = $menu }
+    }
+    $point
+  } '未验托盘：当前 FloatBall 的原生弹出菜单没有唯一、可用且落点可核对的「设置」；设置路径独立看 s26' 1800
+  Note 's30' ("托盘原生菜单「设置」PID={0}，HWND={1}，菜单项矩形中心 {2},{3}" -f $script:appPid, $setting.hwnd, $setting.x, $setting.y)
+  D2Click $setting 'tray_settings'
+  [void](D2Target '悬浮球设置' 'Agents' 3500)
+  M 'settings_visible'
+  D2SettingsSkill 3000
+}
+function Stop-D2App {
+  if ($script:appPid -and $script:proc -and -not $script:proc.HasExited) {
+    Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue
+    [void]$script:proc.WaitForExit(5000)
+  }
+  $script:appPid = 0
+}
+function D2Audits {
+  # 补录只接受指定前缀的调度，避免把全量旧审计的产物再撑大。
+  if (-not $Only -or -not ((Want 's25') -or (Want 's26') -or (Want 's27') -or (Want 's28') -or (Want 's30'))) { return }
+  Note 'd2_tray_gap' '没有托盘 → 技能库直达：src-tauri/src/commands/window.rs 的 build_menu(for_tray) 不含技能，只有设置可间接进入；原型 design-reference/index.html 的 #hzDrop 也无技能项。未用小球右键冒充托盘。'
+  Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
+  if ($script:appPid) { Stop-App }
+  $saveName = 'D2 Audit Skill'
+  $runs = @(
+    @{ id = 's25_技能库预建与Esc关闭'; title = '小球右键 → 技能 → 开窗稳态 → Esc 关闭'; prep = {
+        D2Menu; D2Target '悬浮球菜单' '技能'
+      } },
+    @{ id = 's26_设置入口开技能库'; title = '小球右键 → 设置 → Agents → 编辑主控 → 技能库'; prep = {
+        D2Menu; D2Click (D2Target '悬浮球菜单' '设置')
+        D2SettingsSkill
+      } },
+    @{ id = 's27_回答存为技能后开库'; title = '假模型回答 → 存为技能 → 保存技能 → 打开并选中'; prep = {
+        if ($mockErr) { throw "本地假模型不可用：$mockErr" }
+        Click $BX $BY; Start-Sleep -Milliseconds 1400
+        D2Click (D2Target '悬浮球' '输入问题'); TypeText 'Search and summarize the PDF'; Key 0x0D
+        D2Click (D2Target '悬浮球' '存为技能' 12000 -Scroll)
+        D2Click (D2Target '悬浮球' '名字'); TypeText '^a'; TypeText $saveName
+        D2Target '悬浮球' '保存技能'
+      } },
+    @{ id = 's28_任务入口开技能库'; title = '小球右键 → 定时任务 → 任务页底部技能库'; prep = {
+        D2Menu; D2Click (D2Target '悬浮球菜单' '定时任务')
+        D2Target '悬浮球' '技能库 ›' -Scroll -Prefix
+      } },
+    @{ id = 's30_托盘经设置开技能库'; title = 'Windows 托盘 → 设置 → Agents → 编辑主控 → 技能库' }
+  )
+  foreach ($run in $runs) {
+    if (-not (Want $run.id)) { continue }
+    # tauri.windows.conf.json 的 ./data 相对 exe：每条路径用新的便携目录，历史、预建窗口、保存的技能互不污染。
+    $ExeDir = Join-Path $work ('d2-' + [Guid]::NewGuid().ToString('N'))
+    $ExeFull = Join-Path $ExeDir 'floatball.exe'
+    $data = Join-Path $ExeDir 'data'; $cfg = Join-Path $data 'config.json'
+    $prewarmLog = Join-Path $data 'logs\floatball.log'
+    $prepErr = $null
+    $fromTray = $run.id.StartsWith('s30')
+    try {
+      New-Item -ItemType Directory -Force $data | Out-Null
+      Copy-Item -LiteralPath (Resolve-Path $Exe).Path -Destination $ExeFull
+      [IO.File]::WriteAllText($cfg, '{"version":3,"update_check":false,"catalog_auto":false}')
+      & $py (Join-Path $PSScriptRoot 'audit_patch_config.py') $cfg ($BX - 48) ($BY - 48) | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw '初始化隔离的本地假模型配置失败' }
+      Start-App; MoveTo 120 700
+      $prebuilt = D2Wait {
+        $h = D2Window '技能库'
+        if ($h -ne [IntPtr]::Zero -and -not [Audit.W]::IsWindowVisible($h) -and (Test-Path $prewarmLog)) {
+          if (Select-String -LiteralPath $prewarmLog -Pattern '技能库窗口预先建好' -SimpleMatch -Quiet -Encoding UTF8) { $h }
+        }
+      } '启动后未观察到隐藏的预建技能库及其日志' 10000
+      if (-not $fromTray) { $point = & $run.prep }
+      if ([Audit.W]::IsWindowVisible($prebuilt)) { throw '还未触发所选入口，技能库已经可见' }
+    } catch { $prepErr = $_.Exception.Message }
+
+    $fps = if ($fromTray) { 15 } else { 25 }
+    Scene $run.id $run.title 'full' $fps 225 {
+      if ($prepErr) { throw $prepErr }
+      M 'prewarmed'
+      if ($fromTray) { $point = D2TrayStart }
+      D2Click $point 'open_skill'
+      Start-Sleep -Milliseconds 950
+      if ((D2Window '技能库') -ne $prebuilt -or -not [Audit.W]::IsWindowVisible($prebuilt)) { throw '入口未显示启动时预建的同一个技能库窗口' }
+      $expect = if ($run.id.StartsWith('s27')) { $saveName } else { '周报写法' }
+      [void](D2Target '技能库' "编辑「$expect」" 1500)
+      if ($run.id.StartsWith('s27')) {
+        $saved = (Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json).skills
+        if (-not ($saved | Where-Object { $_.name -ceq $saveName -and $_.src -ceq 'chat' })) { throw '未持久保存从回答派生的技能' }
+      }
+      M 'steady'
+      if ($run.id.StartsWith('s25')) {
+        Start-Sleep -Milliseconds 225
+        if ([Audit.W]::GetForegroundWindow() -ne $prebuilt) { throw '技能库未拿到前台焦点，不能核验 Esc' }
+        M 'esc'; Esc
+        Start-Sleep -Milliseconds 700   # 留 180 ms 缩淡帧及收起后的状态
+        if ((D2Window '技能库') -ne $prebuilt -or [Audit.W]::IsWindowVisible($prebuilt)) { throw 'Esc 后技能库未隐藏，或预建窗口已被销毁' }
+        M 'hidden'
+        Note $run.id '核对：启动已有隐藏 HWND + 预建日志；打开和 Esc 收起均为同一 HWND。'
+      } else { Note $run.id "核对：实际入口打开预建窗口并选中「$expect」。" }
+    }
+    Stop-D2App
+    if (Test-Path $prewarmLog) { Copy-Item -LiteralPath $prewarmLog -Destination (Join-Path $Out ($run.id + '.log')) }
+  }
+}
 
 # ── 准备：壁纸（填充，和原型的 cover 一样）、最小化别的窗口、假模型、要删的测试文件 ──
 if ($Wallpaper) {
@@ -429,7 +909,8 @@ $work = Join-Path $env:TEMP 'fb-audit'; New-Item -ItemType Directory -Force $wor
 $delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '审计：重复的文件，假模型会要求删除它'
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
-$mock = Start-Process -FilePath $py -ArgumentList @((Join-Path $PSScriptRoot 'audit_mock_llm.py'), '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
+$mockPath = Join-Path $PSScriptRoot 'audit_mock_llm.py'
+$mock = Start-Process -FilePath $py -ArgumentList @("`"$mockPath`"", '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
 # Python 冷启动有时超过 2 秒：最多等 15 秒
 $mockErr = ''
 for ($k = 0; $k -lt 15; $k++) {
@@ -441,7 +922,9 @@ if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
 $script:starts = 0
 # 小球透镜底图：第一次截图时探测「窗口不进截图」要等多久才生效，写进 floatball.log（见 commands/capture.rs lens::probe_wait）
 $env:FLOATBALL_LENS_PROBE = '1'
-try {
+# 专门调度补录时，旧前缀的动作和未加 Want 的旧截图也不执行；混录时旧行为原样保留。
+$d2Only = $Only -and -not ($Only.Split(',') | Where-Object { $_ -notin 's25', 's26', 's27', 's28', 's30' })
+try { if (-not $d2Only) {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
 
@@ -705,7 +1188,6 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
       Click ($sr[0] + $sr[2] - 41) ($sr[1] + 31); Start-Sleep -Milliseconds 800
     } else { Note 's23' '设置窗口没出现' }
   }
-
   if (Want 's29_短卡片更多菜单') {
     Reset-App
     Scene 's29_短卡片更多菜单' '回答中短卡片：点标题「⋯」打开四项菜单，原位再点关闭' 'wide' 30 550 {
@@ -719,6 +1201,8 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
       MoreClick 'againDown' 'moreClose' $cx $cy
     }
   }
+}
+  D2Audits
 } catch {
   Write-Host "::error::审计脚本出错：$($_.Exception.Message)"
   Write-Host $_.InvocationInfo.PositionMessage
@@ -726,17 +1210,19 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   Shot 'zz_出错时'
 } finally {
   if ($rec) { try { $rec.Stop() } catch { } }
-  Stop-App
+  if ($d2Only) { Stop-D2App } else { Stop-App }
   if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue }
 }
 
-# 日志：程序的 floatball.log、假模型收到的请求
-$logs = Get-ChildItem $ExeDir, $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
-$n = 0
-foreach ($f in $logs) { $n++; Copy-Item $f.FullName (Join-Path $Out "floatball-$n.log"); Log "日志 $($f.FullName)"; Get-Content $f.FullName -Encoding UTF8 | ForEach-Object { Write-Host "LOG $_" } }
+# 日志：D2 每个场景已单独留日志；旧录制照常收集其程序日志与配置。
+if (-not $d2Only) {
+  $logs = Get-ChildItem $ExeDir, $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
+  $n = 0
+  foreach ($f in $logs) { $n++; Copy-Item $f.FullName (Join-Path $Out "floatball-$n.log"); Log "日志 $($f.FullName)"; Get-Content $f.FullName -Encoding UTF8 | ForEach-Object { Write-Host "LOG $_" } }
+  foreach ($f in (CfgFiles)) { if (Test-Path $f) { Copy-Item $f (Join-Path $Out ("config-" + (Split-Path (Split-Path $f) -Leaf) + ".json")) } }
+}
 $ml = Join-Path $Root 'audit_mock_llm.log'
 if (Test-Path $ml) { Copy-Item $ml (Join-Path $Out 'audit_mock_llm.log') }
-foreach ($f in (CfgFiles)) { if (Test-Path $f) { Copy-Item $f (Join-Path $Out ("config-" + (Split-Path (Split-Path $f) -Leaf) + ".json")) } }
 
 $ErrorActionPreference = 'Continue'
 # 有 ffmpeg 就把每个场景的帧做成 mp4 和 gif（按实际平均帧率）
