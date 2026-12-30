@@ -1158,17 +1158,73 @@ function D1Budget {
   Start-Sleep -Milliseconds 350
   M 'resumed'
 }
+# history.js：li[tabindex] 包含标题、时间、删除按钮。WebView2 有时把标题合并进
+# ListItem 的可访问名称，并不单独提供一个可点 Text；不能从窗口或列表中心推落点。
+function D1HistoryPoint {
+  $hw = D2Window '悬浮球'
+  if ($hw -ne $inputWindow -or -not [Audit.W]::IsWindowVisible($hw) -or [Audit.W]::GetForegroundWindow() -ne $hw) { return }
+  try {
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+    $desc = [System.Windows.Automation.TreeScope]::Descendants
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+    $rows = @($window.FindAll($desc, $condition) | Where-Object { $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
+    $diag.reason = "可见 ListItem 数 $($rows.Count)"
+    if ($rows.Count -ne 1) { return }  # 本次独立目录只有一条问答
+    $item = $rows[0]; $rect = $item.Current.BoundingRectangle
+    if ($rect.IsEmpty -or $rect.Width -lt 160 -or $rect.Height -lt 16) { return }
+    $parts = @($item.FindAll($desc, [System.Windows.Automation.Condition]::TrueCondition))
+    $title = @($parts | Where-Object { $_.Current.Name.Trim() -ceq 'd1 history' -and $_.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button })
+    $diag.reason = "未核实标题：行名「$($item.Current.Name)」，子项 $($parts.Count)"
+    $labels = @($item.Current.Name) + @($parts | Where-Object { $_.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button } | ForEach-Object { $_.Current.Name })
+    # 名称合并时仍须完整匹配题名和 fmtTime 的时间，不能只匹配前缀。
+    $merged = '^\s*d1 history\s*(?:(?:[01]\d|2[0-3]):[0-5]\d|\d{1,2}月\d{1,2}日)\s*(?:删除)?\s*$'
+    if (-not $title.Count -and -not ($labels -cmatch $merged) -and $item.Current.Name.Trim() -cne 'd1 history') { return }
+    # 只取真实标题文本矩形内的点；若只暴露整行，取已核实的行左侧标题区。
+    $x = [int]($rect.Left + $rect.Width / 8); $y = [int]($rect.Top + $rect.Height / 2)
+    foreach ($t in $title) {
+      $r = $t.Current.BoundingRectangle
+      if (-not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1 -and $r.Width -lt $rect.Width / 2) {
+        $x = [int]($r.Left + $r.Width / 2); $y = [int]($r.Top + $r.Height / 2); break
+      }
+    }
+    $pt = New-Object System.Windows.Point($x, $y)
+    $diag.reason = '标题落点不在同一主窗历史行左半区，或与操作按钮相交'
+    if (-not $rect.Contains($pt) -or $x -ge $rect.Left + $rect.Width / 2 -or [Audit.W]::RootAt($x, $y) -ne $hw) { return }
+    foreach ($part in $parts) {
+      if ($part.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $part.Current.BoundingRectangle.Contains($pt)) { return }
+    }
+    $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+    $role = $hit.Current.ControlType.ProgrammaticName
+    $diag.reason = "落点命中 $role，未核实属于同一历史行或标题"
+    if (-not $hit -or (-not $hit.Equals($item) -and $hit.Current.Name.Trim() -cne 'd1 history' -and $hit.Current.Name -cnotmatch $merged)) { return }
+    while ($hit -and -not $hit.Equals($item)) {
+      if ($hit.Equals($window) -or $hit.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { return }
+      $hit = $walker.GetParent($hit)
+    }
+    if ($hit) { return @{ x = $x; y = $y; hwnd = $hw; role = $role; item = $item } }
+  } catch [System.Windows.Automation.ElementNotAvailableException] { $diag.reason = 'UIA 历史行已更新' }
+    catch [System.Runtime.InteropServices.COMException] { $diag.reason = $_.Exception.Message }
+}
 function D1History {
   D2Click (D2Target '悬浮球' '历史记录' -Control Button) 'history'
-  [void](D2Target '悬浮球' 'd1 history' 3000 -Control Text)
-  Start-Sleep -Milliseconds 500
+  $diag = @{ reason = '主窗口不可见或焦点不符' }
+  try {
+    [void](D2Wait { D1HistoryPoint } '未验历史记录' 5000)
+    Start-Sleep -Milliseconds 500
+    $row = D2Wait { D1HistoryPoint } '未验历史记录' 1500
+  } catch { throw "未验历史记录：$($diag.reason)" }
   M 'listed'
-  # 只点合成标题本身。拒绝列表容器、行末删除按钮或被其他控件遮住的旧坐标。
-  $row = D2Target '悬浮球' 'd1 history' 1500 -Control Text
-  $hit = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point($row.x, $row.y)))
-  if ($hit.Current.Name -cne 'd1 history' -or $hit.Current.ControlType -ne [System.Windows.Automation.ControlType]::Text) { throw '未命中合成历史标题' }
-  D2Click $row 'reopen'
-  [void](D2Target '悬浮球' 'D1 history answer' 3000 -Control Text)
+  # hover 会显出该行的删除按钮；移入后重查 UIA 树、原控件和落点才按下。
+  MoveTo $row.x $row.y; Start-Sleep -Milliseconds 150
+  $again = D1HistoryPoint
+  if (-not $again -or -not $again.item.Equals($row.item) -or $again.x -ne $row.x -or $again.y -ne $row.y -or
+      [Audit.W]::RootAt($row.x, $row.y) -ne $inputWindow -or [System.Windows.Forms.Cursor]::Position.X -ne $row.x -or
+      [System.Windows.Forms.Cursor]::Position.Y -ne $row.y) { throw '移入后不能再次确认同一历史行和安全标题落点' }
+  M "hit:reopen $($again.role) ($($row.x),$($row.y)) pid=$script:appPid"
+  LDown; Start-Sleep -Milliseconds 90; M 'reopen'; LUp
+  $restored = D2Target '悬浮球' 'D1 history answer' 3000 -Control Text
+  if ($restored.hwnd -ne $inputWindow) { throw '未在原主窗口恢复历史回答' }
   Start-Sleep -Milliseconds 500
   M 'restored'
 }
@@ -1192,7 +1248,17 @@ function D1Audits {
       & $py (Join-Path $PSScriptRoot 'audit_patch_config.py') $cfg ($BX - 48) ($BY - 48) --d1 | Out-Null
       if ($LASTEXITCODE -ne 0) { throw '初始化 D1 隔离配置失败' }
       Start-App; MoveTo 120 700
-      if (-not (Test-Path -LiteralPath (Join-Path $data 'history.db'))) { throw '未看到本次便携数据目录的历史库' }
+      # 冷启动时会先出现两个 16×16 辅助窗，Start-App 的 MainRect 不能代表 Tauri 已经完成 setup。
+      $db = Join-Path $data 'history.db'
+      [void](D2Wait {
+        if ($script:proc.HasExited) { throw '便携程序在初始化时退出' }
+        $h = D2Window '悬浮球'
+        if ($h -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($h)) { return }
+        if (-not (Test-Path -LiteralPath $db -PathType Leaf) -or -not (Test-Path -LiteralPath $appLog -PathType Leaf)) { return }
+        $startup = ([string](Get-Content -LiteralPath $appLog -Raw -Encoding UTF8)).Replace('\\?\', '')
+        $expected = [regex]::Escape($data)
+        if ($startup -match "(?m) 数据目录 $expected\r?$" -and $startup -match "(?m) 配置目录 ${expected}，划词 false\r?$" -and (Get-Item -LiteralPath $db).Length -gt 0) { $h }
+      } '未看到同一进程的主窗、本次便携数据目录的历史库与对应的配置/数据目录日志' 15000)
       if ($run.id.StartsWith('s31')) {
         $inputWindow = D1Input 'd1 budget'
       } else {
