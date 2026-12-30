@@ -547,7 +547,10 @@ fn check_connection_response(
 ) -> Result<(), crate::error::AppError> {
     use crate::error::{AppError, ErrorKind};
     if !(200..300).contains(&code) {
-        return Err(AppError::new(ErrorKind::Network, friendly_status(code, text)));
+        return Err(AppError::new(
+            ErrorKind::Network,
+            friendly_status(code, text),
+        ));
     }
     let v = serde_json::from_str::<Value>(text)
         .map_err(|_| AppError::new(ErrorKind::Network, "读不懂返回内容"))?;
