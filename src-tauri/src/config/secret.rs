@@ -63,7 +63,11 @@ mod imp {
     }
 
     pub fn delete(user: &str) -> Result<(), String> {
-        super::fake::all().remove(user);
+        let mut store = super::fake::all();
+        if store.get(user).is_some_and(|v| v == "fail-delete") {
+            return Err("从系统钥匙串删除失败：测试里故意失败".into());
+        }
+        store.remove(user);
         Ok(())
     }
 }

@@ -272,8 +272,8 @@ impl McpServer {
             None => Ok(()),
             Some(e) => {
                 forget_mcp_secrets(dir, &made);
-                // 没建成的那几条也从清单划掉
-                ledger_remove(dir, &users);
+                // 已建的按回滚结果销账；这里只划掉写入失败及尚未尝试的条目。
+                ledger_remove(dir, &users[made.len()..]);
                 Err(e)
             }
         }
