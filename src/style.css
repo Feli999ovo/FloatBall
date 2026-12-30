@@ -576,6 +576,30 @@ body:not(.collapsed) #peek { display: none; }
 .pri { border: 0; background: var(--eye); color: var(--ink); font-weight: 600; padding: 7px 16px; border-radius: 10px; }
 .pri:hover { background: #fff; }
 .muted { color: var(--mut); padding: 8px 16px; }
+/* 原型 .x-hist：在卡片内从右侧进出。两页切换时保留布局，隐藏完成后不透出底页。 */
+.hist-clip { position: absolute; inset: 0; z-index: 2; overflow: clip; border-radius: inherit; }
+#card:not(.hist) .hist-clip { pointer-events: none; }
+#vHist { height: 100%; transform: translateX(0); }
+#vHist[hidden] { display: flex; transform: translateX(100%); visibility: hidden; }
+#card.hist #vChat[hidden] { display: flex; overflow: clip; }
+#card.hist > header, #card.hist #vChat, #card.hist .ctab { opacity: 0; visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.calm) #vHist { transition: transform .22s cubic-bezier(.23, 1, .32, 1); }
+  html:not(.calm) #vHist[hidden] { transition: transform .22s cubic-bezier(.23, 1, .32, 1), visibility 0s .22s; }
+  html:not(.calm) #card > header, html:not(.calm) #vChat { transition: opacity .15s; }
+  html:not(.calm) #card.hist > header, html:not(.calm) #card.hist #vChat { transition: opacity .15s, visibility 0s .15s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* 进退两向都立即落定：全局的 0.01ms 仍会让可见性晚一帧。 */
+  #vHist, #card > header, #card > #vChat, #card > .ctab { transition-property: none; }
+}
+/* 共用的按钮换栏后仍给原栏留出高度，退出时历史标题也不横跳。 */
+#card.hist > header, #card #vHist header { min-height: 47px; }
+body.stage #card.hist > header, body.stage #card #vHist header { min-height: 49px; }
+#card #vHist header { padding-left: 50px; }
+#vHist #histBtn { position: absolute; left: 6px; }
+#histBtn:not([aria-pressed="true"]) svg:last-child, #histBtn[aria-pressed="true"] svg:first-child { display: none; }
+#clearHist { align-self: flex-end; flex: none; margin: 2px 10px 0; }
 #histList { list-style: none; margin: 0; padding: 4px 8px 12px; overflow-y: auto; flex: 1; }
 #histList li { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 10px; cursor: pointer; }
 #histList li:hover, #histList li:focus-visible { background: rgba(255, 255, 255, 0.07); outline: none; }

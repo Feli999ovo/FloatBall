@@ -1012,8 +1012,9 @@ function D1Budget {
 # history.js：li[tabindex] 包含标题、时间、删除按钮。WebView2 有时把标题合并进
 # ListItem 的可访问名称，并不单独提供一个可点 Text；不能从窗口或列表中心推落点。
 function D1HistoryPoint {
+  $diag.geometry = ''; $diag.reason = '原 PID 主窗不可见或不在前台'
   $hw = D2Window '悬浮球'
-  if ($hw -ne $inputWindow -or -not [Audit.W]::IsWindowVisible($hw) -or [Audit.W]::GetForegroundWindow() -ne $hw) { return }
+  if ($hw -eq [IntPtr]::Zero -or $hw -ne $inputWindow -or -not [Audit.W]::IsWindowVisible($hw) -or [Audit.W]::GetForegroundWindow() -ne $hw) { return }
   try {
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
     $desc = [System.Windows.Automation.TreeScope]::Descendants
@@ -1023,39 +1024,51 @@ function D1HistoryPoint {
     $diag.reason = "可见 ListItem 数 $($rows.Count)"
     if ($rows.Count -ne 1) { return }  # 本次独立目录只有一条问答
     $item = $rows[0]; $rect = $item.Current.BoundingRectangle
+    $diag.geometry = "行=($rect)"; $diag.reason = '行矩形不可用'
     if ($rect.IsEmpty -or $rect.Width -lt 160 -or $rect.Height -lt 16) { return }
     $parts = @($item.FindAll($desc, [System.Windows.Automation.Condition]::TrueCondition))
     $title = @($parts | Where-Object { $_.Current.Name.Trim() -ceq 'd1 history' -and $_.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button })
-    $diag.reason = "未核实标题：行名「$($item.Current.Name)」，子项 $($parts.Count)"
+    $diag.reason = "未核实标题，子项 $($parts.Count)"
     $labels = @($item.Current.Name) + @($parts | Where-Object { $_.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button } | ForEach-Object { $_.Current.Name })
     # 名称合并时仍须完整匹配题名和 fmtTime 的时间，不能只匹配前缀。
     $merged = '^\s*d1 history\s*(?:(?:[01]\d|2[0-3]):[0-5]\d|\d{1,2}月\d{1,2}日)\s*(?:删除)?\s*$'
     if (-not $title.Count -and -not ($labels -cmatch $merged) -and $item.Current.Name.Trim() -cne 'd1 history') { return }
     # 只取真实标题文本矩形内的点；若只暴露整行，取已核实的行左侧标题区。
     $x = [int]($rect.Left + $rect.Width / 8); $y = [int]($rect.Top + $rect.Height / 2)
+    $source = '左侧'
     foreach ($t in $title) {
       $r = $t.Current.BoundingRectangle
       if (-not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1 -and $r.Width -lt $rect.Width / 2) {
-        $x = [int]($r.Left + $r.Width / 2); $y = [int]($r.Top + $r.Height / 2); break
+        # 悬停可能才暴露标题矩形。两种定位可共用同一像素时优先取交点，绝不移入后改点或放宽坐标。
+        $source = "标题=($r)"
+        if (-not $r.Contains([double]$x, [double]$y)) {
+          $x = [int]($r.Left + $r.Width / 2); $y = [int]($r.Top + $r.Height / 2)
+          if (-not $r.Contains([double]$x, [double]$y)) { $diag.reason = '标题内无安全整数落点'; return }
+        }
+        break
       }
     }
+    $diag.geometry += " $source 点=($x,$y)"
     $pt = New-Object System.Windows.Point($x, $y)
-    $diag.reason = '标题落点不在同一主窗历史行左半区，或与操作按钮相交'
+    $diag.reason = '落点不在原主窗历史行左半区'
     if (-not $rect.Contains($pt) -or $x -ge $rect.Left + $rect.Width / 2 -or [Audit.W]::RootAt($x, $y) -ne $hw) { return }
     foreach ($part in $parts) {
-      if ($part.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $part.Current.BoundingRectangle.Contains($pt)) { return }
+      if ($part.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $part.Current.BoundingRectangle.Contains($pt)) {
+        $diag.reason = '落点与操作按钮相交'; return
+      }
     }
     $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+    if (-not $hit) { $diag.reason = 'UIA 未命中'; return }
     $role = $hit.Current.ControlType.ProgrammaticName
     $diag.reason = "落点命中 $role，未核实属于同一历史行或标题"
-    if (-not $hit -or (-not $hit.Equals($item) -and $hit.Current.Name.Trim() -cne 'd1 history' -and $hit.Current.Name -cnotmatch $merged)) { return }
+    if (-not $hit.Equals($item) -and $hit.Current.Name.Trim() -cne 'd1 history' -and $hit.Current.Name -cnotmatch $merged) { return }
     while ($hit -and -not $hit.Equals($item)) {
       if ($hit.Equals($window) -or $hit.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { return }
       $hit = $walker.GetParent($hit)
     }
-    if ($hit) { return @{ x = $x; y = $y; hwnd = $hw; role = $role; item = $item } }
+    if ($hit) { return @{ x = $x; y = $y; hwnd = $hw; role = $role; item = $item; rect = $rect; geometry = $diag.geometry } }
   } catch [System.Windows.Automation.ElementNotAvailableException] { $diag.reason = 'UIA 历史行已更新' }
-    catch [System.Runtime.InteropServices.COMException] { $diag.reason = $_.Exception.Message }
+    catch [System.Runtime.InteropServices.COMException] { $diag.reason = "UIA COM 错误 $($_.Exception.HResult)" }
 }
 function D1History {
   D2Click (D2Target '悬浮球' '历史记录' -Control Button) 'history'
@@ -1064,14 +1077,40 @@ function D1History {
     [void](D2Wait { D1HistoryPoint } '未验历史记录' 5000)
     Start-Sleep -Milliseconds 500
     $row = D2Wait { D1HistoryPoint } '未验历史记录' 1500
-  } catch { throw "未验历史记录：$($diag.reason)" }
+  } catch { throw "未验历史记录：$($diag.reason) $($diag.geometry)" }
   M 'listed'
-  # hover 会显出该行的删除按钮；移入后重查 UIA 树、原控件和落点才按下。
+  # 只移入一次。hover 显出删除按钮，UIA 子树可能短暂重建；连续两次重查同一行、同一像素及稳定命中类别。
   MoveTo $row.x $row.y; Start-Sleep -Milliseconds 150
-  $again = D1HistoryPoint
-  if (-not $again -or -not $again.item.Equals($row.item) -or $again.x -ne $row.x -or $again.y -ne $row.y -or
-      [Audit.W]::RootAt($row.x, $row.y) -ne $inputWindow -or [System.Windows.Forms.Cursor]::Position.X -ne $row.x -or
-      [System.Windows.Forms.Cursor]::Position.Y -ne $row.y) { throw '移入后不能再次确认同一历史行和安全标题落点' }
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $held = $null; $stable = $false; $trace = @()
+  for ($i = 0; $i -lt 6 -and $timer.ElapsedMilliseconds -lt 1800; $i++) {
+    $again = D1HistoryPoint
+    if ($again) {
+      try { $same = $again.item.Equals($row.item) }
+      catch [System.Windows.Automation.ElementNotAvailableException] { $same = $false }
+      catch [System.Runtime.InteropServices.COMException] { $same = $false }
+      if (-not $same) { $diag.reason = '不能确认原行 Equals'; break }
+      if (-not $again.rect.Equals($row.rect) -or $again.x -ne $row.x -or $again.y -ne $row.y) {
+        $diag.reason = '行矩形或落点变化'; $again = $null
+      }
+    }
+    if ((D2Window '悬浮球') -ne $inputWindow -or -not [Audit.W]::IsWindowVisible($inputWindow) -or
+        [Audit.W]::GetForegroundWindow() -ne $inputWindow) { $diag.reason = '原 PID 主窗或前台变化'; break }
+    if ([Audit.W]::RootAt($row.x, $row.y) -ne $inputWindow) { $diag.reason = '原点 RootAt 变化'; break }
+    $cursor = [System.Windows.Forms.Cursor]::Position
+    if ($cursor.X -ne $row.x -or $cursor.Y -ne $row.y) { $diag.reason = "游标变化 ($($cursor.X),$($cursor.Y))"; break }
+    if ($timer.ElapsedMilliseconds -ge 1800) { $diag.reason = '复核超时'; break }
+    if ($again) {
+      if ($held -and $held.role -eq $again.role -and $held.geometry -eq $again.geometry) { $stable = $true; break }
+      $diag.reason = "待复核 $($again.role)"
+    }
+    $held = $again
+    $trace += "$($diag.reason) $($diag.geometry)"
+    Start-Sleep -Milliseconds 100
+  }
+  if (-not $stable) {
+    throw "移入后不能再次确认同一历史行和安全标题落点：原 $($row.role) $($row.geometry)；$($trace -join '；')；$($diag.reason) $($diag.geometry)；未点击"
+  }
   M "hit:reopen $($again.role) ($($row.x),$($row.y)) pid=$script:appPid"
   LDown; Start-Sleep -Milliseconds 90; M 'reopen'; LUp
   $restored = D2Target '悬浮球' 'D1 history answer' 3000 -Control Text
