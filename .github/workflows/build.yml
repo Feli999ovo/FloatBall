@@ -164,6 +164,17 @@ jobs:
           codesign --display --verbose=4 "$app" 2>&1 | tee signing.txt
           grep -qx 'Signature=adhoc' signing.txt
 
+      # D2 一次性取证：仅同仓这个 PR 分支要求烟测通过。
+      - name: macOS 技能库预建烟测（D2，仅启动）
+        if: >-
+          runner.os == 'macOS' && runner.environment == 'github-hosted' &&
+          github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+          github.head_ref == 'test/p1-mac-skills'
+        timeout-minutes: 1
+        env:
+          D2_RUNNER: ${{ runner.environment }}
+        run: python3 -I tools/check-macos-skills.py
+
       - uses: actions/upload-artifact@v7
         with:
           name: 悬浮球-${{ matrix.os }}
