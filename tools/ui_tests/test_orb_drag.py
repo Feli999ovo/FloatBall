@@ -36,8 +36,49 @@ async def reset(pg, pos):
     await pg.wait_for_function("!jellyState().wob && !jellyState().drag && Math.abs(jellyState().st) < 1e-3", timeout=3000)
 
 
-async def test_orb_drag(orb_page):
-    pg, shot, errs = orb_page
+async def test_default_orb_drag_unclipped(orb_page):
+    pg, _, errs = orb_page
+    await pg.evaluate("__mock.cfg.hover.on = false; __emit('config')")
+    await reset(pg, (700, 400))
+    await pg.mouse.move(60, 60)
+    await pg.mouse.down()
+    await pg.mouse.move(68, 60)
+    await pg.wait_for_function('jellyState().drag')
+    await pg.evaluate(STEPS, [80, 0, 16, 30])
+    mx = await pg.evaluate(MATRIX)
+    assert mx and abs(mx[0] - 1.28) < 0.01 and abs(mx[3] - 0.832) < 0.01, mx
+    assert await pg.evaluate("""() => {
+        const g = orb.querySelector('.glass').getBoundingClientRect(), r = orb.getBoundingClientRect();
+        return g.left >= 0 && g.right <= innerWidth && __mock.pos.x + r.left + 48 === 768 &&
+               __mock.pos.y + r.top + 48 === 460;
+    }""")
+    await pg.mouse.up()
+    await pg.wait_for_function('!jellyState().wob && !morphing')
+    assert await pg.evaluate('[__mock.pos, __mock.cfg.position, innerWidth, innerHeight]') == [
+        {'x': 708, 'y': 400}, [708, 400], 120, 120]
+    assert not errs
+
+
+async def test_drag_resize_failure_keeps_position(orb_page):
+    pg, _, errs = orb_page
+    await pg.evaluate("""() => {
+        __mock.cfg.hover.on = false; __emit('config');
+        const win = __TAURI__.window.getCurrentWindow(), resize = win.setSize;
+        win.setSize = size => size.width > 120 ? Promise.reject('不能扩窗') : resize(size);
+    }""")
+    await reset(pg, (700, 400))
+    await pg.mouse.move(60, 60)
+    await pg.mouse.down()
+    await pg.mouse.move(68, 60)
+    await pg.mouse.up()
+    await pg.wait_for_function('__mock.cfg.position?.[0] === 708')
+    assert await pg.evaluate('[__mock.pos, __mock.cfg.position, orb.offsetWidth, innerWidth, __mock.dragMargin]') == [
+        {'x': 708, 'y': 400}, [708, 400], 96, 120, 0]
+    assert not errs
+
+
+async def test_orb_drag(orb_page_72):
+    pg, shot, errs = orb_page_72
     await pg.wait_for_function("!morphing")
     # 指针停在球上会弹出悬停菜单（窗口变大），这里只测拖动，先关掉
     await pg.evaluate("__mock.cfg.hover.on = false; __emit('config')")
@@ -240,7 +281,7 @@ async def test_orb_drag(orb_page):
     await pg.evaluate("__mock.dragFails = false")
     await reset(pg, (700, 400))
 
-    # 5 甩得很快：过冲也不被窗口边裁掉（小球调到最大 88）
+    # 5 甩得很快：过冲也不被窗口边裁掉（旧配置最大 88）
     await pg.evaluate("Object.assign(__mock.cfg, { orb_size: 88 }); __emit('config')")
     await pg.wait_for_timeout(400)
     await reset(pg, (700, 400))

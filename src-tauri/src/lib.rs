@@ -284,6 +284,7 @@ fn register_shortcuts<R: Runtime>(
 fn initial_position<R: Runtime>(
     w: &WebviewWindow<R>,
     saved: Option<(f64, f64)>,
+    orb_size: u32,
 ) -> Option<(LogicalPosition<f64>, f64)> {
     let monitors = w.available_monitors().unwrap_or_default();
     if let Some((x, y)) = saved {
@@ -302,7 +303,10 @@ fn initial_position<R: Runtime>(
     let p = m.position().to_logical::<f64>(s);
     let z = m.size().to_logical::<f64>(s);
     Some((
-        LogicalPosition::new(p.x + z.width - 96.0 - 24.0, p.y + z.height * 0.45),
+        LogicalPosition::new(
+            p.x + z.width - small_side(orb_size) - 24.0,
+            p.y + z.height * 0.45,
+        ),
         s,
     ))
 }
@@ -312,8 +316,8 @@ fn small_side(orb_size: u32) -> f64 {
     orb_size as f64 + 24.0
 }
 
-/// Windows 给普通顶层窗口的最小跟踪宽度约 136px，tauri.conf.json 里 96×96 的初始尺寸建窗口时会被抬成 136×96，
-/// 小球右边多出 40px 透明却挡点击的条。显示之后再按小球大小设一次尺寸（这时不再受最小跟踪尺寸限制），
+/// Windows 给普通顶层窗口的最小跟踪宽度约 136px，tauri.conf.json 里 120×120 的初始尺寸建窗口时会被抬成 136×120，
+/// 小球右边多出 16px 透明却挡点击的条。显示之后再按小球大小设一次尺寸（这时不再受最小跟踪尺寸限制），
 /// 并显式设一个最小尺寸，免得之后被系统再抬高。
 fn fit_small<R: Runtime>(w: &WebviewWindow<R>, orb_size: u32) {
     let s = small_side(orb_size);
@@ -498,7 +502,7 @@ pub fn run() {
             app.on_menu_event(|app, ev| on_menu(app, ev.id().as_ref()));
 
             if let Some(w) = app.get_webview_window("main") {
-                let initial = initial_position(&w, cfg.position);
+                let initial = initial_position(&w, cfg.position, cfg.orb_size);
                 if !initial.is_some_and(|(p, s)| stage::prepare(&w, cfg.orb_size, p, s)) {
                     if let Some((p, _)) = initial {
                         let _ = w.set_position(p);

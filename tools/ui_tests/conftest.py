@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 import sys
@@ -45,7 +46,21 @@ async def b():
 
 @pytest_asyncio.fixture
 async def orb_page(b, base_url):
-    ctx = await b.new_context(viewport={'width': 96, 'height': 96}, device_scale_factor=2)
+    async with _orb_page(b, base_url) as page:
+        yield page
+
+
+@pytest_asyncio.fixture
+async def orb_page_72(b, base_url):
+    """显式使用旧配置，保留原有位置、窗口与动画几何断言。"""
+    async with _orb_page(b, base_url, legacy=True) as page:
+        yield page
+
+
+@asynccontextmanager
+async def _orb_page(b, base_url, legacy=False):
+    side = 96 if legacy else 120
+    ctx = await b.new_context(viewport={'width': side, 'height': side}, device_scale_factor=2)
     try:
         await ctx.grant_permissions(['clipboard-read', 'clipboard-write'])
         pg = await ctx.new_page()
@@ -54,7 +69,10 @@ async def orb_page(b, base_url):
         pg.on('console', lambda m: m.type == 'error' and errs.append(m.text))
         await pg.expose_function('__resize', lambda w, h: asyncio.ensure_future(
             pg.set_viewport_size({'width': int(w), 'height': int(h)})))
-        await pg.add_init_script(path=os.path.join(ROOT, 'tools', 'mock-tauri.js'))
+        mock = (Path(ROOT) / 'tools' / 'mock-tauri.js').read_text(encoding='utf-8')
+        if legacy:
+            mock += "\n;__mock.cfg.orb_size = 72; __mock.pos.x = 1300; __mock.size = {w: 96, h: 96};"
+        await pg.add_init_script(mock)
         await pg.goto(base_url + '/index.html')
         await pg.wait_for_timeout(400)
 

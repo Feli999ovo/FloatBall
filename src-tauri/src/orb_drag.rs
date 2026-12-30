@@ -27,12 +27,14 @@ pub(crate) struct OrbDrag {
 struct Input {
     area: Option<Circle>,
     armed: bool,
+    applied_margin: u32,
     events: VecDeque<Event>,
 }
 
 enum Event {
     Begin {
         grab: Point,
+        small: u32,
         press: Point,
         at: Instant,
     },
@@ -53,6 +55,7 @@ impl OrbDrag {
         &self,
         win: WebviewWindow<R>,
         grab: Point,
+        small: u32,
     ) -> Result<(), String> {
         if win.label() != "main" || !cursor::running() {
             return Err("小球无法跟随光标".into());
@@ -64,8 +67,10 @@ impl OrbDrag {
         let mut i = self.input.lock().unwrap();
         self.gen.fetch_add(1, Ordering::SeqCst);
         i.armed = true;
+        i.applied_margin = 0;
         i.events.push_back(Event::Begin {
             grab,
+            small,
             press,
             at: Instant::now(),
         });
@@ -74,12 +79,16 @@ impl OrbDrag {
         Ok(())
     }
 
-    pub(crate) async fn end(&self) {
+    pub(crate) fn moved(&self, margin: u32) {
+        self.input.lock().unwrap().applied_margin = margin;
+    }
+
+    pub(crate) async fn end(&self) -> u32 {
         let rx = {
             let mut i = self.input.lock().unwrap();
             self.gen.fetch_add(1, Ordering::SeqCst);
             if !std::mem::take(&mut i.armed) {
-                return;
+                return i.applied_margin;
             }
             let (tx, rx) = oneshot::channel();
             i.events.push_back(Event::End(tx));
@@ -88,6 +97,7 @@ impl OrbDrag {
         cursor::wake();
         // 由采样者放完最后一步再通知吸边；不阻塞 UI，也不轮询等待。
         let _ = tokio::time::timeout(Duration::from_millis(60), rx).await;
+        self.input.lock().unwrap().applied_margin
     }
 
     pub(crate) fn cancel(&self, destroyed: bool) {
@@ -203,6 +213,7 @@ fn drag_step(prev: Point, now: Point, scale: f64, dt_ms: f64, at_ms: f64) -> Opt
 
 struct Drag {
     grab: Point,
+    small: u32,
     press: Point,
     at: Instant,
     held: Option<Instant>,
@@ -225,6 +236,7 @@ pub(crate) struct Output {
     pub start: Option<DragStart>,
     pub step: Option<DragStep>,
     pub target: Option<(i32, i32)>,
+    pub margin: u32,
     pub released: bool,
     pub hover: Option<Hover>,
 }
@@ -232,9 +244,15 @@ pub(crate) struct Output {
 impl Motion {
     fn input(&mut self, event: Event, b: &mut Batch) {
         match event {
-            Event::Begin { grab, press, at } => {
+            Event::Begin {
+                grab,
+                small,
+                press,
+                at,
+            } => {
                 self.drag = Some(Drag {
                     grab,
+                    small,
                     press,
                     at,
                     held: self
@@ -301,7 +319,14 @@ impl Motion {
             }
             if d.prev.is_some() {
                 // 松手当轮也放到最后位置；贴边滑出末帧可能还在挪窗口，开头强制放四次。
-                let to = drag_target(s.cursor, d.grab, s.scale);
+                // 只在采样确认扩窗后才调整抓取点。快甩、系统退路、扩窗失败仍用原点。
+                let extra = s.size.0 / s.scale - d.small as f64;
+                if d.small > 0 && (extra - 32.0).abs() < 2.0 && (s.size.1 - s.size.0).abs() < 2.0 {
+                    out.margin = 16;
+                }
+                let pad = out.margin as f64;
+                let grab = (d.grab.0 + pad, d.grab.1 + pad);
+                let to = drag_target(s.cursor, grab, s.scale);
                 if d.force > 0 || d.last != Some(to) {
                     d.force = d.force.saturating_sub(1);
                     d.last = Some(to);
@@ -434,6 +459,31 @@ mod tests {
     }
 
     #[test]
+    fn only_a_confirmed_drag_resize_changes_the_grab_point() {
+        let mut m = Motion::default();
+        let t = Instant::now();
+        let mut s = Sample::test(t, (140.0, 120.0));
+        s.scale = 2.0;
+        s.size = (240.0, 240.0);
+        m.input(
+            Event::Begin {
+                grab: (60.0, 60.0),
+                small: 120,
+                press: (120.0, 120.0),
+                at: t,
+            },
+            &mut Batch::default(),
+        );
+        let initial = m.step(&s, None);
+        assert_eq!(initial.margin, 0);
+        assert_eq!(initial.target, Some((20, 0)));
+        s.size = (304.0, 304.0);
+        let expanded = m.step(&s, None);
+        assert_eq!(expanded.margin, 16);
+        assert_eq!(expanded.target, Some((-12, -32)));
+    }
+
+    #[test]
     fn replay_press_drag_release_and_cancel() {
         let mut m = Motion::default();
         let mut b = Batch::default();
@@ -444,6 +494,7 @@ mod tests {
         assert!(m.step(&s, area).hover.unwrap().on);
         let begin = || Event::Begin {
             grab: (20.0, 20.0),
+            small: 0,
             press: (20.0, 20.0),
             at: t,
         };

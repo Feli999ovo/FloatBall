@@ -1,4 +1,4 @@
-import { mutable, orb, S } from "./state.js";
+import { ORB_SIZE, orb, S } from "./state.js";
 
 /* ───────── 拖动弹性（照原型 design-reference/index.html 的动画循环）─────────
    拖动时：按速度沿运动方向拉长、垂直方向变窄（弹簧跟随，有过冲），高光按速度反向滞后；
@@ -9,12 +9,6 @@ import { mutable, orb, S } from "./state.js";
    减少动态效果（设置或系统）：不拉伸、不晃动、高光不滞后。 */
 
 const STEP = 1000 / 60;
-// 玻璃球图的可见半径占小球边长的比例（orb.png 360px 里不透明部分 4–354）、
-// 呼吸动画最大放大 1.03（style.css @keyframes breath，#85 对齐原型 x-breath）、
-// 玻璃图横向压扁 1.02（style.css .glass scale(1.02, 0.97)，#85 对齐原型 .x-oimg）
-const R_VIS = 0.486,
-  BREATH = 1.03,
-  GLASS_X = 1.02;
 
 let jel,
   RM,
@@ -174,34 +168,23 @@ function step(now) {
   if (drag) drag.firstSt ||= st;
 }
 
-// 窗口四周只有 PAD 宽的透明边：过冲的峰值（含松手瞬间与落定晃动叠加）超出时柔和地压一下，不让玻璃被窗口边裁掉
-function fit(v, extra = 1) {
-  const size = orb.offsetWidth || 72,
-    half = mutable.SMALL / 2 - 0.5;
-  const lim = half / (size * R_VIS * GLASS_X * BREATH * extra) - 1,
-    knee = lim - 0.05;
-  if (v <= knee) return v;
-  return knee + (lim - knee) * Math.tanh((v - knee) / (lim - knee));
-}
-
 function render(now, k) {
   // 落定晃动：作为最外层变换；贴边时以平边（距中心 0.4 个小球）为支点，平边不离开屏幕边
-  let a = 0,
-    w = "";
+  let w = "";
   if (wob) {
     const u = (now - wob) / 650;
     if (u >= 1) wob = 0;
     else {
-      a = 0.04 * Math.exp(-4.6 * u) * Math.sin(2 * Math.PI * 2.5 * u);
+      const a = 0.04 * Math.exp(-4.6 * u) * Math.sin(2 * Math.PI * 2.5 * u);
       const p = orb.classList.contains("docked")
-        ? (orb.dataset.edge === "r" ? 1 : -1) * 0.4 * (orb.offsetWidth || 72)
+        ? (orb.dataset.edge === "r" ? 1 : -1) * 0.4 * (orb.offsetWidth || ORB_SIZE)
         : 0;
       w = `translate(${p}px,0) scale(${1 + a},${1 - a}) translate(${-p}px,0) `;
     }
   }
   // 松手后目标恒为 0，可直接插值到下一步，不推进状态。若仍用上一步插值，回弹会比外层晃动慢一步。
-  const stretch = rebound ? st + nextVelocity(0) * k : stPrev + (st - stPrev) * k;
-  const s = fit(stretch, 1 + Math.abs(a)),
+  // 原型 index.html:2696–2757，直接使用弹簧形变量，窗口给过冲留空间。
+  const s = rebound ? st + nextVelocity(0) * k : stPrev + (st - stPrev) * k,
     x = hxPrev + (hx - hxPrev) * k,
     y = hyPrev + (hy - hyPrev) * k;
   if (jellyDrivingHl()) {

@@ -1,6 +1,6 @@
 import { jellyDrivingHl } from "./jelly.js";
 import { schedule } from "./stage.js";
-import { body, invoke, listen, mutable, orb, S } from "./state.js";
+import { body, invoke, listen, mutable, orb, orbScale, S } from "./state.js";
 
 export let doneTimer;
 let glance = null;
@@ -55,7 +55,7 @@ export function poke() {
    好奇时眼睛按原型的老算法朝指针偏 6px（脸里 5 单位 ×1.2），球朝指针那边歪（lean = 横向距离 / 30，最多 ±8°）。
    这些像素都是原型 96 像素球上的，按球的实际大小等比缩（72 像素球 ×0.75）。
    睡着、展开、拖动、减少动态效果时回到正中。每帧向目标靠 12%（lean 10%）。
-   收起时窗口只有 96×96，网页拿不到窗口外的鼠标，所以由 Rust 端读全局光标（cursor.rs），
+   收起时窗口只有小球大小，网页拿不到窗口外的鼠标，所以由 Rust 端读全局光标（cursor.rs），
    发 orb:cursor：相对窗口左上角的逻辑像素，和 clientX/clientY 同一个坐标系。 */
 export const EYE = 2.5,
   HL = 4,
@@ -85,7 +85,7 @@ export function followTarget() {
   const r = orb.getBoundingClientRect(),
     cx = r.left + r.width / 2,
     cy = r.top + r.height / 2,
-    f = r.width / 96; // 原型的球 96 像素
+    f = orbScale();
   const dx = P.x - cx,
     dy = P.y - cy,
     d = Math.hypot(dx, dy) || 1;
@@ -324,16 +324,19 @@ let fv = null,
   fraf = 0,
   fex = 0,
   fey = 0;
+// 原型 index.html:2669，脸上 9 / 6 单位 ×1.2。--lx/--ly 直接写屏幕像素。
+export function feedGaze(d) {
+  const scale = orbScale(),
+    near = d < 140 * scale;
+  return { near, amp: (near ? 9 : 6 * Math.min(d / (160 * scale), 1)) * 1.2 * scale };
+}
 function feedTick() {
   fraf = 0;
   if (!fv) return;
-  // 原型：近（140/96×72 ≈ 105 内）眼睛摆得大，远处摆幅随距离加到满；脸按 72 单位，摆幅 ×0.9
   const d = Math.hypot(fv.dx, fv.dy) || 1,
-    near = d < 105,
-    amp = near ? 8.1 : 5.4,
-    k = near ? 1 : Math.min(d / 120, 1);
-  fex += ((fv.dx / d) * amp * k - fex) * 0.12;
-  fey += ((fv.dy / d) * amp * k - fey) * 0.12;
+    { amp } = feedGaze(d);
+  fex += ((fv.dx / d) * amp - fex) * 0.12;
+  fey += ((fv.dy / d) * amp - fey) * 0.12;
   orb.style.setProperty("--lx", fex.toFixed(2) + "px");
   orb.style.setProperty("--ly", fey.toFixed(2) + "px");
   fraf = requestAnimationFrame(feedTick);

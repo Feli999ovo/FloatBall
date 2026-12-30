@@ -195,7 +195,7 @@ pub(crate) struct Sample {
     pub down: Option<bool>,
     pub cursor: (f64, f64),
     pub win: (f64, f64),
-    size: (f64, f64),
+    pub(crate) size: (f64, f64),
     pub scale: f64,
 }
 
@@ -400,6 +400,7 @@ fn run<R: Runtime>(app: AppHandle<R>) {
                 }
                 continue;
             }
+            drag.moved(out.margin);
         }
         if let Some(step) = out.step {
             let _ = app.emit_to("main", "orb-drag", step);

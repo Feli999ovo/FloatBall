@@ -5,8 +5,8 @@ import os
 from ui_support import check, enable_model, ROOT
 
 
-async def test_window(orb_page):
-    pg, shot, errs = orb_page
+async def test_window(orb_page_72):
+    pg, shot, errs = orb_page_72
     await enable_model(pg)
     await pg.evaluate('expand()')
     # 9b 展开后程序挪窗口触发的 moved 事件，不能改掉收起位置

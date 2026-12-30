@@ -83,7 +83,7 @@ MOCK = """async (b64) => {
 async def prog_shots(b, wall_b64, out, base_url):
     res = {}
     for name, _, acts in PAIRS:
-        ctx = await b.new_context(viewport={"width": 96, "height": 96}, device_scale_factor=2)
+        ctx = await b.new_context(viewport={"width": 120, "height": 120}, device_scale_factor=2)
         pg = await ctx.new_page()
         await pg.expose_function("__resize", lambda w, h, pg=pg: asyncio.ensure_future(pg.set_viewport_size({"width": int(w), "height": int(h)})))
         await pg.add_init_script(path=os.path.join(ROOT, "tools", "mock-tauri.js"))

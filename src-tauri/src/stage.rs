@@ -284,7 +284,7 @@ fn place<R: Runtime>(
     })
 }
 
-/// Use the saved small-window position directly, without moving a 96px window first.
+/// Use the saved small-window position directly, without moving a temporary window first.
 pub fn prepare<R: Runtime>(
     w: &WebviewWindow<R>,
     orb: u32,

@@ -391,7 +391,7 @@ $script:appPid = 0
 $script:notes = @()   # 每个场景的备注（没做成、退回的办法……），写进 summary.json
 $script:cpu = @()     # CPU 占用（-Only 里有 cpu 时量），写进 cpu.json
 
-# 小球中心（和原型 1024×768 视口里一致）；窗口左上角 = 中心 − 48（小球 72 + 两边各 12 留白）
+# 小球中心（和原型 1024×768 视口里一致）；窗口左上角 = 中心 − 60（小球 96 + 两边各 12 留白）
 $BX = 922; $BY = 370
 # 录制区域：orb 小球周围；drag 包含拖动轨迹；wide 小球 + 展开后的胶囊卡片；full 整个屏幕
 $REG = @{
@@ -493,7 +493,7 @@ function Say([string]$label) {
   Log "$label：窗口 $($l -join ' ')"
 }
 function Ball {
-  # 收起时小球窗口就是 96×96：取它的中心；展开了就返回 $null
+  # 收起时小球窗口默认 120×120：取它的中心；展开了就返回 $null
   $r = MainRect
   if ($r -and $r[2] -le 140) { return @(($r[0] + [int]($r[2] / 2)), ($r[1] + [int]($r[3] / 2))) }
   return $null
@@ -527,7 +527,7 @@ function Patch-Config {
   if ($files.Count -eq 0) { $files = @((CfgFiles)[0]) }   # 第一次启动程序不写 config.json：新建
   foreach ($f in $files) {
     $ErrorActionPreference = 'Continue'   # 原生程序往 stderr 写字时不要当成出错停下
-    $o = & $py (Join-Path $PSScriptRoot 'audit_patch_config.py') $f ($BX - 48) ($BY - 48) 2>&1
+    $o = & $py (Join-Path $PSScriptRoot 'audit_patch_config.py') $f ($BX - 60) ($BY - 60) 2>&1
     $ErrorActionPreference = 'Stop'
     Log "配置：$o"
     $done = $true

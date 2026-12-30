@@ -74,7 +74,7 @@ async def take_shots(browser, url, wallpaper):
     photos = []
     mock = (ROOT / 'tools/mock-tauri.js').read_text(encoding='utf-8')
     for scene in ('banner', 'ask', 'agent', 'tasks'):
-        async with await browser.new_context(viewport={'width': 96, 'height': 96}, device_scale_factor=2,
+        async with await browser.new_context(viewport={'width': 120, 'height': 120}, device_scale_factor=2,
                                              color_scheme='dark') as context:
             page = await context.new_page()
             # 展示图里的卡片略加高，让长回复和任务三组都能完整呈现。

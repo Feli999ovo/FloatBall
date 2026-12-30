@@ -1,5 +1,5 @@
 import * as stage from "./stage.js";
-import { $, appWin, invoke, LogicalSize, mutable, PAD, S } from "./state.js";
+import { $, appWin, invoke, LogicalSize, mutable, ORB_SIZE, orbScale, PAD, S } from "./state.js";
 import { toastErr } from "./toast.js";
 
 export let darkMQ, msgsEl;
@@ -19,10 +19,11 @@ export function applyLook() {
   const c = S.cfg,
     root = document.documentElement.style;
   if (!c) return;
-  const orbPx = c.orb_size || 72,
+  const orbPx = c.orb_size || ORB_SIZE,
     small = orbPx + PAD * 2;
   root.setProperty("--orb", orbPx + "px");
-  root.setProperty("--k", String(orbPx / 72));
+  root.setProperty("--k", String(orbPx / 72)); // 眼睛图层仍按 72 单位画
+  root.setProperty("--orb-scale", String(orbScale()));
   const eye = c.eye || "#FFF1DC",
     warm = eye.toUpperCase() === "#FFF1DC";
   root.setProperty("--eye", eye);

@@ -39,8 +39,8 @@ MID = """(() => { const c = document.querySelector('#orb .lens'), g = c.getConte
     return { w: c.width, mid: [...m], top: [...t], n: (__mock.lensArgs || []).length, last: (__mock.lensArgs || []).slice(-1)[0] || null }; })()"""
 
 
-async def test_orb_material(orb_page):
-    pg, shot, errs = orb_page
+async def test_orb_material(orb_page_72):
+    pg, shot, errs = orb_page_72
     await pg.wait_for_function("document.body.classList.contains('collapsed')")
     await pg.wait_for_timeout(300)
     r = await pg.evaluate("(() => { const b = document.querySelector('#orb').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2, b.width]; })()")

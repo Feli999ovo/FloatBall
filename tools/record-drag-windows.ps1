@@ -311,7 +311,7 @@ try {
   # 第二段：拖到屏幕右边贴边 → 停稳（外侧压平）→ 光标移上去（滑出、恢复圆形）→ 不到悬停菜单的时间就移开（缩回贴边）
   # 用右边：左边一列是桌面图标，压在小球后面看不清平边。按下点取小球中心（小球在窗口左上，四周留 12 像素透明边）
   $SW = $screen.Width
-  $gx = $r.Left + 48; $gy = $r.Top + 48
+  $gx = [int](($r.Left + $r.Right) / 2); $gy = [int](($r.Top + $r.Bottom) / 2)
   $ex = $SW - 60                  # 松手时光标的 x：小球右边离屏幕边约 12 像素，会贴边
   $plan = New-Object System.Collections.Generic.List[int]
   $plan.AddRange([int[]](0, 0, $gx, $gy, 150, 1, $gx, $gy))

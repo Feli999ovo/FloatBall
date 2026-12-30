@@ -385,6 +385,7 @@ async def test_settings(b, base_url, platform):
         check(await vis("#lkGlassF") == (plat == "windows"), P + "玻璃通透度只在 Windows 显示")
         check(await sp.input_value("#lkIdle") == "60000", P + "默认空闲 1 分钟后睡觉")
         await sp.select_option("#lkIdle", "600000"); await sp.wait_for_timeout(150)
+        assert await sp.get_attribute('#lkSize [data-v="96"]', 'aria-checked') == 'true'
         await sp.click("#lkSize button:has-text('大')"); await sp.wait_for_timeout(150)
         await sp.click("#lkEye [aria-label='蜜桃']"); await sp.wait_for_timeout(150)
         if plat == "windows":
@@ -393,6 +394,8 @@ async def test_settings(b, base_url, platform):
         c = (await mock())["cfg"]
         check(c["orb_size"] == 84 and c["eye"] == "#FFC9A6" and c["glass"] == (40 if plat == "windows" else 25), P + f"外观改了就保存 {c['orb_size']} {c['eye']} {c['glass']}")
         check(await sp.get_attribute("#lkSize button:has-text('大')", "aria-checked") == "true" and await sp.get_attribute("#lkEye [aria-label='蜜桃']", "aria-checked") == "true", P + "外观显示当前选中")
+        await sp.click('#lkSize [data-v="96"]')
+        await sp.wait_for_function('__mock.cfg.orb_size === 96')
         check(await sp.eval_on_selector("#lkIdle", "e => e.value") == "600000" and await sp.get_attribute("#lkDock", "aria-checked") == "true", P + "睡觉时间、贴边开关显示当前值")
         await sp.select_option("#lkIdle", "0"); await sp.wait_for_timeout(150)
         for i in ("#lkSys", "#lkDock", "#lkCalm"): await sp.click(i); await sp.wait_for_timeout(120)

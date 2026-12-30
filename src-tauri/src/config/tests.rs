@@ -8,6 +8,17 @@ fn model(name: &str) -> Model {
 }
 
 #[test]
+fn default_orb_matches_prototype_and_preserves_saved_sizes() {
+    let fresh: Config = serde_json::from_str("{}").unwrap();
+    assert_eq!(fresh.orb_size, 96);
+    assert_eq!(crate::small_side(fresh.orb_size), 120.0);
+    for size in [56, 60, 72, 84, 88, 96] {
+        let saved: Config = serde_json::from_value(serde_json::json!({"orb_size": size})).unwrap();
+        assert_eq!(saved.orb_size, size);
+    }
+}
+
+#[test]
 fn hover_normalizes() {
     let h = Hover {
         on: true,

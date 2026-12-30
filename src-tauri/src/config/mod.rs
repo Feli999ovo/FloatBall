@@ -154,7 +154,7 @@ impl Default for Config {
             new_shortcut: "Alt+N".into(),
             tasks_shortcut: "Alt+T".into(),
             position: None,
-            orb_size: 72,
+            orb_size: 96,
             glass: 0,
             eye: "#FFF1DC".into(),
             idle_ms: 60 * 1000,
