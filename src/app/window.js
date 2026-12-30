@@ -156,6 +156,14 @@ export async function stopGlide(jump = true) {
 }
 export const gliding = () => !!glide;
 
+// 悬停到点时 stopGlide 会把球放到终点。把当前窗口里的指针换算到那个位置，
+// 不让回弹过冲临时把静止的指针甩出球面。原生窗口按物理像素对齐，舞台内则连续移动。
+export function peeledX(x) {
+  if (!glide?.out) return x;
+  const pixel = (v) => (stage.host ? v : Math.round(v * devicePixelRatio) / devicePixelRatio);
+  return x + (pixel(glide.at) - pixel(glide.to));
+}
+
 // 照原型的悬停（pointerenter / pointerleave）：滑出时整颗球露出来，离屏幕边留原型的 14px（按小球大小缩放），
 // 窗口按原型的过渡曲线滑过去；同时播一次剥离挤压（.peeling，原型 x-peel 0.6s）。滑到一半反悔就从当前位置折回
 export async function peel(out) {
@@ -1031,7 +1039,7 @@ export function initWindow() {
   // 缩回（停在小球和屏幕边之间让出来的那一条里不算离开），都比网页自己的指针事件早 1–2 帧。{ on, x, y }：x、y 是光标在窗口里的位置
   listen("orb-hover", ({ payload: h }) => {
     if (!h) return;
-    if (!press) hvTrack(h.on);
+    if (!press) hvTrack(h.on, h.x, h.y);
     if (h.on) {
       if (inside || orb.matches(":hover")) return;
       inside = true;

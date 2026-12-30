@@ -5,32 +5,45 @@ import { eating } from "./orb.js";
 import { peekBox } from "./peek.js";
 import { $, body, invoke, listen, mutable, orb, PAD, S } from "./state.js";
 import { vcBox, vcStart } from "./voice.js";
-import { docked, expand, monitorArea, peel, press, reshape, stopGlide, winPos } from "./window.js";
+import { docked, expand, monitorArea, peel, peeledX, press, reshape, stopGlide, winPos } from "./window.js";
 
 export let HV_ACT, hv, hvQ, hvTip, hvIds, hvOk;
 
 // 原型 design-reference/index.html:5792–5799、5881–5897：从进球开始计时，贴边滑出不另加等待。
 // Windows 的 orb-hover 比网页早一两帧；两边共用一次计时，到点仍要命中球。
-export function hvTrack(on) {
+export function hvTrack(on, x, y) {
   if (!on) {
+    // 贴边滑出会先离开原生圆和 :hover。只延续已进球的计时，不能从屏幕边的空隙触发。
+    hv.edge = hv.t && docked && x !== undefined ? { x: peeledX(x), y } : null;
+    if (hvEdgeHit()) return;
     clearTimeout(hv.t);
     hv.t = 0;
     if (!mutable.morphing && !press) hv.block = false;
     return;
   }
+  hv.edge = null;
   clearTimeout(hv.hideT);
   hv.hideT = 0;
   if (hv.shown || hv.hiding || hv.t || !hvOk()) return;
   hv.t = setTimeout(() => {
     hv.t = 0;
-    if (hvOk() && orb.matches(":hover")) hv.showing = hvShow().finally(() => (hv.showing = null));
+    if (hvOk() && (orb.matches(":hover") || hvEdgeHit())) hv.showing = hvShow().finally(() => (hv.showing = null));
   }, S.cfg.hover.delay || 350);
+}
+
+function hvEdgeHit() {
+  return hv.edge && docked && orb.classList.contains("peel") && hvOrbHit(hv.edge.x, hv.edge.y);
+}
+
+// 原型 hvOrbHit：比实际点击圆多 2 个逻辑像素，和悬停桥用同一个圆。
+function hvOrbHit(x, y) {
+  const r = orb.getBoundingClientRect();
+  return Math.hypot(x - r.left - r.width / 2, y - r.top - r.height / 2) <= r.width / 2 + 2;
 }
 
 // 原型的悬停桥：球、小泡及连接它们的扇形。这里只保活，不把空白区变成点击目标。
 function hvInZone(x, y) {
-  const r = orb.getBoundingClientRect();
-  if (Math.hypot(x - r.left - r.width / 2, y - r.top - r.height / 2) <= r.width / 2 + 2) return true;
+  if (hvOrbHit(x, y)) return true;
   const { left, top } = hvQ.getBoundingClientRect(),
     { E, R, ring, step, mid, pts } = hv.box,
     dx = x - left - E,
@@ -43,7 +56,9 @@ function hvInZone(x, y) {
   );
 }
 
-function hvBridge(x, y) {
+function hvBridge(x, y, moved = true) {
+  // 离开点击圆后再移远不会有第二次 pointerleave；仅窗口挪动产生的坐标不能算指针移开。
+  if (moved && hv.t && hv.edge) hvTrack(false, x, y);
   if (!hv.shown) return;
   if (hvInZone(x, y)) {
     clearTimeout(hv.hideT);
@@ -274,7 +289,7 @@ export function initHover() {
       },
     ],
   };
-  hv = { shown: false, showing: null, block: false, t: 0, hideT: 0, box: null };
+  hv = { shown: false, showing: null, block: false, t: 0, edge: null, hideT: 0, box: null };
   hvQ = $("#hvq");
   hvTip = $("#hvTip");
   hvIds = () => {
@@ -305,7 +320,7 @@ export function initHover() {
     if (hv.shown) hvBridge(e.clientX, e.clientY);
     hvTrack(true);
   });
-  orb.addEventListener("pointerleave", () => hvTrack(false));
+  orb.addEventListener("pointerleave", (e) => hvTrack(false, e.clientX, e.clientY));
   orb.addEventListener(
     "pointerdown",
     () => {
@@ -330,7 +345,7 @@ export function initHover() {
   });
   // 舞台窗口的透明间隙可点穿，此时仍用原生光标位置判断悬停桥。
   listen("orb:cursor", ({ payload: p }) => {
-    if (p && typeof p.x === "number" && typeof p.y === "number") hvBridge(p.x, p.y);
+    if (p && typeof p.x === "number" && typeof p.y === "number") hvBridge(p.x, p.y, p.moved);
   });
   addEventListener("keydown", (e) => {
     if (e.key === "Escape") hvHide();
