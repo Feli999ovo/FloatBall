@@ -500,7 +500,7 @@ async function changeStage(open, view, from) {
     lensSoon(150, false);
     if (S.redock) {
       S.redock = 0;
-      await settle();
+      await settle(false);
     }
   }
   await stage.paint();
@@ -847,7 +847,7 @@ export async function collapse() {
   lensSoon(150, false);
   if (S.redock) {
     S.redock = 0;
-    settle();
+    settle(false);
   } // 展开前贴着边：缩回后贴回去
 }
 
@@ -1041,7 +1041,7 @@ export function focusAsk() {
     }, 30);
 }
 
-export async function settle() {
+export async function settle(forceLens = true) {
   if (dragRestore || press?.resize) return; // 临时拖动窗口的左上角不是保存位置
   dropStalePress();
   if (mutable.morphing || hv.shown) return;
@@ -1090,7 +1090,7 @@ export async function settle() {
     setTimeout(() => (mutable.morphing = false), 60);
   }
   invoke("save_position", { x, y }).catch(() => {});
-  lensSoon(); // 停稳了：截一张新位置身后的桌面
+  lensSoon(150, forceLens); // 收起后重新贴边不能覆盖刚排好的可见刷新
 }
 
 export function initWindow() {
