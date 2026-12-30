@@ -31,7 +31,7 @@ def notes_for(changelog, version, repo):
         if line.startswith("## "):
             if on:
                 break
-            on = re.match(r"## v?" + re.escape(version) + r"(\s|$)", line) is not None
+            on = re.match(r"## v?" + re.escape(version) + r"(?:[\s（(]|$)", line) is not None
             continue
         if on:
             out.append(line)
