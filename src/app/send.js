@@ -2,7 +2,7 @@ import { isScreenPermission } from "../error-message.js";
 import { canWriteAskHistory } from "./ask-history-guard.js";
 import { activeShare, renderAttach, sharePermission } from "./attach.js";
 import { run } from "./chat.js";
-import { addUserBubble, askHistory, saveMsg, scrollEnd } from "./conversation.js";
+import { addUserBubble, rememberAsk, saveMsg, scrollEnd } from "./conversation.js";
 import { autosize } from "./input.js";
 import { calm } from "./jelly.js";
 import { buildContent, historyText } from "./receipt.js";
@@ -47,14 +47,7 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
   const shown = shared ? [...attach, shared] : attach;
   addUserBubble(text, shown, conv);
   conv.msgs.push({ role: "user", content: buildContent(text, attach) });
-  if (!temporary && !conv.tmp && !conv.tmpChanging && text && canWriteAskHistory()) {
-    askHistory.unshift(text);
-    askHistory.length = Math.min(askHistory.length, 50);
-    mutable.historyIndex = -1;
-    try {
-      localStorage.setItem("fb.askHistory", JSON.stringify(askHistory));
-    } catch {}
-  }
+  if (!temporary && !conv.tmp && !conv.tmpChanging && text && canWriteAskHistory()) rememberAsk(conv, text);
   const first = conv.msgs.length === 1;
   // 队列/重试可能在配置变化后才出队：按当前配置重新校验独立技能 id，作为普通参数传给这一轮。
   const forcedSkill = skill ? availableSkill(skill)?.id || null : null;

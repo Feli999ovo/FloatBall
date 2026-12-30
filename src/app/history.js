@@ -2,17 +2,15 @@ import {
   addAiBubble,
   addUserBubble,
   Conv,
-  enqueueHistory,
+  deleteHistory,
   historyWrites,
   liveById,
-  newChat,
   scrollEnd,
   setConvId,
   showConv,
 } from "./conversation.js";
 import {
   attachFavRow,
-  clearFavoritesCache,
   copyText,
   favWhen,
   getFavorites,
@@ -265,17 +263,7 @@ function renderHistoryView() {
 
 async function removeHistory(id) {
   try {
-    await enqueueHistory(async () => {
-      await invoke("history_delete", { convId: id });
-      if (mutable.openingHistory?.id === id) mutable.openingHistory = null;
-      const live = liveById.get(id);
-      if (live) {
-        live.detached = true;
-        live.historyEpoch++;
-        setConvId(live, null);
-        if (live === S.conv && !S.busy) newChat();
-      }
-    });
+    await deleteHistory(id);
     await loadHistory();
   } catch (e) {
     toast("删除历史失败：" + e);
@@ -446,19 +434,7 @@ export function initHistory() {
     b.dataset.sure = "";
     b.textContent = "全部删除";
     try {
-      await enqueueHistory(async () => {
-        await invoke("history_clear");
-        mutable.openingHistory = null;
-        const targets = new Set([...liveById.values(), S.conv]);
-        for (const c of targets) {
-          if (!c || c.tmp) continue;
-          c.detached = true;
-          c.historyEpoch++;
-          setConvId(c, null);
-        }
-        clearFavoritesCache();
-      });
-      newChat();
+      await deleteHistory();
       await loadHistory();
     } catch (e) {
       toast("清除历史失败：" + e);

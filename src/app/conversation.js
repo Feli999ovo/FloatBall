@@ -2,7 +2,7 @@ import { needOn } from "./agents.js";
 import { msgsEl, needsSetup } from "./appearance.js";
 import { ASK_HISTORY_STOP_EVENT, canWriteAskHistory } from "./ask-history-guard.js";
 import { renderAttach, syncShare } from "./attach.js";
-import { dropFavoritesForConv, syncFavRows } from "./favorites.js";
+import { clearFavoritesCache, dropFavoritesForConv, syncFavRows } from "./favorites.js";
 import { autosize } from "./input.js";
 import { moreBtn, moreDd } from "./peek.js";
 import { closeChange, historyText } from "./receipt.js";
@@ -60,17 +60,25 @@ export function Conv(id, title) {
     history: Promise.resolve(),
     historyEpoch: 0,
     detached: false,
+    askKey: Symbol(), // 首次追加返回 id 前区分各对话，不让输入历史持有整个会话
   };
 }
 
 export function setConvId(c, id) {
   if (c.id != null) liveById.delete(c.id);
   c.id = id;
-  if (id != null) liveById.set(id, c);
+  if (id != null) {
+    liveById.set(id, c);
+    if (recall.some((item) => item.owner === c.askKey)) {
+      for (const item of recall) if (item.owner === c.askKey) item.owner = id;
+      persistRecall();
+    }
+  }
   if (c === S.conv) S.convId = id;
 }
 
-// 历史写入串行化：删除/全清/转临时排在此前已发出的写入之后；转临时或删除成功后，旧队列即使迟到也不能重新创建历史。
+// 串行的只是历史变更，不等生成任务。首次追加可能还没拿到 id，删除必须排在它之后，
+// 后续写入则等删除结果：失败照常写，成功由 detached / epoch 拦住。
 export let historyWrites = Promise.resolve();
 export function enqueueHistory(change) {
   const result = historyWrites.then(change);
@@ -98,6 +106,122 @@ export function saveMsg(c, role, content, task = null, title = null, msg = null)
     return appended.msg_id;
   });
   return c.history;
+}
+
+// 保持 fb.askHistory 的字符串数组格式。另存归属，避免两会话问过相同问题时按文字误删。
+let recall = [];
+function restoreRecall() {
+  askHistory = [];
+  recall = [];
+  mutable.historyDraft = "";
+  mutable.historyIndex = -1;
+  if (!canWriteAskHistory()) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem("fb.askHistory") || "[]");
+    if (Array.isArray(saved)) askHistory = saved.filter((text) => typeof text === "string").slice(0, 50);
+    const ids = JSON.parse(localStorage.getItem("fb.askHistoryIds") || "[]");
+    if (Array.isArray(ids) && ids.length === askHistory.length) {
+      recall = askHistory.map((text, i) => ({ text, owner: Number.isInteger(ids[i]) ? ids[i] : null }));
+    }
+  } catch {}
+  if (!recall.length) recall = askHistory.map((text) => ({ text, owner: null }));
+}
+
+function persistRecall() {
+  askHistory = recall.map((item) => item.text);
+  if (!canWriteAskHistory()) return;
+  try {
+    localStorage.setItem("fb.askHistory", JSON.stringify(askHistory));
+    localStorage.setItem("fb.askHistoryIds", JSON.stringify(recall.map((item) => item.owner)));
+  } catch {
+    toast("输入历史未能同步到本地存储");
+  }
+}
+
+export function rememberAsk(c, text) {
+  if (!canWriteAskHistory() || c.tmp || c.tmpChanging || c.detached || !text) return;
+  recall.unshift({ text, owner: c.id ?? c.askKey });
+  if (recall.length > 50) recall.length = 50;
+  mutable.historyIndex = -1;
+  persistRecall();
+}
+
+function forgetAsks(remove) {
+  const selected = recall[mutable.historyIndex];
+  recall = recall.filter((item) => !remove(item));
+  mutable.historyIndex = recall.indexOf(selected);
+  if (mutable.historyIndex < 0) {
+    if (selected && ask.value === selected.text) {
+      ask.value = mutable.historyDraft;
+      autosize();
+    }
+    mutable.historyDraft = "";
+  }
+  persistRecall();
+}
+
+// 旧版没有归属。仅匹配被删记录里的用户消息，先扣掉已有明确归属的同文输入。
+function matchLegacy(rows, id) {
+  const matched = new Set();
+  for (const { role, content } of rows) {
+    if (role !== "user" || typeof content !== "string") continue;
+    const text = content.replace(/^(?:\[(?:截图|文件：[^\]]+)\] )+/, "");
+    const find = (owner) => recall.find((item) => !matched.has(item) && item.owner === owner && item.text === text);
+    const match = find(id) ?? find(null);
+    if (match) matched.add(match);
+  }
+  return matched;
+}
+
+async function eraseOne(id, c, temporary = false) {
+  let legacy;
+  if (id != null && recall.some((item) => item.owner == null)) {
+    const rows = c?.msgs ?? (await invoke("history_load", { convId: id }));
+    legacy = matchLegacy(rows, id);
+  }
+  if (id != null) {
+    await invoke("history_delete", temporary ? { convId: id, temporary: true } : { convId: id });
+    if (temporary) dropFavoritesForConv(id);
+  }
+  if (mutable.openingHistory?.id === id) mutable.openingHistory = null;
+  forgetAsks((item) => legacy?.has(item) || item.owner === c?.askKey || (id != null && item.owner === id));
+}
+
+// 点确认时已经开始但尚无历史 id 的任务也属于这一批；不碰后来新开的对话。
+function currentTasks() {
+  const targets = new Set();
+  for (const c of [...convs, ...S.tasks.map((task) => task.conv), S.conv]) {
+    if (c && !c.tmp && (c.busy || c.task || c.msgs.length)) targets.add(c);
+  }
+  return targets;
+}
+
+export function deleteHistory(id = null) {
+  const current = S.conv;
+  const targets = id == null ? currentTasks() : new Set();
+  const previous = new Set(recall);
+  return enqueueHistory(async () => {
+    if (id == null) {
+      await invoke("history_clear");
+      mutable.openingHistory = null;
+      for (const c of liveById.values()) targets.add(c);
+      const keys = new Set([...targets].map((c) => c.askKey));
+      forgetAsks((item) => previous.has(item) || keys.has(item.owner) || liveById.has(item.owner));
+      clearFavoritesCache();
+    } else {
+      const live = liveById.get(id);
+      await eraseOne(id, live);
+      if (live) targets.add(live);
+    }
+    for (const c of targets) {
+      if (c.tmp) continue;
+      c.detached = true;
+      c.historyEpoch++;
+      setConvId(c, null);
+    }
+    if (S.conv !== current || !targets.has(current) || current.tmp || mutable.openingHistory) return;
+    if (id == null || !current.busy) newChat();
+  });
 }
 
 export function syncTmp() {
@@ -152,12 +276,7 @@ export async function setTmp(c, on) {
   try {
     if (on) {
       const change = enqueueHistory(async () => {
-        const oldId = c.id;
-        if (oldId != null) {
-          await invoke("history_delete", { convId: oldId, temporary: true });
-          if (mutable.openingHistory?.id === oldId) mutable.openingHistory = null;
-          dropFavoritesForConv(oldId);
-        }
+        await eraseOne(c.id, c, true);
         setConvId(c, null);
         c.tmp = true;
         c.historyEpoch++;
@@ -350,19 +469,12 @@ export function initConversation() {
     // 鼠标点完继续输入；键盘激活保留焦点，便于获知新状态或再次切换。
     if (e.detail) ask.focus();
   };
-  askHistory = [];
-  mutable.historyDraft = "";
-  if (canWriteAskHistory()) {
-    try {
-      const saved = JSON.parse(localStorage.getItem("fb.askHistory") || "[]");
-      if (Array.isArray(saved)) askHistory = saved.filter((text) => typeof text === "string").slice(0, 50);
-    } catch {}
-  }
+  restoreRecall();
   window.addEventListener(ASK_HISTORY_STOP_EVENT, () => {
+    recall = [];
     askHistory.length = 0;
     mutable.historyIndex = -1;
   });
-  mutable.historyIndex = -1;
   tmpQ = $("#tmpQ");
   tmpOk = $("#tmpOk");
   tmpNo = $("#tmpNo");
