@@ -903,10 +903,51 @@ function D2Audits {
 }
 
 # ── D1：预算和历史走真实输入链路；另外三条没有对应产品控件，只留缺口，不拍替身 ──
-function D1Input([string]$question) {
-  D2Click (D2Target '悬浮球' '悬浮球：点一下打开，拖动换位置，右键更多' -Control Button)
+# s31 冷启动：先前实录在技能库预建结束前就开始展开胶囊；空输入框失焦会被收起。
+# 等首轮透镜探测完成、同 PID 技能库已建好并隐藏。只等状态，绝不重放点击或提问。
+function D1BudgetReady {
+  $ready = @{ reason = '尚未看到透镜底图' }
+  try {
+    [void](D2Wait {
+      if ($script:proc.HasExited -or (D2Window '悬浮球') -ne $main) { throw '启动主窗已变化' }
+      $logText = Get-Content -LiteralPath $appLog -Raw -Encoding UTF8
+      if ($logText -notmatch '透镜底图探测：' -or $logText -notmatch '透镜底图 \d+×\d+：共 \d+ms，窗口不进截图') { return }
+      $ready.reason = '技能库未完成预建或未隐藏'
+      $skills = D2Window '技能库'
+      if ($logText -match '技能库窗口预先建好' -and $skills -ne [IntPtr]::Zero -and -not [Audit.W]::IsWindowVisible($skills)) { $skills }
+    } 'WebView 冷启动超时' 10000)
+  } catch { throw "$($_.Exception.Message)：$($ready.reason)" }
+  Start-Sleep -Milliseconds 700   # 让预建期间的焦点事件（window-glass.js 延迟 150ms 检查）先结束
+}
+function D1Input([string]$question, [switch]$Budget) {
+  if ($Budget) { D1BudgetReady }
+  $ballPoint = D2Target '悬浮球' '悬浮球：点一下打开，拖动换位置，右键更多' -Control Button
+  if ($Budget) {
+    $rect = New-Object Audit.W+RECT
+    if ($ballPoint.hwnd -ne $main -or -not [Audit.W]::GetWindowRect($main, [ref]$rect) -or
+        $rect.Right - $rect.Left -ne 120 -or $rect.Bottom - $rect.Top -ne 120 -or
+        [Math]::Abs($ballPoint.x - $rect.Left - 60) -gt 8 -or [Math]::Abs($ballPoint.y - $rect.Top - 60) -gt 8) {
+      throw '预算录制：UIA 小球不在原主窗收起态球心，未点击'
+    }
+  }
+  D2Click $ballPoint
   Start-Sleep -Milliseconds 1400
+  if ($Budget) {
+    $state = @{ last = '等待展开' }
+    try {
+      [void](D2Wait {
+        $bounds = New-Object Audit.W+RECT
+        if ((D2Window '悬浮球') -ne $main -or -not [Audit.W]::GetWindowRect($main, [ref]$bounds)) { throw '单击后主窗已变化' }
+        $width = $bounds.Right - $bounds.Left; $height = $bounds.Bottom - $bounds.Top
+        $focused = [Audit.W]::GetForegroundWindow() -eq $main
+        $state.last = "主窗 HWND=$main ${width}x${height} 前台=$focused"
+        # state.js：BIG_W = 340 + 12 × 2。只轮询原窗口，不补点。
+        $width -eq 364 -and $height -ge 120 -and $focused
+      } '单击后未保持展开或失焦，不再点击' 3000)
+    } finally { Note 's31' "预建及透镜就绪，实点一次 ($($ballPoint.x),$($ballPoint.y))，$($state.last)" }
+  }
   $box = D2Target '悬浮球' '输入问题'
+  if ($Budget -and ($box.hwnd -ne $main -or [Audit.W]::GetForegroundWindow() -ne $main)) { throw '输入框不在原前台主窗' }
   D2Click $box
   if ([Audit.W]::GetForegroundWindow() -ne $box.hwnd) { throw '悬浮球输入框不在前台' }
   TypeText $question
@@ -1060,7 +1101,7 @@ function D1Audits {
       } catch { throw "D1 PID=$script:appPid，目录 $longData；$($_.Exception.Message)；$($gate.reason)" }
       Note $run.id "便携启动核实 PID=$script:appPid HWND=$main，短路径展开=$($data -ne $longData)，history.db=$($gate.dbBytes) B，WAL=$($gate.walBytes) B"
       if ($run.id.StartsWith('s31')) {
-        $inputWindow = D1Input 'd1 budget'
+        $inputWindow = D1Input 'd1 budget' -Budget
       } else {
         $inputWindow = D1Input 'd1 history'
         if ([Audit.W]::GetForegroundWindow() -ne $inputWindow) { throw '输入后焦点已离开悬浮球' }
