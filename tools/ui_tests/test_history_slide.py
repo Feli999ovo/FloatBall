@@ -44,7 +44,9 @@ async def test_history_slide_round_trip(orb_page):
               f'历史从右滑入、向右滑出，对话反向显隐：{samples}')
         check(samples['focus'] and samples['inert'] == [not entering, entering, entering, entering],
               '切换立即隔离离场控件，焦点随同一历史按钮往返')
-        await pg.wait_for_function("!document.querySelector('#vHist').getAnimations().length")
+        # 采样只快进了位移和透明度；进退两向都要等各层独立延迟的 visibility，不等子树常驻动画。
+        await pg.wait_for_function("""() => ['#vHist', '#card > header', '#vChat', '.ctab'].every(s =>
+            !document.querySelector(s).getAnimations().some(a => a instanceof CSSTransition))""", timeout=3000)
         check(await pg.is_visible('#vHist') == entering and await pg.is_hidden('#vChat') == entering
               and await pg.is_hidden('.ctab') == entering, '落定后只显示当前页')
     check(await pg.input_value('#ask') == '未发送的草稿', '原路返回保留草稿')
