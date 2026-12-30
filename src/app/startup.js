@@ -58,10 +58,10 @@ export function initStartup() {
     // 还没设置模型：小球露出好奇的表情提醒一下，不自动展开，免得挡住屏幕
     if (needsSetup()) mood("curious", 4000);
     if (S.cfg?.config_notice) showStartupNotice(S.cfg.config_notice, true);
-    else if (S.cfg?.shortcut_notice) {
+    // 默认截屏键静默启动；仅旧绑定、自定义键或注册冲突需要一次性说明。
+    else if (S.cfg?.shortcut_notice && (S.cfg.capture_shortcut !== "Alt+S" || S.cfg.shortcut_warning)) {
       const key = S.cfg.platform === "macos" ? "⌥ S" : "Alt+S";
-      const custom = S.cfg.capture_shortcut !== "Alt+S" || S.cfg.shortcut_warning;
-      showStartupNotice(custom ? `截屏默认 ${key}，原设置不变` : `截屏提问：${key}`);
+      showStartupNotice(`截屏默认 ${key}，原设置不变`);
     }
   })();
 }
