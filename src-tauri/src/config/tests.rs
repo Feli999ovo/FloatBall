@@ -374,6 +374,121 @@ fn capture_shortcut_upgrade_preserves_existing_bindings() {
 }
 
 #[test]
+fn shortcut_fallback_is_active_only_and_retries_primary_after_reload() {
+    let primary: Shortcut = "Alt+Space".parse().unwrap();
+    let fallback: Shortcut = "Alt+J".parse().unwrap();
+    let capture: Shortcut = "Alt+S".parse().unwrap();
+    let share: Shortcut = "Alt+Shift+S".parse().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let config = Config::load(d.path());
+    let plan = config.shortcut_plan().unwrap();
+    let mut attempts = vec![];
+    let result = activate_shortcuts(&plan, |key| {
+        attempts.push(key);
+        if key == primary {
+            Err("occupied".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(attempts[..2], [primary, fallback]);
+    assert!(result.toggle_fallback);
+    assert!(result.warning.is_none());
+    assert!(result.active.contains(&(fallback, "toggle")));
+    assert!(!result.active.contains(&(primary, "toggle")));
+    assert!(result.active.contains(&(capture, "capture")));
+    assert!(result.active.contains(&(share, "share")));
+
+    config.save(d.path()).unwrap();
+    let reloaded = Config::load(d.path());
+    assert_eq!(reloaded.shortcut, "Alt+Space");
+    let available = activate_shortcuts(&reloaded.shortcut_plan().unwrap(), |_| Ok(()));
+    assert!(available.active.contains(&(primary, "toggle")));
+    assert!(!available.toggle_fallback);
+}
+
+#[test]
+fn shortcut_fallback_does_not_steal_bindings_or_replace_custom_toggle() {
+    let primary: Shortcut = "Alt+Space".parse().unwrap();
+    let fallback: Shortcut = "Alt+J".parse().unwrap();
+    let custom: Shortcut = "Control+K".parse().unwrap();
+    let assigned = Config {
+        new_shortcut: "Alt+J".into(),
+        ..Config::default()
+    };
+    let mut attempts = vec![];
+    let result = activate_shortcuts(&assigned.shortcut_plan().unwrap(), |key| {
+        attempts.push(key);
+        if key == primary {
+            Err("occupied".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(attempts.iter().filter(|&&key| key == fallback).count(), 1);
+    assert!(!result.toggle_fallback);
+    assert!(result.active.contains(&(fallback, "new_chat")));
+    assert!(result.warning.unwrap().contains("Alt+J 已分给其他操作"));
+
+    let custom_config = Config {
+        shortcut: "Control+K".into(),
+        ..Config::default()
+    };
+    let mut attempts = vec![];
+    let result = activate_shortcuts(&custom_config.shortcut_plan().unwrap(), |key| {
+        attempts.push(key);
+        if key == custom {
+            Err("occupied".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(attempts.contains(&custom));
+    assert!(!attempts.contains(&fallback));
+    assert!(!result.active.iter().any(|&(_, action)| action == "toggle"));
+    assert!(result.warning.is_some());
+
+    let plan = Config::default().shortcut_plan().unwrap();
+    let result = activate_shortcuts(&plan, |key| {
+        if [primary, fallback].contains(&key) {
+            Err("occupied".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(!result.active.iter().any(|&(_, action)| action == "toggle"));
+    assert!(result.active.iter().any(|&(_, action)| action == "capture"));
+    assert!(result.warning.unwrap().contains("Alt+J 也被占用"));
+}
+
+#[test]
+fn shortcut_notice_is_once_without_rewriting_legacy_bindings() {
+    let d = tempfile::tempdir().unwrap();
+    let path = Config::path(d.path());
+    for legacy in [
+        r#"{"shortcut":"Alt+S","share_shortcut":""}"#,
+        r#"{"version":3,"shortcut":"Alt+S","share_shortcut":""}"#,
+    ] {
+        fs::write(&path, legacy).unwrap();
+        let c = Config::load(d.path());
+        assert_eq!(c.shortcut, "Alt+S");
+        assert!(c.capture_shortcut.is_empty());
+        assert!(c.share_shortcut.is_empty());
+        assert!(c.shortcut_plan().is_ok());
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+    }
+    let original = fs::read(&path).unwrap();
+    assert!(mark_shortcut_notice(d.path()));
+    assert!(!mark_shortcut_notice(d.path()));
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    let c = Config::load(d.path());
+    c.save(d.path()).unwrap();
+    assert_eq!(Config::load(d.path()), c);
+    assert!(!mark_shortcut_notice(d.path()));
+}
+
+#[test]
 fn reads_single_model_config_from_early_versions() {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(

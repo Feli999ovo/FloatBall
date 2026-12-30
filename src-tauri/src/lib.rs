@@ -144,7 +144,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use tauri::async_runtime::JoinHandle;
 use tauri::ipc::Channel;
@@ -159,6 +158,7 @@ pub struct AppState {
     cfg_dir: PathBuf,
     /// 启动时读取 config.json 失败后的提示，界面取配置时展示给用户
     config_notice: Option<String>,
+    shortcut_notice: bool,
     /// models.dev 的模型资料（查能力用）；联网时每天更新一次，存在 data_dir
     catalog: Mutex<Catalog>,
     catalog_busy: Mutex<bool>,
@@ -167,8 +167,7 @@ pub struct AppState {
     chats: Mutex<HashMap<String, JoinHandle<()>>>,
     asks: Arc<agent::Asks>,
     changes: Arc<changes::Changes>,
-    /// 已注册的全局快捷键和它触发的动作（发给小球窗口的 menu 事件名）
-    shortcuts: Mutex<Vec<(Shortcut, &'static str)>>,
+    shortcuts: Mutex<config::RegisteredShortcuts>,
     menu_window: Mutex<Option<capture::WindowKey>>,
     current_window: Mutex<Option<capture::WindowKey>>,
     screen_capture: tokio::sync::Mutex<()>,
@@ -260,48 +259,18 @@ fn show_ball<R: Runtime>(app: &AppHandle<R>) {
 
 // ───────── 菜单、托盘、快捷键 ─────────
 
-/// 写法不对或两个一样时返回 Err；写法没问题但被别的程序占用时返回 Ok(Some(提示))
 fn register_shortcuts<R: Runtime>(
     app: &AppHandle<R>,
-    state: &AppState,
-    cfg: &Config,
-) -> Result<Option<String>, String> {
-    let parse = |s: &str| -> Result<Option<Shortcut>, String> {
-        let s = s.trim();
-        if s.is_empty() {
-            return Ok(None);
-        }
-        Shortcut::from_str(s)
-            .map(Some)
-            .map_err(|e| format!("快捷键「{s}」写法不对：{e}"))
-    };
-    let mut list: Vec<(Shortcut, &'static str)> = vec![];
-    for (v, act) in cfg.shortcut_bindings() {
-        // 默认的右 Alt 由划词线程读按键状态。
-        if act == "talk" && v == config::TALK_RALT {
-            continue;
-        }
-        if let Some(sc) = parse(v)? {
-            if list.iter().any(|(o, _)| *o == sc) {
-                return Err(format!("快捷键「{v}」重复了，每个只能用一次"));
-            }
-            list.push((sc, act));
-        }
-    }
+    plan: &[(Shortcut, &'static str)],
+) -> config::RegisteredShortcuts {
     let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    let mut errs = vec![];
-    for (s, _) in &list {
-        if let Err(e) = gs.register(*s) {
-            errs.push(format!("{s} 被别的程序占用了（{e}）"));
-        }
+    if let Err(e) = gs.unregister_all() {
+        return config::RegisteredShortcuts {
+            warning: Some(format!("无法更新全局快捷键（{e}）")),
+            ..Default::default()
+        };
     }
-    *state.shortcuts.lock().unwrap() = list;
-    Ok(if errs.is_empty() {
-        None
-    } else {
-        Some(errs.join("；"))
-    })
+    config::activate_shortcuts(plan, |key| gs.register(key).map_err(|e| e.to_string()))
 }
 
 /// 首次启动或上次的位置已经不在任何屏幕上（拔了外接屏）时，放到主屏右侧中间
@@ -376,11 +345,14 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, sc, ev| {
-                    let st = app.state::<AppState>();
+                    let Some(st) = app.try_state::<AppState>() else {
+                        return;
+                    };
                     let act = st
                         .shortcuts
                         .lock()
                         .unwrap()
+                        .active
                         .iter()
                         .find(|(s, _)| s == sc)
                         .map(|(_, a)| *a);
@@ -453,10 +425,22 @@ pub fn run() {
             let changes = changes::Changes::open(&data_dir.join("history.db"), &data_dir);
             changes.prune(std::time::SystemTime::now());
             changes::prune_dirs(&data_dir.join("改动备份"), std::time::SystemTime::now());
+            let shortcuts = match cfg.shortcut_plan() {
+                Ok(plan) => register_shortcuts(app.handle(), &plan),
+                Err(e) => config::RegisteredShortcuts {
+                    warning: Some(e),
+                    ..Default::default()
+                },
+            };
+            if let Some(warning) = &shortcuts.warning {
+                log::warn!("[快捷键] {warning}");
+            }
+            let shortcut_notice = loaded.issue.is_none() && config::mark_shortcut_notice(&cfg_dir);
             app.manage(AppState {
                 cfg: Mutex::new(cfg.clone()),
                 cfg_dir,
                 config_notice,
+                shortcut_notice,
                 catalog: Mutex::new(Catalog::load(&data_dir)),
                 catalog_busy: Mutex::new(false),
                 data_dir: data_dir.clone(),
@@ -464,7 +448,7 @@ pub fn run() {
                 chats: Mutex::new(HashMap::new()),
                 asks: Arc::new(agent::Asks::default()),
                 changes: Arc::new(changes),
-                shortcuts: Mutex::new(vec![]),
+                shortcuts: Mutex::new(shortcuts),
                 menu_window: Mutex::new(None),
                 current_window: Mutex::new(None),
                 screen_capture: tokio::sync::Mutex::new(()),
@@ -488,10 +472,6 @@ pub fn run() {
             update::spawn(handle.clone(), |app| {
                 app.state::<AppState>().cfg.lock().unwrap().update_check
             });
-            match register_shortcuts(&handle, &app.state::<AppState>(), &cfg) {
-                Ok(None) => {}
-                Ok(Some(e)) | Err(e) => eprintln!("[快捷键] {e}"),
-            }
 
             // 托盘 / 菜单栏图标
             #[cfg(target_os = "macos")]
