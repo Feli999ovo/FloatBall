@@ -270,7 +270,8 @@ body.collapsed #orb.need[data-done] .dn { opacity: 0; }
 #orbBudget:empty { opacity: 0; }
 /* 后台任务进度环：收起、没睡、至少一个任务在跑时，球外一圈细环（progress.js 写 data-prog：run 按步数填 / spin 拿不到步数时转圈 / full 完成补满）。
    放在 .float 里跟着球浮动；半径比「!」和左上完成数的外沿大一圈，不压住它们，也不碰眼睛 */
-#orb .prog { position: absolute; left: -6px; top: -6px; width: calc(100% + 12px); height: calc(100% + 12px); pointer-events: none; fill: none; stroke-width: 2;
+#orb .prog { --ring-pad: calc(8px * var(--orb-scale)); position: absolute; left: calc(-1 * var(--ring-pad)); top: calc(-1 * var(--ring-pad));
+  width: calc(100% + 2 * var(--ring-pad)); height: calc(100% + 2 * var(--ring-pad)); pointer-events: none; fill: none; stroke-width: 2;
   opacity: 0; transition: opacity 0.4s; }
 #orb .prog-t { stroke: var(--eye, #fff1dc); stroke-opacity: 0.16; }
 #orb .prog-v { stroke: var(--eye, #fff1dc); stroke-opacity: 0.72; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 100; transition: stroke-dashoffset 0.4s ease-out, stroke-opacity 0.2s; }
