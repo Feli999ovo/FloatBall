@@ -903,9 +903,9 @@ function D2Audits {
 }
 
 # ── D1：预算和历史走真实输入链路；另外三条没有对应产品控件，只留缺口，不拍替身 ──
-# s31 冷启动：先前实录在技能库预建结束前就开始展开胶囊；空输入框失焦会被收起。
+# 两条输入链路都使用全新便携目录，空输入框失焦会被收起。
 # 等首轮透镜探测完成、同 PID 技能库已建好并隐藏。只等状态，绝不重放点击或提问。
-function D1BudgetReady {
+function D1Ready {
   $ready = @{ reason = '尚未看到透镜底图' }
   try {
     [void](D2Wait {
@@ -919,18 +919,57 @@ function D1BudgetReady {
   } catch { throw "$($_.Exception.Message)：$($ready.reason)" }
   Start-Sleep -Milliseconds 700   # 让预建期间的焦点事件（window-glass.js 延迟 150ms 检查）先结束
 }
-function D1Input([string]$question, [switch]$Budget) {
-  if ($Budget) { D1BudgetReady }
-  $ballPoint = D2Target '悬浮球' '悬浮球：点一下打开，拖动换位置，右键更多' -Control Button
-  if ($Budget) {
-    $rect = New-Object Audit.W+RECT
-    if ($ballPoint.hwnd -ne $main -or -not [Audit.W]::GetWindowRect($main, [ref]$rect) -or
-        $rect.Right - $rect.Left -ne 120 -or $rect.Bottom - $rect.Top -ne 120 -or
-        [Math]::Abs($ballPoint.x - $rect.Left - 60) -gt 8 -or [Math]::Abs($ballPoint.y - $rect.Top - 60) -gt 8) {
-      throw '预算录制：UIA 小球不在原主窗收起态球心，未点击'
-    }
+# 每次新建的便携目录都可能首次提示截屏快捷键。startup.js 等 100ms 后尝试显示，
+# peek.js 将窗口扩为 380×180，6000ms 后淡出 220ms，再恢复原窗。只观察，不点泡。
+function D1BallSample {
+  $hw = D2Window '悬浮球'
+  if ($script:proc.HasExited -or $hw -ne $main -or -not [Audit.W]::IsWindowVisible($hw)) {
+    throw "主窗不可用：预期 HWND=$main 实际 HWND=$hw"
   }
-  D2Click $ballPoint
+  $rect = New-Object Audit.W+RECT
+  if (-not [Audit.W]::GetWindowRect($hw, [ref]$rect)) { throw "无法读取主窗 HWND=$hw 的矩形" }
+  $w = $rect.Right - $rect.Left; $h = $rect.Bottom - $rect.Top
+  $bounds = "HWND=$hw rect=($($rect.Left),$($rect.Top)) ${w}x${h}"
+  $point = $null
+  try { $point = D2Target '悬浮球' '悬浮球：点一下打开，拖动换位置，右键更多' 350 -Control Button }
+  catch { $diag.last = "$bounds UIA 未就绪：$($_.Exception.Message)"; return }
+  $diag.last = "$bounds UIA=($($point.x),$($point.y)) HWND=$($point.hwnd)"
+  if ($point.hwnd -ne $main) { throw 'UIA 小球不属于原主窗' }
+  if ($w -ne 120 -or $h -ne 120 -or [Math]::Abs($point.x - $rect.Left - 60) -gt 8 -or
+      [Math]::Abs($point.y - $rect.Top - 60) -gt 8) { return }
+  $point.bounds = $bounds
+  return $point
+}
+function D1OpenBall {
+  $diag = @{ last = '等待主窗'; first = $true; held = $null }
+  try {
+    $ballPoint = D2Wait {
+      $p = D1BallSample
+      if ($diag.first) { Note $run.id "启动观察：$($diag.last)"; $diag.first = $false }
+      if (-not $p) { $diag.held = $null; return }
+      if (-not $diag.held -or $diag.held.bounds -ne $p.bounds -or
+          [Math]::Abs($diag.held.x - $p.x) -gt 8 -or [Math]::Abs($diag.held.y - $p.y) -gt 8) {
+        $diag.held = $p
+        $diag.timer = [Diagnostics.Stopwatch]::StartNew()
+        return
+      }
+      if ($diag.timer.ElapsedMilliseconds -ge 350) { $p }
+    } '未等到启动泡自然收回且球心稳定' 12000
+    Note $run.id "收稳：$($diag.last)"
+    MoveTo $ballPoint.x $ballPoint.y; Start-Sleep -Milliseconds 120
+    $again = D1BallSample
+    if (-not $again -or $again.bounds -ne $ballPoint.bounds -or
+        [Math]::Abs($again.x - $ballPoint.x) -gt 8 -or [Math]::Abs($again.y - $ballPoint.y) -gt 8 -or
+        [Audit.W]::RootAt($ballPoint.x, $ballPoint.y) -ne $main -or
+        [System.Windows.Forms.Cursor]::Position.X -ne $ballPoint.x -or [System.Windows.Forms.Cursor]::Position.Y -ne $ballPoint.y) {
+      throw '移入后球窗或落点已变化'
+    }
+  } catch { throw "$($_.Exception.Message)；$($diag.last)；未点击" }
+  LDown; Start-Sleep -Milliseconds 90; LUp
+}
+function D1Input([string]$question, [switch]$Budget) {
+  D1Ready
+  D1OpenBall
   Start-Sleep -Milliseconds 1400
   if ($Budget) {
     $state = @{ last = '等待展开' }
@@ -940,13 +979,14 @@ function D1Input([string]$question, [switch]$Budget) {
         if ((D2Window '悬浮球') -ne $main -or -not [Audit.W]::GetWindowRect($main, [ref]$bounds)) { throw '单击后主窗已变化' }
         $width = $bounds.Right - $bounds.Left; $height = $bounds.Bottom - $bounds.Top
         $focused = [Audit.W]::GetForegroundWindow() -eq $main
-        $state.last = "主窗 HWND=$main ${width}x${height} 前台=$focused"
+        $state.last = "主窗 HWND=$main rect=($($bounds.Left),$($bounds.Top)) ${width}x${height} 前台=$focused"
         # state.js：BIG_W = 340 + 12 × 2。只轮询原窗口，不补点。
         $width -eq 364 -and $height -ge 120 -and $focused
       } '单击后未保持展开或失焦，不再点击' 3000)
-    } finally { Note 's31' "预建及透镜就绪，实点一次 ($($ballPoint.x),$($ballPoint.y))，$($state.last)" }
+    } finally { Note $run.id "实点一次后：$($state.last)" }
   }
   $box = D2Target '悬浮球' '输入问题'
+  Note $run.id "输入问题 HWND=$($box.hwnd) UIA=($($box.x),$($box.y))"
   if ($Budget -and ($box.hwnd -ne $main -or [Audit.W]::GetForegroundWindow() -ne $main)) { throw '输入框不在原前台主窗' }
   D2Click $box
   if ([Audit.W]::GetForegroundWindow() -ne $box.hwnd) { throw '悬浮球输入框不在前台' }
