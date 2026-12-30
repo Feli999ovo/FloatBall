@@ -1,4 +1,6 @@
 """s31：预算卡在 AI 消息内，仍要保留原型的卡间距和标题间距。"""
+import asyncio
+
 from ui_support import enable_model
 
 
@@ -38,9 +40,15 @@ async def test_budget_without_plan(orb_page):
     assert await card.evaluate("c => c.getBoundingClientRect().top - c.parentElement.getBoundingClientRect().top") == 0
     await card.locator(".x-pri").click()
     await pg.locator(".m.ai > .txt:not(:empty)").wait_for(timeout=5000)
-    gap = await card.evaluate("""card => {
-        const text = card.parentElement.querySelector('.txt');
-        return card.getBoundingClientRect().top - text.getBoundingClientRect().bottom;
-    }""")
+    # reduce 仍可能有短暂过渡；只等这张卡的上边距过渡结束，再读实际间距。
+    gap = await asyncio.wait_for(
+        card.evaluate("""async card => {
+            const transitions = card.getAnimations().filter(a => a.transitionProperty === 'margin-top');
+            await Promise.all(transitions.map(a => a.finished));
+            const text = card.parentElement.querySelector('.txt');
+            return card.getBoundingClientRect().top - text.getBoundingClientRect().bottom;
+        }"""),
+        timeout=5,
+    )
     assert gap == 6
     assert not errors
