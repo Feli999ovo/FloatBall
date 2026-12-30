@@ -123,8 +123,8 @@ async def test_more_long_chat(orb_page):
     assert not errors
 
 
-async def test_more_last_history_card(orb_page):
-    pg, _, errors = orb_page
+async def test_more_last_history_card(orb_page_72):
+    pg, _, errors = orb_page_72
     await _open_chat(pg)
     # 最后一条是只有提问的历史会话，真实打开后卡片变矮，下方空间不够。
     await pg.evaluate("""__mock.convs = Array.from({length: 30}, (_, i) => ({
@@ -143,4 +143,23 @@ async def test_more_last_history_card(orb_page):
     check(await pg.evaluate("S.conv.id === __mock.convs.at(-1).id") and await pg.inner_text('#msgs .m.user') == '历史问题29',
           '确实打开末项对应的对话卡片')
     await _check_menu(pg, '历史末项', 'up')
+    assert not errors
+
+
+async def test_more_last_history_card_default_96(orb_page):
+    pg, _, errors = orb_page
+    await _open_chat(pg)
+    await pg.evaluate("""__mock.convs = Array.from({length: 30}, (_, i) => ({
+        id: i + 101, title: '历史对话' + i, updated: Date.now() - 1000 * i,
+        msgs: [{role: 'user', content: '历史问题' + i}]
+    }))""")
+    await pg.click('#histBtn')
+    last = pg.locator('#histList li').last
+    await last.wait_for()
+    await last.scroll_into_view_if_needed()
+    await last.click()
+    await pg.locator('#vChat .m.user').wait_for()
+    check(await pg.evaluate("S.conv.id === __mock.convs.at(-1).id") and await pg.inner_text('#msgs .m.user') == '历史问题29',
+          '默认 96px 确实打开末项对应的对话卡片')
+    await _check_menu(pg, '默认96历史末项', 'down')
     assert not errors
