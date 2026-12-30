@@ -1,6 +1,7 @@
 """交互审计：在原型（design-reference/index.html）里做和 tools/audit-windows.ps1 一样的动作，录成帧序列。
 
 用法：python3 tools/audit_proto.py <输出目录> [只录的场景前缀,逗号分隔]
+- D1 仅显式单独调度 s31,s32,s33,s34；s34 自动附带 s34b（原型收藏），s32/s33/s34b 无 Windows 对应物。
 - 视口 1024×768、1 倍像素（和 GitHub windows-latest 的桌面一样大），小球中心在 (922,370)，和 Windows 那边对齐。
 - 用 Chrome 的 screencast 拿每一帧（带时间戳），再按 30 帧/秒重采样、裁出和 Windows 同一块区域。
 - 页面里加一个假指针（截图里没有系统指针），跟着 pointermove 走。
@@ -9,7 +10,7 @@
 """
 import asyncio, base64, io, json, os, sys, time
 from PIL import Image
-from playwright.async_api import CDPSession, Locator, Page, async_playwright
+from playwright.async_api import CDPSession, Locator, Page, async_playwright, expect
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VW, VH = 1024, 768
@@ -40,6 +41,13 @@ EV_MARK = {"click": ("pointerdown", 0), "down": ("pointerdown", 0), "rclick": ("
            "moreDown": ("pointerdown", 0), "moreOpen": ("pointerup", 0), "againDown": ("pointerdown", 0), "moreClose": ("pointerup", 0)}
 
 
+D1_EVENTS: dict[str, tuple[str, int | str]] = {k: ("pointerup", 0) for k in (
+    "demo", "extend", "replace", "undo", "select_skill", "remove_skill", "history", "reopen", "star", "favorites", "read_fav",
+)}
+D1_EVENTS["slash"] = ("keydown", "/")
+EV_MARK.update(D1_EVENTS)
+
+
 def fix_marks(run, ev):
     used = set()
     for i, (t, s) in enumerate(run.marks):
@@ -50,6 +58,8 @@ def fix_marks(run, ev):
         hit = next((j for j, e in enumerate(ev) if j not in used and e[1] == typ and t - 0.05 <= e[0] <= t + 1
                     and (e[3] == arg if isinstance(arg, str) else e[2] == arg)), None)
         if hit is None:
+            if s in D1_EVENTS:
+                raise RuntimeError(f"未观察到页面输入事件：{s}")
             continue
         used.add(hit)
         run.marks[i] = (ev[hit][0], s)
@@ -65,6 +75,7 @@ class Run:
     def __init__(self, page, cdp):
         self.page, self.cdp, self.frames, self.marks, self.t0 = page, cdp, [], [], None
         self.mx, self.my = 0, 0
+        self.answer = ""  # s34 重新打开后核对同一条历史回答
         self.target: Locator | None = None  # D2：准备就绪的真实可见控件
 
     def now(self):
@@ -256,6 +267,144 @@ async def s27(r):
     await d2_open(r, D2_NAME)
 
 
+# D1：只走页面已有的入口。s34b 随 s34 补录，不能因 Windows 缺收藏而丢掉历史对拍。
+D1_QUERY = "d1 history"
+
+
+async def prep_s31(r):
+    return r.page.locator("#budgetBtn")
+
+
+async def s31(r):
+    r.mark("demo"); await r.target.click(timeout=2000)
+    # 预览在对话外，鼠标按下会同时收起对话；用真实按钮的键盘操作收回预览。
+    toggle = r.page.locator('#pnlTog[aria-expanded="true"]')
+    await expect(toggle).to_be_visible()
+    await toggle.press("Enter", timeout=2000)
+    await expect(r.page.locator("#pnlPill")).to_be_visible()
+    card = r.page.get_by_role("group", name="预算已用完", exact=True)
+    more = card.get_by_role("button", name="再给 2万", exact=True)
+    await more.wait_for(timeout=15000)
+    r.mark("paused")
+    await expect(card.locator(".x-apd")).to_have_text("已用 5.0万 / 5万 tokens，已暂停")
+    await expect(card.get_by_role("button", name="停止", exact=True)).to_be_enabled()
+    await r.sleep(550)
+    r.mark("extend"); await more.click(timeout=2000)
+    await expect(card.locator(".x-apn")).to_have_text("上限加到 7万 tokens，继续")
+    await expect(more).to_be_disabled()
+    await expect(card.locator(".x-apn")).to_be_in_viewport()
+    r.mark("continued")
+    await r.sleep(650)
+
+
+async def prep_s32(r):
+    # 只改原型自己的示例备忘录。拖选首行一段（>=2 字），原型按整行提供改写。
+    line = r.page.locator("#appWin li").first
+    box = await line.bounding_box(timeout=3000)
+    if not box:
+        raise RuntimeError("没有可见的备忘录首行")
+    x, y = box["x"] + 3, box["y"] + box["height"] / 2
+    await r.move(x, y); await r.page.mouse.down()
+    await r.glide(x, y, x + 55, y, 300); await r.page.mouse.up()
+    await r.page.locator('#selBar.on [data-a="rew"]').click(timeout=3000)
+    return r.page.locator("#msgs .x-sel-alt").get_by_role("button", name="替换原文", exact=True).first
+
+
+async def s32(r):
+    line = r.page.locator("#appWin li").first
+    original = await line.inner_text()
+    replacement = await r.target.locator("..").locator("span").inner_text()
+    if original == replacement:
+        raise RuntimeError("改写未产生不同的文本")
+    r.mark("replace"); await r.target.click(timeout=2000)
+    toast = r.page.locator("#undoToast.on")
+    await expect(line).to_have_text(replacement)
+    await expect(toast.locator("#undoMsg")).to_have_text("已替换原文")
+    await r.sleep(550); r.mark("bar")
+    r.mark("undo"); await toast.locator("#undoBtn").click(timeout=2000)
+    await expect(line).to_have_text(original)
+    await expect(toast.locator("#undoMsg")).to_have_text("已撤销")
+    await expect(toast.locator("#undoBtn")).to_be_hidden()
+    await r.sleep(450); r.mark("restored")
+
+
+async def prep_s33(r):
+    await r.click(BX, BY); await r.sleep(1400)
+    box = r.page.locator("#ask")
+    await box.click(timeout=3000)
+    return box
+
+
+async def s33(r):
+    await expect(r.target).to_be_focused()
+    r.mark("slash"); await r.key("/")
+    option = r.page.locator('#slash [role="option"]').filter(has_text="周报写法")
+    await expect(option).to_be_visible()
+    await r.sleep(450); r.mark("options")
+    r.mark("select_skill"); await option.click(timeout=2000)
+    remove = r.page.get_by_role("button", name="移除技能「周报写法」", exact=True)
+    await expect(remove).to_be_visible()
+    await expect(r.page.locator("#slash")).to_be_hidden()
+    await expect(r.target).to_have_value("")
+    await r.sleep(450); r.mark("pill")
+    r.mark("remove_skill"); await remove.click(timeout=2000)
+    await expect(r.page.locator(".x-skpill")).to_be_hidden()
+    await expect(r.target).to_have_attribute("aria-label", "输入问题")
+    await r.sleep(450); r.mark("removed")
+
+
+async def d1_answer(r):
+    await ask(r, D1_QUERY)
+    await r.page.locator("#msgs .x-mm").wait_for(timeout=8000)
+    await expect(r.page.locator("#chatTitle")).to_have_text(D1_QUERY)
+
+
+async def prep_s34(r):
+    await d1_answer(r)
+    r.answer = await r.page.locator("#msgs .x-ma").inner_text()
+    await r.page.locator("#chatNew").click(timeout=3000)
+    await expect(r.page.locator("#msgs .x-empty")).to_be_visible()
+    await r.sleep(1800)  # 避开「已存入历史记录」提示
+    return r.page.locator("#chatHist")
+
+
+async def s34(r):
+    r.mark("history"); await r.target.click(timeout=2000)
+    title = r.page.locator("#hist.on #histList .x-hr b").get_by_text(D1_QUERY, exact=True)
+    await expect(title).to_be_visible()
+    await r.sleep(500); r.mark("listed")
+    r.mark("reopen"); await title.click(timeout=2000)
+    await expect(r.page.locator("#chatTitle")).to_have_text(D1_QUERY)
+    await expect(r.page.locator("#msgs .x-ma")).to_have_text(r.answer)
+    await r.sleep(500); r.mark("restored")
+
+
+async def prep_s34b(r):
+    await d1_answer(r)
+    await r.page.locator("#msgs .x-ma").hover(timeout=2000)
+    return r.page.locator('#msgs [data-f="star"][aria-pressed="false"]')
+
+
+async def s34b(r):
+    answer = await r.page.locator("#msgs .x-ma").inner_text()
+    r.mark("star"); await r.target.click(timeout=2000)
+    await expect(r.page.locator('#msgs [data-f="star"]')).to_have_attribute("aria-pressed", "true")
+    await r.sleep(600); r.mark("starred")
+    r.mark("history"); await r.page.locator("#chatHist").click(timeout=2000)
+    tab = r.page.locator('#hist.on [data-fv="fav"]')
+    await expect(tab).to_be_visible(); await r.sleep(450)
+    r.mark("favorites"); await tab.click(timeout=2000)
+    await expect(tab).to_have_attribute("aria-selected", "true")
+    source = r.page.locator("#histList .x-fvh").get_by_text(f"来自「{D1_QUERY}」", exact=True)
+    await expect(source).to_be_visible()
+    await r.sleep(450); r.mark("listed")
+    r.mark("read_fav"); await source.click(timeout=2000)
+    await expect(r.page.locator("#favRo")).to_be_visible()
+    await expect(r.page.locator("#favRoTxt")).to_have_text(answer)
+    await r.sleep(450); r.mark("readonly")
+
+
+D1_PREP = {"s31": prep_s31, "s32": prep_s32, "s33": prep_s33, "s34": prep_s34, "s34b": prep_s34b}
 D2_PREP = {"s25": prep_s25, "s26": prep_s26, "s27": prep_s27, "s28": prep_s28}
 SCENES = [
     ("s01_待机呼吸", "orb", 3000, s01, False), ("s02_悬停眼睛跟随", "orb", 1200, s02, False),
@@ -271,6 +420,9 @@ SCENES = [
     ("s29_短卡片更多菜单", "wide", 350, s29, False),
     ("s25_技能库预建与Esc关闭", "full", 225, s25, False), ("s26_设置入口开技能库", "full", 225, d2_open, False),
     ("s27_回答存为技能后开库", "full", 225, s27, False), ("s28_任务入口开技能库", "full", 225, d2_open, False),
+    ("s31_超出预算卡", "full", 300, s31, False), ("s32_替换原文撤销条", "full", 300, s32, False),
+    ("s33_斜杠技能药丸", "full", 300, s33, False), ("s34_历史记录", "full", 300, s34, False),
+    ("s34b_回答收藏与只读卡", "full", 300, s34b, False),
 ]
 
 
@@ -284,23 +436,43 @@ async def main():
         await record(out, only, base + "/index.html")
 
 
+def selected(key, sid, only):
+    if key in D1_PREP:
+        return key in only or (key == "s34b" and "s34" in only)
+    return any(sid.startswith(o) for o in only) if only else key not in D2_PREP
+
+
 async def record(out, only, url):
     async with async_playwright() as p:
-        b = await p.chromium.launch(args=["--disable-gpu-vsync"])
+        args = ["--disable-gpu-vsync"]
+        if set(only) & D1_PREP.keys():
+            if set(only) - D1_PREP.keys():
+                raise ValueError("D1 请单独调度 s31,s32,s33,s34")
+            # 原型含外部字体和 preconnect；D1 只允许本次 HTTP 原型源。
+            args += ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
+        b = await p.chromium.launch(args=args)
         page: Page | None = None
         cdp: CDPSession | None = None
         for sid, reg, tail, act, cont in SCENES:
-            prep = D2_PREP.get(sid.split("_")[0])
-            if (only and not any(sid.startswith(o) for o in only)) or (prep and not only):
+            key = sid.split("_")[0]
+            if not selected(key, sid, only):
                 continue
+            prep = D2_PREP.get(key) or D1_PREP.get(key)
             if not cont or page is None:
                 if page is not None:
                     await page.context.close()
                 ctx = await b.new_context(viewport={"width": VW, "height": VH}, device_scale_factor=1)
+                if key in D1_PREP:
+                    origin = url.rsplit("/", 1)[0] + "/"
+                    await ctx.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin) else route.abort())
                 await ctx.add_init_script(CURSOR)
                 page = await ctx.new_page()
                 await page.goto(url); await page.wait_for_timeout(1800)
-                await page.evaluate("document.getElementById('pnlTog').click()")   # 收起状态预览
+                if key in D1_PREP:
+                    if key != "s31":  # s31 从展开的预览面板点「超出预算」，随后收起
+                        await page.locator("#pnlTog").click(timeout=5000)
+                else:
+                    await page.evaluate("document.getElementById('pnlTog').click()")   # 收起状态预览
                 await page.mouse.move(120, 700); await page.wait_for_timeout(800)
                 cdp = await ctx.new_cdp_session(page)
             if cdp is None or page is None:
@@ -309,6 +481,8 @@ async def record(out, only, url):
             err = None
             if prep:
                 try:
+                    if key in D1_PREP:
+                        await page.wait_for_function("document.querySelector('#wall').naturalWidth > 0", timeout=5000)
                     target = await asyncio.wait_for(prep(run), 30)
                     await target.scroll_into_view_if_needed(timeout=5000)
                     await target.hover(timeout=5000)
@@ -332,6 +506,8 @@ async def record(out, only, url):
             try:
                 fix_marks(run, await page.evaluate("window.__ev.splice(0)"))
             except Exception as e:
+                if key in D1_PREP and not err:
+                    err = f"标记没校正：{e}"[:300]
                 print("  标记没校正", sid, str(e)[:120])
             await cdp.send("Page.stopScreencast")
             await asyncio.sleep(0.2)

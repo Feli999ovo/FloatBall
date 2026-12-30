@@ -4,13 +4,18 @@
 程序第一次启动不会写 config.json（只在改设置时才存）：没有就新建一个 v3 的，缺的字段程序按默认值补。
 写回时不带 BOM（程序用 serde_json 读，BOM 会读坏）。
 """
-import json, os, sys
+import io, json, os, sys
 
-sys.stdout.reconfigure(encoding="utf-8")   # Windows 控制台默认 cp1252，打中文会报错
+if isinstance(sys.stdout, io.TextIOWrapper):
+    sys.stdout.reconfigure(encoding="utf-8")   # Windows 控制台默认 cp1252，打中文会报错
 
 path, x, y = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
-c = {"version": 3}
-if os.path.exists(path):
+c: dict = {"version": 3}
+d1 = sys.argv[4:] == ["--d1"]
+if d1:
+    # 只允许在全新的便携目录里写合成配置。关闭自动联网、选区监听及文件类工具。
+    c.update(update_check=False, catalog_auto=False, limits={"tokens": 50000, "steps": 50, "parallel": 3})
+elif os.path.exists(path):
     with open(path, encoding="utf-8-sig") as f:
         c = json.load(f)
 if not c.get("agents"):   # 照 config/agent.rs 的 default_agents()，主控多给「删除」好触发确认卡
@@ -26,13 +31,17 @@ c["position"] = [x, y]
 c["auto_dock"] = True
 c["idle_ms"] = 600000
 c["sel"] = {**c.get("sel", {}), "on": True, "mode": "instant"}
-if c.get("agents"):
+if d1:
+    c["sel"]["on"] = False
+    for agent in c["agents"]:
+        agent["tools"] = []
+elif c.get("agents"):
     tools = c["agents"][0].setdefault("tools", [])
     for t in ("读文件", "写文件", "删除"):
         if t not in tools:
             tools.append(t)
 # 技能库：放原型里那 4 个示例技能（文字照抄原型 skills 初值；附带文件只在原型里有，这里不放）。对照 s24
-if not c.get("skills"):
+if not d1 and not c.get("skills"):
     import time
     now, day = int(time.time() * 1000), 86400000
     S = lambda i, n, ic, w, h, tools, uses, last: {"id": i, "name": n, "icon": ic, "src": "mine", "when": w, "steps": h, "tools": tools, "files": [], "uses": uses, "last": now - last, "on": True}
@@ -53,6 +62,6 @@ if not c.get("skills"):
     for a in c.get("agents", []):
         a["skills"] = ["sk1", "sk2", "sk4"] + (["sk3"] if a.get("id") == "writer" else [])
 os.makedirs(os.path.dirname(path), exist_ok=True)
-with open(path, "w", encoding="utf-8") as f:
+with open(path, "x" if d1 else "w", encoding="utf-8") as f:
     json.dump(c, f, ensure_ascii=False, indent=2)
 print("patched", path, "agents", [a.get("name") for a in c.get("agents", [])], "lead tools", c.get("agents", [{}])[0].get("tools"))

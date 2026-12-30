@@ -17,6 +17,14 @@ param(
   [string]$Only = ''   # 只录这些场景（前缀，逗号分隔），如 s01,s02,s11,s12,cpu；cpu = 量眼睛跟随全局光标的 CPU 占用
 )
 $ErrorActionPreference = 'Stop'
+# D1 专录：只接收完整编号；禁止混跑旧启动/清理路径。s34 同时包含原型独有的 s34b。
+$d1Keys = @('s31', 's32', 's33', 's34', 's34b')
+$d1Only = $Only -match '(^|,)\s*s3[1-4]'
+if ($d1Only) {
+  if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'D1 仅限 GitHub 托管 Windows CI' }
+  if (@($Only.Split(',') | Where-Object { $_ -cnotin $d1Keys }).Count) { throw 'D1 请单独调度 -Only s31,s32,s33,s34，不混录旧场景' }
+  if (-not $Wallpaper -or (Resolve-Path -LiteralPath $Wallpaper).Path -ne (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\design-reference\wallpaper.jpg')).Path) { throw 'D1 必须指定同原型壁纸' }
+}
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
 using System;
@@ -631,7 +639,7 @@ function D2Wait([scriptblock]$probe, [string]$missing, [int]$ms = 5000) {
   } while ($clock.ElapsedMilliseconds -lt $ms)
   throw $missing
 }
-function D2Target([string]$title, [string]$name, [int]$ms = 5000, [switch]$Scroll, [switch]$Prefix) {
+function D2Target([string]$title, [string]$name, [int]$ms = 5000, [switch]$Scroll, [switch]$Prefix, [string]$Control = '') {
   $condition = if ($Prefix) {
     New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   } else {
@@ -644,6 +652,7 @@ function D2Target([string]$title, [string]$name, [int]$ms = 5000, [switch]$Scrol
       $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
       foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
         if ($Prefix -and -not $el.Current.Name.StartsWith($name)) { continue }
+        if ($Control -and $el.Current.ControlType.ProgrammaticName -ne "ControlType.$Control") { continue }
         if (-not $el.Current.IsEnabled) { continue }
         $pt = New-Object System.Windows.Point
         if (-not $el.Current.IsOffscreen -and $el.TryGetClickablePoint([ref]$pt)) {
@@ -884,12 +893,106 @@ function D2Audits {
   }
 }
 
+# ── D1：预算和历史走真实输入链路；另外三条没有对应产品控件，只留缺口，不拍替身 ──
+function D1Input([string]$question) {
+  D2Click (D2Target '悬浮球' '悬浮球：点一下打开，拖动换位置，右键更多' -Control Button)
+  Start-Sleep -Milliseconds 1400
+  $box = D2Target '悬浮球' '输入问题'
+  D2Click $box
+  if ([Audit.W]::GetForegroundWindow() -ne $box.hwnd) { throw '悬浮球输入框不在前台' }
+  TypeText $question
+  return $box.hwnd
+}
+function D1Budget {
+  if ([Audit.W]::GetForegroundWindow() -ne $inputWindow) { throw '输入后焦点已离开悬浮球' }
+  M 'submit'; Key 0x0D
+  [void](D2Target '悬浮球' '再给 2万' 10000 -Control Button)
+  M 'paused'
+  [void](D2Target '悬浮球' '停止' 1500 -Control Button)
+  [void](D2Target '悬浮球' '已用 5.0万 / 5万 tokens，已暂停' 2000 -Control Text)
+  Start-Sleep -Milliseconds 550
+  D2Click (D2Target '悬浮球' '再给 2万' 1500 -Control Button) 'extend'
+  [void](D2Target '悬浮球' '上限加到 7万 tokens，继续' 2000 -Control Text)
+  M 'continued'
+  # 不以按钮变色为继续成功：还须看到委派结束后的主控回复。
+  [void](D2Target '悬浮球' 'D1 budget resumed' 6000 -Control Text)
+  Start-Sleep -Milliseconds 350
+  M 'resumed'
+}
+function D1History {
+  D2Click (D2Target '悬浮球' '历史记录' -Control Button) 'history'
+  [void](D2Target '悬浮球' 'd1 history' 3000 -Control Text)
+  Start-Sleep -Milliseconds 500
+  M 'listed'
+  # 只点合成标题本身。拒绝列表容器、行末删除按钮或被其他控件遮住的旧坐标。
+  $row = D2Target '悬浮球' 'd1 history' 1500 -Control Text
+  $hit = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point($row.x, $row.y)))
+  if ($hit.Current.Name -cne 'd1 history' -or $hit.Current.ControlType -ne [System.Windows.Automation.ControlType]::Text) { throw '未命中合成历史标题' }
+  D2Click $row 'reopen'
+  [void](D2Target '悬浮球' 'D1 history answer' 3000 -Control Text)
+  Start-Sleep -Milliseconds 500
+  M 'restored'
+}
+function D1Audits {
+  Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
+  foreach ($run in @(
+    @{ id = 's31_超出预算卡'; title = '本地假模型 → 用满 5 万 → 再给 2 万 → 继续'; act = { D1Budget } },
+    @{ id = 's34_历史记录'; title = '本地合成问答 → 新对话 → 历史记录 → 回到原问答'; act = { D1History } }
+  )) {
+    if (-not (Want $run.id)) { continue }
+    $ExeDir = Join-Path $work ('d1-' + [Guid]::NewGuid().ToString('N'))
+    $ExeFull = Join-Path $ExeDir 'floatball.exe'
+    $data = Join-Path $ExeDir 'data'; $cfg = Join-Path $data 'config.json'
+    $appLog = Join-Path $data 'logs\floatball.log'
+    $prepErr = $null
+    try {
+      if ($SW -ne 1024 -or $SH -ne 768) { throw 'D1 需要与原型一致的 1024×768 桌面' }
+      if ($mockErr -or $mock.HasExited) { throw '未核实本次本机假模型监听，拒绝发送' }
+      New-Item -ItemType Directory $data | Out-Null
+      Copy-Item -LiteralPath (Resolve-Path $Exe).Path -Destination $ExeFull
+      & $py (Join-Path $PSScriptRoot 'audit_patch_config.py') $cfg ($BX - 48) ($BY - 48) --d1 | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw '初始化 D1 隔离配置失败' }
+      Start-App; MoveTo 120 700
+      if (-not (Test-Path -LiteralPath (Join-Path $data 'history.db'))) { throw '未看到本次便携数据目录的历史库' }
+      if ($run.id.StartsWith('s31')) {
+        $inputWindow = D1Input 'd1 budget'
+      } else {
+        $inputWindow = D1Input 'd1 history'
+        if ([Audit.W]::GetForegroundWindow() -ne $inputWindow) { throw '输入后焦点已离开悬浮球' }
+        Key 0x0D
+        [void](D2Target '悬浮球' 'D1 history answer' 8000 -Control Text)
+        [void](D2Target '悬浮球' '存为技能' 3000 -Control Button)
+        D2Click (D2Target '悬浮球' '新对话' -Control Button)
+        Start-Sleep -Milliseconds 700
+        [void](D2Target '悬浮球' '新对话' -Control Text)
+      }
+    } catch { $prepErr = $_.Exception.Message }
+    Scene $run.id $run.title 'full' 25 300 {
+      if ($prepErr) { throw $prepErr }
+      & $run.act
+    }
+    Stop-D2App
+    if (Test-Path -LiteralPath $appLog) { Copy-Item -LiteralPath $appLog -Destination (Join-Path $Out ($run.id + '.log')) }
+  }
+}
+if ($d1Only) {
+  if (Want 's32') { Note 's32' '未验：原型划词改写 → 替换原文 → #undoToast；产品 selection.js 只发改写请求，记忆撤销、文件撤回不是它。' }
+  if (Want 's33') { Note 's33' '未验：产品无 / 选择器和技能药丸；monitors.js 的技能试用只填文字。' }
+  if (Want 's34b') { Note 's34b' '未验：产品 history.js 无收藏、星标筛选及只读卡。普通历史另见 s34。' }
+  if (-not ((Want 's31') -or (Want 's34'))) {
+    $script:notes | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 (Join-Path $Out 'notes.json')
+    return
+  }
+}
+
 # ── 准备：壁纸（填充，和原型的 cover 一样）、最小化别的窗口、假模型、要删的测试文件 ──
 if ($Wallpaper) {
   $w = (Resolve-Path $Wallpaper).Path
   Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
   Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
-  Log "壁纸：$w 设置结果 $([Audit.W]::SystemParametersInfoW(0x0014, 0, $w, 3))"
+  $wallSet = [Audit.W]::SystemParametersInfoW(0x0014, 0, $w, 3)
+  Log "壁纸：$w 设置结果 $wallSet"
+  if ($d1Only -and -not $wallSet) { throw 'D1 未能设置同原型壁纸' }
   Start-Sleep -Seconds 2
 }
 # 云端 Windows Server 默认「调整为最佳性能」：关了「窗口内动画」（Chromium/WebView2 据此报告 prefers-reduced-motion: reduce，
@@ -906,15 +1009,24 @@ $dlg = [Audit.W]::CloseDialogs(); if ($dlg) { Log "关掉了提示框：$dlg" }
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep -Seconds 1
 $work = Join-Path $env:TEMP 'fb-audit'; New-Item -ItemType Directory -Force $work | Out-Null
-$delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '审计：重复的文件，假模型会要求删除它'
+if ($d1Only) { $mockArg = '--d1' } else {
+  $delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '审计：重复的文件，假模型会要求删除它'
+  $mockArg = "`"$delFile`""
+}
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
 $mockPath = Join-Path $PSScriptRoot 'audit_mock_llm.py'
-$mock = Start-Process -FilePath $py -ArgumentList @("`"$mockPath`"", '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
+$mock = Start-Process -FilePath $py -ArgumentList @("`"$mockPath`"", '8765', $mockArg) -PassThru -WindowStyle Hidden
 # Python 冷启动有时超过 2 秒：最多等 15 秒
 $mockErr = ''
 for ($k = 0; $k -lt 15; $k++) {
   Start-Sleep -Seconds 1
+  if ($d1Only) {
+    $mockErr = '未找到本次启动的本机假模型监听'
+    if ($mock.HasExited) { break }
+    if (Get-NetTCPConnection -State Listen -LocalAddress '127.0.0.1' -LocalPort 8765 -OwningProcess $mock.Id -ErrorAction SilentlyContinue) { $mockErr = ''; break }
+    continue
+  }
   try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; $mockErr = ''; Log "假模型已启动（等了 $($k + 1) 秒）"; break } catch { $mockErr = $_.Exception.Message }
 }
 if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
@@ -924,7 +1036,7 @@ $script:starts = 0
 $env:FLOATBALL_LENS_PROBE = '1'
 # 专门调度补录时，旧前缀的动作和未加 Want 的旧截图也不执行；混录时旧行为原样保留。
 $d2Only = $Only -and -not ($Only.Split(',') | Where-Object { $_ -notin 's25', 's26', 's27', 's28', 's30' })
-try { if (-not $d2Only) {
+try { if ($d1Only) { D1Audits } elseif (-not $d2Only) {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
 
@@ -1202,7 +1314,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     }
   }
 }
-  D2Audits
+  if (-not $d1Only) { D2Audits }
 } catch {
   Write-Host "::error::审计脚本出错：$($_.Exception.Message)"
   Write-Host $_.InvocationInfo.PositionMessage
@@ -1210,12 +1322,12 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   Shot 'zz_出错时'
 } finally {
   if ($rec) { try { $rec.Stop() } catch { } }
-  if ($d2Only) { Stop-D2App } else { Stop-App }
+  if ($d2Only -or $d1Only) { Stop-D2App } else { Stop-App }
   if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue }
 }
 
-# 日志：D2 每个场景已单独留日志；旧录制照常收集其程序日志与配置。
-if (-not $d2Only) {
+# 日志：D1/D2 每个实录场景已单独留日志；旧录制照常收集其程序日志与配置。
+if (-not ($d2Only -or $d1Only)) {
   $logs = Get-ChildItem $ExeDir, $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
   $n = 0
   foreach ($f in $logs) { $n++; Copy-Item $f.FullName (Join-Path $Out "floatball-$n.log"); Log "日志 $($f.FullName)"; Get-Content $f.FullName -Encoding UTF8 | ForEach-Object { Write-Host "LOG $_" } }

@@ -1,6 +1,7 @@
 """审计用的假模型服务（OpenAI 兼容、流式），让真程序在 Windows 上走出各种小球状态，不用改程序代码。
 
 用法：python tools/audit_mock_llm.py [端口] [要删的文件路径]
+第二参数为 --d1 时只走隔离的预算/历史补录，不执行以下通用分派。
 按用户最后一句话里的英文关键词决定怎么回（SendKeys 打中文不稳，所以用英文）：
   slow    先停 2 秒（小球「思考」），再用 3 秒慢慢吐字，结束时「完成」
   fail    直接回 500（小球「出错」）
@@ -13,6 +14,7 @@ import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
+D1 = sys.argv[2:] == ["--d1"]
 DEL_PATH = sys.argv[2] if len(sys.argv) > 2 else r"C:\audit\重复的文件.txt"
 LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "audit_mock_llm.log")
 
@@ -27,7 +29,7 @@ def text_of(m):
 
 
 class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
+    def log_message(self, format, *a):
         pass
 
     def do_GET(self):  # 获取模型列表
@@ -43,14 +45,31 @@ class H(BaseHTTPRequestHandler):
             self.sse({"choices": [{"index": 0, "delta": {"content": text[i:i + 3]}}]})
             time.sleep(secs / n)
 
-    def end(self, reason="stop"):
+    def end(self, reason="stop", prompt=120):
         self.sse({"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]})
-        self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":60}}\n\ndata: [DONE]\n\n'); self.wfile.flush()
+        self.wfile.write(b'data: {"choices":[],"usage":{"prompt_tokens":%d,"completion_tokens":60}}\n\ndata: [DONE]\n\n' % prompt); self.wfile.flush()
 
-    def calls(self, calls):
+    def calls(self, calls, prompt=120):
         for i, (name, args) in enumerate(calls):
             self.sse({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": i, "id": f"call_{int(time.time()*1000)}_{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}]}}]})
-        self.end("tool_calls")
+        self.end("tool_calls", prompt)
+
+    def d1_reply(self, q, role):
+        # 只有下一次模型调用前才检查预算。主控先计满 5 万，再委派给本机的研究员；
+        # 子任务在真正发出请求前暂停，「再给 2万」之后才会跑到后两条回复。
+        if q == "d1 budget" and role == "user":
+            self.stream("我把整理工作交给研究员。", 0.8)
+            return self.calls([("delegate", {"agent": "研究员", "task": "d1 summary"})], prompt=49940)
+        if q == "d1 summary":
+            time.sleep(1)
+            self.stream("已整理三款耳机的对比数据。", 0.6)
+        elif q == "d1 budget" and role == "tool":
+            self.stream("D1 budget resumed", 0.6)
+        elif q == "d1 history":
+            self.stream("D1 history answer", 0.6)
+        else:
+            self.stream("不支持的补录请求", 0.3)
+        self.end()
 
     def do_POST(self):
         n = int(self.headers.get("content-length", 0))
@@ -66,11 +85,13 @@ class H(BaseHTTPRequestHandler):
         if not body.get("stream"):
             out = json.dumps({"choices": [{"message": {"role": "assistant", "content": "pong"}}]}).encode()
             self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out))); self.end_headers(); self.wfile.write(out); return
-        if "fail" in q and not sub:
+        if not D1 and "fail" in q and not sub:
             out = json.dumps({"error": {"message": "audit mock: 服务器出错（故意的）"}}).encode()
             self.send_response(500); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(out))); self.end_headers(); self.wfile.write(out); return
         self.send_response(200); self.send_header("content-type", "text/event-stream"); self.end_headers()
         try:
+            if D1:
+                return self.d1_reply(q, last.get("role"))
             if sub:
                 time.sleep(0.6)
                 self.stream("收到，我先查一下资料，再整理成要点：一、续航；二、降噪；三、佩戴舒适度。每项都标了出处。", 5.0)
