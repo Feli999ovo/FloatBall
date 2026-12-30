@@ -7,6 +7,47 @@ import pytest
 from ui_support import check, OUT, ROOT, WALL
 
 
+@pytest.mark.parametrize("motion", ["normal", "reduce", "calm"])
+async def test_settings_open(b, base_url, motion):
+    # 在原生 show 边界取样，不按页面加载时间猜动画进度。停住 show，确认不会提前抢焦点。
+    ctx = await b.new_context(viewport={"width": 480, "height": 600},
+                              reduced_motion="reduce" if motion == "reduce" else "no-preference")
+    try:
+        sp = await ctx.new_page()
+        with open(os.path.join(ROOT, "tools", "mock-tauri.js"), encoding="utf-8") as f:
+            mock = f.read()
+        await sp.add_init_script(mock + "\n__mock.cfg.calm = " + json.dumps(motion == "calm") + ";" + """
+          const win = __TAURI__.window.getCurrentWindow(), show = win.show;
+          win.show = async () => {
+            await new Promise(resolve => window.releaseShow = resolve);
+            return show();
+          };
+        """)
+        await sp.goto(base_url + "/settings.html")
+        await sp.wait_for_function("!!window.releaseShow")
+        first = await sp.evaluate("""() => {
+          const panel = document.querySelector('.x-win.x-setw'), style = getComputedStyle(panel);
+          const [a] = panel.getAnimations();
+          return { alpha: +style.opacity, scale: panel.getBoundingClientRect().width / panel.offsetWidth,
+                   radius: style.borderRadius, focused: !!__mock.focused, state: a?.playState,
+                   duration: a?.effect.getTiming().duration, ready: !document.querySelector('#paneModel').hidden };
+        }""")
+        assert first["ready"] and not first["focused"] and first["radius"] == "20px"
+        if motion == "normal":
+            assert first["state"] == "paused" and first["duration"] == 180
+            assert 0 < first["alpha"] < 1 and first["scale"] == pytest.approx(.94 + .06 * first["alpha"], abs=.001)
+        else:
+            assert not first.get("state") and first["alpha"] == first["scale"] == 1
+        await sp.evaluate("releaseShow()")
+        await sp.wait_for_function("""() => {
+          const panel = document.querySelector('.x-win.x-setw'), style = getComputedStyle(panel);
+          return __mock.focused && __mock.shown === 1 && !panel.getAnimations().length &&
+                 style.opacity === '1' && style.transform === 'none';
+        }""")
+    finally:
+        await ctx.close()
+
+
 @pytest.mark.parametrize("platform", ["macos", "windows"])
 async def test_settings(b, base_url, platform):
     saved_skill = {"id": "skill-review", "name": "核对出处", "when": "查资料时", "steps": "先找原文，再核对数字"}

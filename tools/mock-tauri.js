@@ -80,6 +80,7 @@
     focus: [],
     calls: [],
   };
+  if (location.pathname.endsWith("/settings.html")) st.visible = false; // 设置页首帧画好才 show
   window.__mock = st;
   class Channel {
     constructor() {
