@@ -243,6 +243,24 @@ export function checkIdle() {
   return 5000;
 }
 
+// 收起换窗 / 重排时，球会移回静止的鼠标下面。只看屏幕坐标，client 坐标会随窗口一起变。
+let mouseX, mouseY, collapseHover;
+export function rememberCollapsePointer() {
+  collapseHover = mouseX === undefined ? null : { x: mouseX, y: mouseY, pending: false };
+}
+
+function trackMouse(e) {
+  mouseX = e.screenX;
+  mouseY = e.screenY;
+  if (collapseHover && (mouseX !== collapseHover.x || mouseY !== collapseHover.y)) collapseHover = null;
+}
+
+function hoverMood() {
+  if (S.open || S.busy || eating() || !orb.classList.contains("s-idle")) return;
+  if (collapseHover) collapseHover.pending = true;
+  else mood("curious");
+}
+
 export function initOrb() {
   /* ───────── 小球表情 ───────── */
   doneTimer = 0;
@@ -251,12 +269,18 @@ export function initOrb() {
   document.head.appendChild(st);
   blink();
   let lastScreen;
+  document.addEventListener("pointerdown", trackMouse, true);
   document.addEventListener("mousemove", (e) => {
     // 窗口移动也可能触发 mousemove，屏幕坐标不变不算操作。
     const moved = lastScreen
       ? e.screenX !== lastScreen.x || e.screenY !== lastScreen.y
       : !!(e.movementX || e.movementY);
     lastScreen = { x: e.screenX, y: e.screenY };
+    const pending = collapseHover?.pending;
+    trackMouse(e);
+    // 假进入后指针在球内真动了，不会再有 mouseenter，补回这一次悬停。
+    if (pending && !collapseHover && !e.buttons && orb.contains(e.target) && orb.classList.contains("s-idle"))
+      hoverMood();
     pointer(e.clientX, e.clientY, moved);
   });
   const active = () => {
@@ -278,10 +302,13 @@ export function initOrb() {
   new MutationObserver(sync).observe(orb, { attributes: true, attributeFilter: ["class"] });
   new MutationObserver(follow).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
   syncWatch();
-  orb.addEventListener("mouseenter", () => {
-    if (!S.open && !S.busy && !eating() && orb.classList.contains("s-idle")) mood("curious");
+  orb.addEventListener("mouseenter", (e) => {
+    trackMouse(e);
+    hoverMood();
   });
-  orb.addEventListener("mouseleave", () => {
+  orb.addEventListener("mouseleave", (e) => {
+    trackMouse(e);
+    if (collapseHover) collapseHover.pending = false;
     if (!S.open && orb.className.includes("s-curious")) mood("idle");
   });
   const poll = () => setTimeout(poll, checkIdle());
