@@ -65,6 +65,7 @@ function render() {
     m.setAttribute("aria-expanded", "false");
     bar.appendChild(m);
   }
+  dd.innerHTML = "";
   dd.hidden = true;
 }
 // 毛玻璃：和对话卡片同一种（Rust 截下工具栏后面的桌面、模糊后传回来，垫在一层墨色下面）。拿不到就是不透明的底。
@@ -131,25 +132,50 @@ function ddToggle(open) {
   invoke("sel_resize", size());
   glassPlace();
 }
-// 配置先取好放着（设置改了程序发 config 再取）：选中文字后不用再等一次 get_config，工具栏早约 100ms 出来
-let cfg = null;
-const loadCfg = () =>
-  invoke("get_config")
-    .then((c) => (cfg = c))
-    .catch(() => cfg);
-loadCfg();
-listen("config", loadCfg);
-listen("sel:show", async ({ payload }) => {
-  try {
-    const c = cfg || (await loadCfg());
-    sel = c.sel;
-    // 主控会的技能（和对话里一样：只有分给主控的技能它才读得到步骤）
-    const lead = (c.agents || []).find((g) => g.id === "lead");
-    skills = (c.skills || []).filter((k) => k.name && lead && (lead.skills || []).includes(k.id));
-    applyTint(c);
-  } catch (_) {
-    return;
+// 预取配置，普通划词不必等 get_config。冷启动时只保留最后一次选区，交给最新请求显示。
+let cfg = null,
+  pendingShow = null,
+  revision = 0,
+  refreshing = false;
+function leadSkills(c) {
+  const assigned = c.agents?.find((g) => g.id === "lead")?.skills;
+  return (c.skills || []).filter((k) => k.name && k.on !== false && assigned?.includes(k.id));
+}
+async function loadCfg() {
+  const request = ++revision;
+  refreshing = true;
+  const c = await invoke("get_config").catch(() => null);
+  if (request !== revision) return;
+  refreshing = false;
+  // 读取失败时普通入口仍用缓存，技能则等下次成功刷新再显示。
+  if (c) cfg = c;
+  skills = c ? leadSkills(c) : [];
+  if (pendingShow) {
+    const payload = pendingShow;
+    pendingShow = null;
+    if (cfg) show(payload);
+  } else if (sel && hint.hidden) {
+    // 已展开时原地更新菜单；只剩最后一个技能被删时，可能连「⋯」也不再需要。
+    const open = !dd.hidden;
+    const more = !!(ddActs().length || skills.length);
+    if (more !== !!bar.querySelector(".x-selmore")) {
+      render();
+      invoke("sel_resize", size());
+      glassPlace();
+    } else if (open) ddToggle(true);
   }
+}
+listen("config", loadCfg);
+listen("skills:changed", loadCfg);
+loadCfg();
+listen("sel:show", ({ payload }) => {
+  if (cfg) return show(payload);
+  pendingShow = payload;
+  if (!refreshing) return loadCfg();
+});
+function show(payload) {
+  sel = cfg.sel;
+  applyTint(cfg);
   text = payload.text;
   document.body.classList.remove("hint");
   hint.hidden = true;
@@ -159,11 +185,12 @@ listen("sel:show", async ({ payload }) => {
   void bar.offsetWidth;
   bar.style.animation = "";
   place(payload);
-});
+}
 // macOS 还没给「辅助功能」权限：本次运行只提示一次，4 秒后自动收起
 listen("sel:hint", ({ payload }) => {
   if (hinted) return;
   hinted = true;
+  pendingShow = null;
   document.body.classList.add("hint");
   hint.hidden = false;
   dd.hidden = true;
@@ -175,6 +202,7 @@ $("selHintGo").addEventListener("click", () => {
   invoke("sel_hide");
 });
 async function go(a, b) {
+  if (a.startsWith("skill:") && (refreshing || !skills.some((k) => `skill:${k.id}` === a))) return;
   if (a === "copy") {
     try {
       await invoke("sel_copy", { text });

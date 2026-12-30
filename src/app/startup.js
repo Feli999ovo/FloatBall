@@ -44,7 +44,9 @@ export function initStartup() {
     // 要不到时小球照常显示，但贴边、悬停入口这些看配置的功能都不生效（Windows 真机录制里见过）
     for (let i = 0; i < 15 && !S.cfg; i++) {
       try {
-        S.cfg = await invoke("get_config");
+        const cfg = await invoke("get_config");
+        // 请求期间 config / skills:changed 可能已经写入了更新的快照。
+        if (!S.cfg) S.cfg = cfg;
       } catch (e) {
         if (i === 0 || i === 14) jslog(`读配置失败（第 ${i + 1} 次）：${e}`);
         await new Promise((r) => setTimeout(r, 200));

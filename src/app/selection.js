@@ -3,7 +3,7 @@ import { run } from "./chat.js";
 import { saveMsg, scrollEnd, updateEmpty } from "./conversation.js";
 import { autosize } from "./input.js";
 import { mood } from "./orb.js";
-import { $, appWin, ask, chatTitle, invoke, listen, S } from "./state.js";
+import { $, appWin, ask, chatTitle, invoke, listen, mutable, S } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
 import { expand, focusAsk } from "./window.js";
@@ -40,13 +40,17 @@ export function addSelBubble(t, label) {
   scrollEnd();
 }
 
+// 不能凭工具栏传来的 id 使用技能；分配为空或配置正在刷新时也不沿用旧授权。
+function leadSkill(act) {
+  if (mutable.skillsStale) return;
+  const assigned = S.cfg?.agents?.find((g) => g.id === "lead")?.skills;
+  return S.cfg?.skills?.find((k) => `skill:${k.id}` === act && k.name && k.on !== false && assigned?.includes(k.id));
+}
+
 export async function selAct({ act, text }) {
   const t = String(text || "").trim();
-  // 工具栏「⋯」里的技能（原型 selSkill）：用这个技能处理选中的文字
-  const sk = String(act || "").startsWith("skill:")
-    ? ((S.cfg && S.cfg.skills) || []).find((k) => "skill:" + k.id === act)
-    : null;
-  if (!t || (!SEL_LABEL[act] && !sk)) return;
+  const skill = String(act || "").startsWith("skill:");
+  if (!t || !(skill ? leadSkill(act) : SEL_LABEL[act])) return;
   if (act === "read") {
     // 朗读：用系统语音读出来，不开对话
     if (!window.speechSynthesis) return;
@@ -69,6 +73,9 @@ export async function selAct({ act, text }) {
     return;
   }
   if (S.busy) return;
+  // 展开窗口期间技能可能被改名、停用或撤销分配。
+  const sk = skill ? leadSkill(act) : null;
+  if (skill && !sk) return;
   showView("chat");
   const label = sk ? "✦ " + sk.name : SEL_LABEL[act];
   addSelBubble(t, label);
