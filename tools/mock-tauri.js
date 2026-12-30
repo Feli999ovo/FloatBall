@@ -25,6 +25,8 @@
       usd_cny: 7.2,
       limits: { tokens: 50000, steps: 50, parallel: 3 },
       memory_ask: false,
+      permission_mode: "ask",
+      auto_write_dir: null,
       always_allow: [],
       pause_away: true,
       shortcut: "Alt+Space",
@@ -474,8 +476,18 @@
         }
         return false;
       case "save_perm":
-        st.cfg.always_allow = a.alwaysAllow;
-        st.cfg.pause_away = a.pauseAway;
+        if (a.permissionMode != null) {
+          if (!["read_only", "ask", "auto"].includes(a.permissionMode)) throw "未知的 Agent 权限模式";
+          st.cfg.permission_mode = a.permissionMode;
+        }
+        if (a.alwaysAllow != null) {
+          st.cfg.always_allow = st.cfg.always_allow.filter((entry) =>
+            a.alwaysAllow.some(({ kind, scope }) => entry.kind === kind && entry.scope === scope),
+          );
+        }
+        if (a.pauseAway != null) st.cfg.pause_away = a.pauseAway;
+        if (a.writeFolder === "choose" && st.permPickedDir) st.cfg.auto_write_dir = st.permPickedDir;
+        if (a.writeFolder === "clear") st.cfg.auto_write_dir = null;
         changed();
         return null;
       case "save_prefs":

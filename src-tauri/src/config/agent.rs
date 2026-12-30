@@ -6,6 +6,37 @@ pub const TOOLS: [&str; 6] = ["搜索网页", "读文件", "写文件", "删除"
 pub const MAX_AGENTS: usize = 16;
 pub(super) const MAX_SKILLS: usize = 50;
 
+/// 整个 Agent 任务的权限上限；「先问我」沿用已有审批，自动执行只放行范围内的可撤回写入。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    ReadOnly,
+    #[default]
+    Ask,
+    Auto,
+}
+
+impl PermissionMode {
+    pub fn from_setting(s: &str) -> Option<Self> {
+        match s {
+            "read_only" => Some(Self::ReadOnly),
+            "ask" => Some(Self::Ask),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    pub(super) fn deserialize_compat<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(d)?;
+        Ok(raw
+            .as_str()
+            .and_then(Self::from_setting)
+            .unwrap_or_default())
+    }
+}
+
 /// 技能 = 一份做法说明书（照原型技能库）：名称 · 说明（Agent 靠它判断什么时候用）· 做法 · 附带文件 · 需要的工具。
 /// 谁能用不存在这里：就是各个 Agent 的 skills（Agent 编辑页「会的技能」），两边是同一份数据。
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]

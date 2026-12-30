@@ -110,13 +110,25 @@
       </section>
     </div>
     <div class="x-pane x-ae" id="paneAgEd" hidden></div>
-    <!-- 权限（原型的 panePerm）：三档说明、已总是允许（可撤销）、离开电脑时暂停敏感操作 -->
+    <!-- 权限：沿用原型 panePerm 的说明和授权列表、paneLook 的分段选择器。 -->
     <div class="x-pane" id="panePerm" hidden>
-      <ul class="x-pt" aria-label="权限分级">
-        <li><b>只读</b><span>搜索、读拖入的和已授权的文件</span><em>自动允许</em></li>
-        <li><b>写入与联网</b><span>改文件、打开网页、读其他文件</span><em>首次询问</em></li>
-        <li><b>发送、删除</b><span>每次询问<small>可设总是允许；敏感位置和外发除外</small></span><em>每次询问</em></li>
+      <div class="x-field"><span id="permModeL">Agent 权限（下次提问生效）</span>
+        <div class="x-seg x-lkseg" id="permMode" role="radiogroup" aria-labelledby="permModeL" aria-describedby="permRules">
+          <button type="button" role="radio" aria-checked="false" tabindex="-1" data-v="read_only">只读</button>
+          <button type="button" role="radio" aria-checked="true" data-v="ask">先问我</button>
+          <button type="button" role="radio" aria-checked="false" tabindex="-1" data-v="auto">自动执行</button>
+        </div>
+      </div>
+      <ul class="x-pt" id="permRules">
+        <li data-mode="read_only" hidden>可搜索和阅读，不改文件、不写记忆、不打开外部应用、不调用 MCP 工具。范围外读取和可能的外发仍需确认。</li>
+        <li data-mode="ask">写入、打开网页和范围外读取按范围询问；发送、删除等高风险操作通常每次询问。</li>
+        <li data-mode="auto" hidden>只自动执行所选文件夹内可撤回的普通写入。高风险操作、范围外访问、MCP 和可能的外发仍走原有审批。</li>
       </ul>
+      <div class="x-field" id="permFolder" hidden>
+        <span id="permFolderPath">未选择可写文件夹，写入仍会询问。</span>
+        <button type="button" class="x-sb" id="permChoose">选择可写文件夹</button>
+        <button type="button" class="x-sb" id="permClear" hidden>清除范围</button>
+      </div>
       <div class="x-bud">
         <p class="x-bh">已总是允许</p>
         <ul class="x-al" id="alList" aria-label="已总是允许"></ul>

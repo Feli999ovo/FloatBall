@@ -713,6 +713,29 @@ fn pre_version_full_legacy_config_matches_existing_behavior() {
 }
 
 #[test]
+fn permission_mode_defaults_on_missing_or_unknown_config_and_round_trips() {
+    for raw in [
+        serde_json::from_str::<Value>("{}").unwrap(),
+        serde_json::from_str::<Value>(r#"{"permission_mode":"future","memory_ask":true}"#).unwrap(),
+        serde_json::from_str::<Value>(r#"{"permission_mode":false}"#).unwrap(),
+    ] {
+        let cfg: Config = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(cfg.permission_mode, PermissionMode::Ask);
+        assert_eq!(cfg.memory_ask, raw["memory_ask"].as_bool().unwrap_or(false));
+    }
+    for (name, expected) in [
+        ("read_only", PermissionMode::ReadOnly),
+        ("ask", PermissionMode::Ask),
+        ("auto", PermissionMode::Auto),
+    ] {
+        let cfg: Config =
+            serde_json::from_value(serde_json::json!({ "permission_mode": name })).unwrap();
+        assert_eq!(cfg.permission_mode, expected);
+        assert_eq!(serde_json::to_value(cfg).unwrap()["permission_mode"], name);
+    }
+}
+
+#[test]
 fn save_writes_current_config_version() {
     let d = tempfile::tempdir().unwrap();
     Config::default().save(d.path()).unwrap();

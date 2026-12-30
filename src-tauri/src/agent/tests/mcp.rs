@@ -258,6 +258,43 @@ fn injected_page_then_mcp_call_must_confirm_and_show_args() {
     );
 }
 
+#[test]
+fn permission_mode_does_not_auto_approve_mcp_or_trust_its_read_only_label() {
+    let auto = env(vec![], |c| c.permission_mode = PermissionMode::Auto);
+    let readonly = env(vec![], |c| c.permission_mode = PermissionMode::ReadOnly);
+    let call = llm::Call {
+        name: "mcp_t_echo".into(),
+        args: json!({"text":"测试"}).to_string(),
+        ..Default::default()
+    };
+    rt().block_on(async {
+        let m = connect(false);
+        ready(&m).await;
+        auto.task.use_mcp(m.clone());
+        let (result, card) = tokio::join!(
+            auto.task.call(auto.task.cfg.lead(), &call, None),
+            answer_nth(&auto, 0, Answer::default()),
+        );
+        assert_eq!(result, "用户拒绝了这个操作");
+        assert!(card.0.contains("调用 MCP 工具"));
+        m.shutdown(Duration::from_secs(5)).await;
+
+        let m = connect(true);
+        ready(&m).await;
+        readonly.task.use_mcp(m.clone());
+        assert_eq!(
+            readonly
+                .task
+                .call(readonly.task.cfg.lead(), &call, None)
+                .await,
+            "只读模式下不能做这一步"
+        );
+        assert_eq!(asks(&readonly), 0);
+        assert!(!readonly.task.boundary.lock().unwrap().tainted);
+        m.shutdown(Duration::from_secs(5)).await;
+    });
+}
+
 /// 外发规则对 MCP 和搜索、打开网页是同一套：没读过本地内容时按工具自己的档位（这里「总是允许」了这个服务器，不问）；
 /// 读过本地内容后，就算总是允许过、就算用户在卡上再点「总是允许」，每次都问，也不能记成总是允许
 #[test]

@@ -118,6 +118,9 @@ impl Tool for WriteFile {
     fn group(&self) -> Option<&'static str> {
         Some("写文件")
     }
+    fn auto_write_safe(&self) -> bool {
+        true
+    }
     fn risk(&self, a: &Value, _: &Ctx) -> Risk {
         Risk::new(1, "写入", format!("写入文件 {}", arg(a, "path"))).access(Access::Write)
     }

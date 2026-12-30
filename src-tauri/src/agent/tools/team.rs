@@ -51,8 +51,8 @@ impl Tool for Delegate {
     fn reports_itself(&self) -> bool {
         true
     }
-    fn run<'a>(&'a self, _: &'a Value, cx: &'a Ctx<'a>) -> Run<'a> {
-        // 平时不走这里：run 循环直接调 Task::delegate 以便并行和交接
-        Box::pin(async move { Ok(cx.task.delegate(cx.raw, None).await.0) })
+    fn run<'a>(&'a self, _: &'a Value, _: &'a Ctx<'a>) -> Run<'a> {
+        // 只允许 run_acc 的主控并行调度入口，不从普通工具调用递归分派。
+        Box::pin(async { Err("只有主控可以交给别的 Agent".into()) })
     }
 }

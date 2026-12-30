@@ -84,7 +84,9 @@ impl Tool for ReadSkill {
                         skill.name, f.name, body
                     ));
                 }
-                cx.task.world.skill_used(&skill.id);
+                if cx.task.cfg.permission_mode != PermissionMode::ReadOnly {
+                    cx.task.world.skill_used(&skill.id);
+                }
                 cx.task.pill(
                     cx.call,
                     cx.agent,

@@ -273,5 +273,6 @@ mod delegate;
 mod exec;
 mod mcp;
 mod memory;
+mod permission;
 mod tools;
 mod world;

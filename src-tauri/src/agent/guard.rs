@@ -194,6 +194,84 @@ pub fn too_wide(dir: &Path) -> bool {
     dir.parent().is_none() || home().is_some_and(|h| within(&h, dir))
 }
 
+/// 系统文件夹选择器设定的自动写入范围不能是根目录、主文件夹、敏感位置或网络卷。
+pub(crate) fn auto_write_dir(path: &Path, protected: &[PathBuf]) -> Option<PathBuf> {
+    let real = canon(path).ok()?;
+    (real.is_dir()
+        && !too_wide(&real)
+        && sensitive(&lexical(path), protected).is_none()
+        && sensitive(&real, protected).is_none()
+        && local_write_volume(&real))
+    .then_some(real)
+}
+
+/// 只为普通文件返回精确的执行路径。父目录必须已经存在；不自动跟随目标符号链接。
+pub(super) fn auto_write_target(path: &Path, protected: &[PathBuf]) -> Option<PathBuf> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    let name = path.file_name()?;
+    #[cfg(windows)]
+    if name.to_str()?.contains(':') || name.to_str()?.ends_with([' ', '.']) {
+        return None;
+    }
+    let parent = canon(path.parent()?).ok()?;
+    let target = parent.join(name);
+    target.to_str()?;
+    if !parent.is_dir()
+        || !local_write_volume(&parent)
+        || sensitive(&lexical(path), protected).is_some()
+        || sensitive(&target, protected).is_some()
+    {
+        return None;
+    }
+    match std::fs::symlink_metadata(&target) {
+        Ok(m) if m.is_file() && canon(&target).ok().as_ref() == Some(&target) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    Some(target)
+}
+
+#[cfg(windows)]
+fn local_write_volume(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Prefix;
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    if !matches!(prefix.kind(), Prefix::Disk(_)) {
+        return false;
+    }
+    let root: Vec<u16> = prefix
+        .as_os_str()
+        .encode_wide()
+        .chain([u16::from(b'\\'), 0])
+        .collect();
+    // DRIVE_REMOVABLE / DRIVE_FIXED / DRIVE_RAMDISK；UNC 和映射网络盘都不放行。
+    matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 6)
+}
+
+#[cfg(target_os = "macos")]
+fn local_write_volume(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    unsafe {
+        libc::statfs(path.as_ptr(), stat.as_mut_ptr()) == 0
+            && i64::from(stat.assume_init().f_flags) & i64::from(libc::MNT_LOCAL) != 0
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn local_write_volume(_: &Path) -> bool {
+    true // 这些平台没有系统文件夹选择器；测试使用临时目录。
+}
+
 /// 一段连续的「像随机串」的字符超过 32 个：十六进制，或大小写字母和数字混着的 base64
 pub fn long_random(s: &str) -> bool {
     let b64 = |c: char| c.is_ascii_alphanumeric() || "+=_-".contains(c);

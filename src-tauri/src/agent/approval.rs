@@ -55,6 +55,12 @@ impl Task {
                         g.rk = 2;
                         g.no_always = true;
                         g.desc = format!("{}（敏感位置：{why}）", g.desc);
+                    } else if tool.auto_write_safe()
+                        && self.cfg.permission_mode == PermissionMode::Auto
+                        && g.rk == 1
+                        && !g.no_always
+                    {
+                        self.apply_auto_write(&mut g, raw, &b.protected);
                     }
                 }
                 g
@@ -112,6 +118,24 @@ impl Task {
                 g
             }
         }
+    }
+
+    fn apply_auto_write(&self, gate: &mut Gate, raw: &Path, protected: &[PathBuf]) {
+        let Some(target) = guard::auto_write_target(raw, protected) else {
+            // 无法验证真实范围时只能确认这一次，不能用同名文件夹的旧授权。
+            gate.no_always = true;
+            gate.once = false;
+            return;
+        };
+        let parent = target.parent().expect("写入路径有父目录");
+        // 自动模式即使在范围外手动同意，也只按真实、完整的父目录记授权。
+        gate.scope = parent.to_string_lossy().into_owned();
+        if self.cfg.auto_write_dir.as_deref().is_some_and(|dir| {
+            parent.starts_with(dir) && guard::auto_write_dir(dir, protected).as_deref() == Some(dir)
+        }) {
+            gate.rk = 0;
+        }
+        gate.path = Some(target);
     }
 
     /// 读文件、看文件夹：拖进来的文件和已授权的文件夹直接读；其他每个文件夹问一次；敏感路径每次问
@@ -217,7 +241,7 @@ impl Task {
                 break;
             }
             let (name, shown) = tools::label(tool, &a);
-            if !tool.reports_itself() && !self.pre_authorized(&kind) {
+            if !tool.reports_itself() && (no_always || !self.pre_authorized(&kind)) {
                 self.pill(
                     cx.call,
                     cx.agent,
@@ -274,7 +298,7 @@ impl Task {
                 break;
             }
         }
-        // 读文件、看文件夹按 canonicalize 后的真实路径去读（判断和读取是同一个文件）
+        // 按校验过的真实路径执行，不能回退到模型传来的路径。
         let run = match run_path {
             Some(p) => {
                 let mut x = a.clone();

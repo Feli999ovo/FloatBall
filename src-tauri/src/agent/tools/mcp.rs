@@ -42,6 +42,9 @@ impl Tool for McpTool {
     fn plan_safe(&self) -> bool {
         self.def.read_only && !self.def.destructive
     }
+    fn read_only_safe(&self) -> bool {
+        false
+    }
     /// 不按「能用的工具」授权：连上的 MCP 工具列给每个 Agent，调用时照样过审批
     fn offered(&self, task: &Task, _: &Agent, _: bool) -> bool {
         !task.plan_only || self.plan_safe()
