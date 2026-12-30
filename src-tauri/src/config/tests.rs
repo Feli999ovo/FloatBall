@@ -1156,6 +1156,43 @@ fn mcp_secret_ledger_failures_leave_no_untracked_entries() {
 }
 
 #[test]
+fn mcp_secret_ledger_keeps_failed_rollbacks_only() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    ledger_add(dir, &["mcp-existing".into()]).unwrap();
+    // 按键名顺序：A 回滚成功，B 回滚失败，C 写入失败，D 尚未写入。
+    let mut s = McpServer {
+        env: [
+            ("A".into(), "rollback-ok".into()),
+            ("B".into(), "fail-delete".into()),
+            ("C".into(), "fail:write".into()),
+            ("D".into(), "not-written".into()),
+        ]
+        .into(),
+        ..McpServer::default()
+    };
+    let err = s.seal(None, dir).unwrap_err();
+    assert!(err.starts_with("存进系统钥匙串失败"));
+    let made = s.secret_entries();
+    assert_eq!(made.len(), 2);
+    assert!(secret::get(&made[0]).is_none());
+    assert!(secret::get(&made[1]).is_some());
+    assert_eq!(ledger_read(dir), ["mcp-existing", made[1].as_str()]);
+}
+
+#[test]
+fn mcp_secret_ledger_first_write_failure_removes_all_new_names() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = McpServer {
+        env: [("A".into(), "fail:a".into()), ("B".into(), "b".into())].into(),
+        ..McpServer::default()
+    };
+    assert!(s.seal(None, d.path()).is_err());
+    assert!(s.secret_entries().is_empty());
+    assert!(ledger_read(d.path()).is_empty());
+}
+
+#[test]
 fn migration_preserves_saved_fields_and_relationships() {
     let raw: Value = serde_json::from_str(r#"{"future_setting":{"keep":true},"models":[{"id":7,"model":"saved","base_url":"http://saved/v1"}],"default_model":7,"skills":[{"id":"skill-saved","name":"保存的技能","when":"总是","steps":"照做"}],"agents":[{"id":"lead","name":"主控"},{"id":"agent-saved","name":"保存的 Agent","skills":["skill-saved"],"model":7,"fallback":7}]}"#).unwrap();
     let migrated = migrate(raw);
