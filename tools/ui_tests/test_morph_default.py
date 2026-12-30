@@ -279,6 +279,28 @@ async def test_empty_enter_and_pending(morph_page):
     await pg.evaluate("__mock.progressRuns.at(-1).done(); __mock.progressProbe = null")
 
 
+@pytest.mark.parametrize("size,x,y", [(96, 24, 25), (64, 1328, 812)])
+async def test_clamped_window_collapse_keeps_anchor(orb_page, size, x, y):
+    """左上与右下角：大窗被工作区推开，挂起时及复位后都应回到同一锚点。"""
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("size => { __mock.cfg.orb_size = size; __emit('config'); }", size)
+    await pg.wait_for_function("size => innerWidth === size + 24 && !morphing", arg=size)
+    await pg.evaluate("([x, y]) => { __mock.pos = {x, y}; return expand('chat'); }", [x, y])
+    await pg.wait_for_function("S.open && !morphing")
+    at = "() => { const r = orb.getBoundingClientRect(); return [__mock.pos.x + r.left, __mock.pos.y + r.top]; }"
+    await pg.evaluate("() => { __mock.hitRegionLog = []; __mock.winHang = true; void collapse(); }")
+    try:
+        await pg.wait_for_function("__mock.hitRegionLog.some(r => r.bottom === 1) && __mock.hitRegion.bottom === 0")
+        assert await pg.evaluate("document.body.classList.contains('big') && !document.body.classList.contains('resizing')")
+        assert await pg.evaluate(at) == [x + 12, y + 12]
+    finally:
+        await pg.evaluate("__mock.winHang = false")
+    await pg.wait_for_function("!morphing && !document.body.classList.contains('big')")
+    assert await pg.evaluate(at) == [x + 12, y + 12]
+    assert not errs
+
+
 @pytest.mark.parametrize("size", [60, 84, 96])
 async def test_capsule_fixed_any_orb_size(morph_page, size):
     pg, shot, errs, mode = morph_page

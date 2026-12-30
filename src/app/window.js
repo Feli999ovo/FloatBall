@@ -768,8 +768,15 @@ export async function collapse() {
   try {
     setRegion(0, 0); // 收起：整个小窗口都接鼠标
     const flipped = body.classList.contains("flip-x") || body.classList.contains("flip-y");
-    const p = S.anchor || (await winPos());
-    await reshape(mutable.SMALL, mutable.SMALL, p.x, p.y, flipped, () => {
+    // 展开时大窗口可能被工作区边界推开。先把球补回收起锚点，挪窗迟迟不回时也留在原位。
+    const pos = await winPos(),
+      p = S.anchor || pos,
+      r = orb.getBoundingClientRect(),
+      dx = p.x + PAD - (pos.x + r.left),
+      dy = p.y + PAD - (pos.y + r.top);
+    if (dx || dy) app.style.transform = `translate(${dx}px,${dy}px)`;
+    await reshape(mutable.SMALL, mutable.SMALL, p.x, p.y, flipped || !!dx || !!dy, () => {
+      app.style.transform = "";
       hideCard();
       body.classList.remove("flip-x", "flip-y", "big");
       app.style.transition = "";
