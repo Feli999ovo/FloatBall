@@ -148,7 +148,23 @@ pub(super) fn present<R: Runtime>(w: WebviewWindow<R>) -> Option<oneshot::Receiv
     Some(rx)
 }
 
-// 透明、预乘 alpha 的 BGRA。内核只用深蓝纯色；网页只传目标眼形。
+// orb.js 的 orbitKeyframes：72 单位的脸换到 96 单位的球，圆心在 (0, -3)。
+// 每颗主点和三个拖尾只算一次；同色叠加，遮挡次序不影响合成透明度。
+fn orbit(phase: f64) -> [(f64, f64, f64, f64); 12] {
+    let (ts, tc) = (-0.32_f64).sin_cos();
+    std::array::from_fn(|n| {
+        let j = n % 4;
+        let angle = (phase + (n / 4) as f64 / 3.0) * std::f64::consts::TAU - j as f64 * 0.2;
+        let (sin, cos) = angle.sin_cos();
+        let u = cos * 18.33 * 1.2;
+        let v = sin * 6.67 * 1.2;
+        let radius = 4.5 + sin;
+        let alpha = [1.0, 0.5, 0.3, 0.15][j];
+        (u * tc - v * ts, u * ts + v * tc - 3.0, radius, alpha)
+    })
+}
+
+// 透明、预乘 alpha 的 BGRA。内核只用深蓝纯色；网页只传表情参数。
 fn paint(w: u32, h: u32, fade: f64, eyes: f64, arcs: f64) -> Option<Vec<u8>> {
     static GLASS: OnceLock<Option<RgbaImage>> = OnceLock::new();
     let glass = GLASS.get_or_init(|| {
@@ -157,8 +173,10 @@ fn paint(w: u32, h: u32, fade: f64, eyes: f64, arcs: f64) -> Option<Vec<u8>> {
             .map(image::DynamicImage::into_rgba8)
     });
     let mut img = imageops::resize(glass.as_ref()?, w, h, imageops::FilterType::Nearest);
+    // sendRegion：眼和弧互斥，只有思考时两项都正，分别表示透明度和相位 (0, 1]。
+    let dots = (eyes > 0.0 && arcs > 0.0).then(|| orbit(arcs));
     for (x, y, pixel) in img.enumerate_pixels_mut() {
-        let x = ((x as f64 + 0.5) / w as f64 - 0.5).abs() * 96.0;
+        let x = ((x as f64 + 0.5) / w as f64 - 0.5) * 96.0;
         let y = ((y as f64 + 0.5) / h as f64 - 0.5) * 96.0;
         if x * x + y * y > 48.0 * 48.0 {
             pixel.0 = [0; 4];
@@ -167,13 +185,23 @@ fn paint(w: u32, h: u32, fade: f64, eyes: f64, arcs: f64) -> Option<Vec<u8>> {
         let [r, g, b, a] = pixel.0;
         let glass = a as f64 / 255.0;
         let base = (1.0 - glass) * fade * (0.62 - (x * x + y * y) / 4000.0).max(0.0);
-        let dx = x - 12.6;
-        let dy = y + 3.0;
-        let eye = (6.5 - (dx * dx + (dy.abs() - 8.0).max(0.0).powi(2)).sqrt()).clamp(0.0, 1.0);
-        let arc = (2.4 - ((dx * dx + y * y).sqrt() - 8.0).abs()).clamp(0.0, 1.0);
-        let face = if arcs > eyes {
+        let dx = x.abs() - 12.6;
+        let face = if let Some(dots) = &dots {
+            let mut opacity = 0.0;
+            for &(u, v, radius, alpha) in dots {
+                let (dx, dy) = (x - u, y - v);
+                let d2 = dx * dx + dy * dy;
+                if d2 < (radius + 0.5).powi(2) {
+                    opacity += (1.0 - opacity) * alpha * (radius + 0.5 - d2.sqrt()).min(1.0);
+                }
+            }
+            eyes * opacity
+        } else if arcs > eyes {
+            let arc = (2.4 - ((dx * dx + y * y).sqrt() - 8.0).abs()).clamp(0.0, 1.0);
             arcs * arc * (-y).clamp(0.0, 1.0)
         } else {
+            let dy = y + 3.0;
+            let eye = (6.5 - (dx * dx + (dy.abs() - 8.0).max(0.0).powi(2)).sqrt()).clamp(0.0, 1.0);
             eyes * eye
         };
         let channel = |v: u8, bg: f64, fg: f64| {
@@ -346,6 +374,26 @@ pub(super) fn hold<R: Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_keeps_the_three_moving_dots_and_translucent_trail() {
+        let bare = paint(96, 96, 1.0, 0.0, 0.0).unwrap();
+        let start = paint(96, 96, 1.0, 1.0, 1.0).unwrap();
+        let quarter = paint(96, 96, 1.0, 1.0, 0.25).unwrap();
+        let pixel = |img: &[u8], x: usize, y: usize| img.as_chunks::<4>().0[y * 96 + x];
+        let white = [220, 241, 255, 255];
+        // orbitKeyframes 的 0 圈和 1/4 圈，不能在交接帧补一双静止的眼睛。
+        for (x, y) in [(68, 38), (39, 55), (35, 41)] {
+            assert_eq!(pixel(&start, x, y), white);
+            assert_eq!(pixel(&quarter, x, y), pixel(&bare, x, y));
+        }
+        assert_eq!(pixel(&quarter, 50, 52), white);
+        assert_eq!(pixel(&start, 60, 45), pixel(&bare, 60, 45));
+        // 只有第二颗的 t3 覆盖这个像素，红色通道按 15% 混合（允许一次舍入）。
+        let red = pixel(&bare, 55, 52)[2] as f64;
+        let tail = pixel(&start, 55, 52)[2] as f64;
+        assert!(red < 240.0 && (tail - (red * 0.85 + 255.0 * 0.15)).abs() <= 1.0);
+    }
 
     #[test]
     fn bridge_is_a_transparent_premultiplied_orb() {
