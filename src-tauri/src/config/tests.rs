@@ -41,7 +41,7 @@ fn hover_normalizes() {
     .normalized();
     assert_eq!(
         h.order.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
-        ["hist", "shot", "new", "tasks"]
+        ["hist", "shot", "win", "voice", "new", "skills", "cron", "tasks"]
     );
     assert_eq!(h.order.iter().filter(|o| o.show).count(), 1);
     assert_eq!(h.delay, 100);
@@ -56,6 +56,55 @@ fn idle_sleep_defaults_to_one_minute_and_keeps_explicit_preferences() {
         let cfg: Config = serde_json::from_value(serde_json::json!({ "idle_ms": ms })).unwrap();
         assert_eq!(cfg.idle_ms, ms);
     }
+}
+
+#[test]
+fn hover_defaults_match_prototype_and_keep_saved_choices() {
+    let defaults = parse_config(br#"{}"#).unwrap().hover;
+    assert!(defaults.on);
+    assert_eq!(defaults.delay, 350);
+    assert_eq!(
+        defaults
+            .order
+            .iter()
+            .map(|o| (o.id.as_str(), o.show))
+            .collect::<Vec<_>>(),
+        [
+            ("shot", true),
+            ("win", true),
+            ("voice", true),
+            ("new", true),
+            ("hist", false),
+            ("skills", false),
+            ("cron", false),
+            ("tasks", false),
+        ]
+    );
+    let saved = parse_config(
+        br#"{"hover":{"on":false,"delay":600,"order":[{"id":"tasks","show":true},
+            {"id":"new","show":false},{"id":"shot","show":true},{"id":"hist","show":true}]}}"#,
+    )
+    .unwrap()
+    .hover;
+    assert!(!saved.on);
+    assert_eq!(saved.delay, 600);
+    assert_eq!(
+        saved
+            .order
+            .iter()
+            .map(|o| (o.id.as_str(), o.show))
+            .collect::<Vec<_>>(),
+        [
+            ("tasks", true),
+            ("new", false),
+            ("shot", true),
+            ("hist", true),
+            ("win", false),
+            ("voice", false),
+            ("skills", false),
+            ("cron", false),
+        ]
+    );
 }
 
 #[test]

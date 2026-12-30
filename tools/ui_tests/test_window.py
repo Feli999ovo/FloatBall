@@ -181,8 +181,12 @@ async def test_window(orb_page_72):
     await pg.evaluate("__emit('menu','toggle')"); await pg.wait_for_timeout(1200)
     m = await pg.evaluate("__mock")
     check(abs(m["pos"]["x"] - (1440 - 12 - 72 * 0.9)) < 0.01 and await pg.evaluate("orb.classList.contains('docked')"), f"收起后贴回边上 x={m['pos']['x']}")
-    # 悬停快捷入口：停在球上弹出小泡（窗口扩成以球为中心的方块），点一个就执行
-    await pg.evaluate("__mock.cfg.auto_dock = false; __mock.pos = {x: 600, y: 400}; __emit('config')"); await pg.wait_for_timeout(500)
+    # 保留旧版用户已勾选的四个入口：停在球上弹出小泡（窗口扩成以球为中心的方块），点一个就执行
+    await pg.evaluate("""() => {
+        __mock.cfg.hover.order = ['shot', 'new', 'hist', 'tasks', 'win', 'voice', 'skills', 'cron']
+            .map((id, i) => ({id, show: i < 4}));
+        __mock.cfg.auto_dock = false; __mock.pos = {x: 600, y: 400}; __emit('config');
+    }"""); await pg.wait_for_timeout(500)
     await pg.mouse.move(5, 5); await pg.wait_for_timeout(100)
     await pg.hover("#orb"); await pg.wait_for_timeout(900)
     m = await pg.evaluate("__mock")

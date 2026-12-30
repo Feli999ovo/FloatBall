@@ -90,6 +90,34 @@
       {
         "id": "hist",
         "show": true
+      },
+      {
+        "id": "shot",
+        "show": false
+      },
+      {
+        "id": "win",
+        "show": false
+      },
+      {
+        "id": "voice",
+        "show": false
+      },
+      {
+        "id": "new",
+        "show": false
+      },
+      {
+        "id": "skills",
+        "show": false
+      },
+      {
+        "id": "cron",
+        "show": false
+      },
+      {
+        "id": "tasks",
+        "show": false
       }
     ]
   },

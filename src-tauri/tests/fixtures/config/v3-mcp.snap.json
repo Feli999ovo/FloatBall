@@ -92,16 +92,32 @@
         "show": true
       },
       {
+        "id": "win",
+        "show": true
+      },
+      {
+        "id": "voice",
+        "show": true
+      },
+      {
         "id": "new",
         "show": true
       },
       {
         "id": "hist",
-        "show": true
+        "show": false
+      },
+      {
+        "id": "skills",
+        "show": false
+      },
+      {
+        "id": "cron",
+        "show": false
       },
       {
         "id": "tasks",
-        "show": true
+        "show": false
       }
     ]
   },

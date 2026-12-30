@@ -19,8 +19,11 @@ pub struct HoverItem {
     pub show: bool,
 }
 
-/// 程序里有的入口：截屏提问、新对话、历史记录、任务列表
-pub const HOVER_IDS: [&str; 4] = ["shot", "new", "hist", "tasks"];
+/// 原型 hoverEntries 的顺序；只有前 4 项默认勾选。
+const HOVER_IDS: [&str; 8] = [
+    "shot", "win", "voice", "new", "hist", "skills", "cron", "tasks",
+];
+const HOVER_MAX: usize = 4;
 
 impl Default for Hover {
     fn default() -> Self {
@@ -29,9 +32,10 @@ impl Default for Hover {
             delay: 350,
             order: HOVER_IDS
                 .iter()
-                .map(|id| HoverItem {
+                .enumerate()
+                .map(|(i, id)| HoverItem {
                     id: id.to_string(),
-                    show: true,
+                    show: i < HOVER_MAX,
                 })
                 .collect(),
         }
@@ -60,7 +64,7 @@ impl Hover {
         for o in &mut self.order {
             if o.show {
                 n += 1;
-                if n > 4 {
+                if n > HOVER_MAX {
                     o.show = false;
                 }
             }

@@ -242,6 +242,8 @@ fn parse_config(bytes: &[u8]) -> Result<Config, String> {
             r.approval.clear();
         }
     }
+    // 旧设置只列出当时可选的入口：补齐新选项，但不替用户勾选或改序。
+    config.hover = config.hover.normalized();
     Ok(config)
 }
 
