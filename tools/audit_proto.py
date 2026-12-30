@@ -2,7 +2,7 @@
 
 用法：python3 tools/audit_proto.py <输出目录> [只录的场景前缀,逗号分隔]
 - 视口 1024×768、1 倍像素（和 GitHub windows-latest 的桌面一样大），小球中心在 (922,370)，和 Windows 那边对齐。
-- 用 Chrome 的 screencast 拿每一帧（带时间戳），再按 30 帧/秒重采样、裁出和 Windows 同一块区域。
+- 用 Chrome 的 screencast 拿每一帧（带时间戳），再按 30 帧/秒重采样（s19 留原帧）、裁出和 Windows 同一块区域。
 - 页面里加一个假指针（截图里没有系统指针），跟着 pointermove 走。
 - 状态预览面板先收起成底部药丸，免得挡住；要演示的状态（审批、多 Agent、共享……）用面板按钮的 click() 触发。
 输出：<out>/<场景>/f_0000.jpg… + frames.tsv + marks.tsv + meta.json，格式同 Windows。
@@ -14,7 +14,8 @@ from playwright.async_api import CDPSession, Locator, Page, async_playwright
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VW, VH = 1024, 768
 BX, BY = 922, 370
-REG = {"orb": (704, 210, 320, 320), "drag": (544, 210, 480, 320), "wide": (384, 40, 640, 640), "full": (0, 0, VW, VH), "sel": (100, 100, 640, 360)}
+REG = {"orb": (704, 210, 320, 320), "drag": (544, 210, 480, 320), "wide": (384, 40, 640, 640), "full": (0, 0, VW, VH), "sel": (100, 100, 640, 360),
+       "share": (256, 0, 768, 544)}
 
 CURSOR = """
 addEventListener('DOMContentLoaded', () => {
@@ -164,8 +165,22 @@ async def s18(r):   # 和 audit-windows.ps1 一样：打开选区 → 拖框（2
 async def s18b(r): r.mark("ask"); await r.key("Enter")   # 焦点在「问问它」上：回车 = 点它
 async def s19(r):
     await r.js_click("#shareBtn"); await r.sleep(1200)
-    r.mark("pick"); await r.js_click(".x-scp [data-b=screen]"); await r.move(120, 700)   # 原型模拟 macOS 系统选择器「共享整个屏幕」
-    await r.sleep(600); r.mark("fold")
+    # 原型模拟 macOS 系统选择器；像 Windows 一样按住 90ms，取页面收到松手的实测时刻。
+    btn = r.page.locator(".x-scp.on [data-b=screen]")
+    r.mark("pick"); await btn.hover(timeout=2500); await r.sleep(120)
+    await btn.click(delay=90, timeout=2500); await r.move(120, 700)
+    up = await r.page.evaluate("window.__ev.findLast(e => e[1] === 'pointerup' && e[2] === 0)")
+    if not up or up[0] < r.marks[-1][0]:
+        raise RuntimeError("未验：缺少选择整个屏幕的松手事件")
+    r.marks.append((up[0], "up"))
+    await r.sleep(1200)
+    await r.page.wait_for_function("""([x,y,w,h]) => {
+        const pill = document.querySelector('.x-shpill'), b = pill?.getBoundingClientRect();
+        return document.querySelector('#orb:not(.open) .x-sharc.on') && document.querySelector('.x-shfr.on') &&
+            pill?.querySelector('[data-m=ask][aria-checked=true]') && getComputedStyle(pill).opacity === '1' &&
+            b.width > 0 && b.height > 0 && b.left >= x && b.top >= y && b.right <= x+w && b.bottom <= y+h;
+    }""", arg=list(REG["share"]), timeout=2000)
+    r.mark("collapsed")   # 确认收稳，不虚构一次收起操作
 async def s20(r): await r.click(BX, BY, "right"); await r.sleep(900); r.mark("enter"); await r.js_click("#menu [data-act=routines]")
 async def s21(r):
     await r.js_click("#chatBtn"); await r.sleep(1200); await r.js_click("#chatMore"); await r.sleep(400)
@@ -265,7 +280,7 @@ SCENES = [
     ("s11_睡眠与唤醒", "orb", 1500, s11, False), ("s12_对话卡片回答", "wide", 3500, s12, False), ("s13_思考到完成", "orb", 2000, s13, False),
     ("s15_等确认_卡片", "wide", 3000, s15, False), ("s15b_等确认_小球", "orb", 3000, s15b, True),
     ("s16_多Agent卡", "wide", 4500, s16, False), ("s16b_工作与进度环", "orb", 9000, s16b, True),
-    ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 900, s18, False), ("s18b_截屏飞行", "full", 3500, s18b, True), ("s19_共享屏幕弧", "orb", 3500, s19, False),
+    ("s17_悬停入口", "wide", 2500, s17, False), ("s18_截屏提问", "full", 900, s18, False), ("s18b_截屏飞行", "full", 3500, s18b, True), ("s19_共享屏幕弧", "share", 8500, s19, False),
     ("s20_定时任务", "wide", 2500, s20, False), ("s21_交给终端", "wide", 3000, s21, False), ("s22_划词工具栏", "sel", 1800, s22, False),
     ("s23_设置窗口打开", "full", 2500, s23, False), ("s24_技能库", "full", 2500, s24, False),
     ("s29_短卡片更多菜单", "wide", 350, s29, False),
@@ -353,16 +368,26 @@ async def record(out, only, url):
         await b.close()
 
 
+def sample_times(sid, fr, t0, t1):
+    if sid.startswith("s19_"):
+        # 眼位偏转很小；保留 CDP 真实帧时标，不重采样或拿末帧补足尾段。
+        yield from (ts for ts, _ in fr if t0 <= ts <= t1)
+        return
+    t = t0
+    while t <= t1 + 1e-6:
+        yield t
+        t += 1 / 30
+
+
 def save(run, d, sid, reg, err):
-    """按 30 帧/秒重采样：每个时间点取那一刻最新的 screencast 帧，裁出区域。"""
+    """每个采样点取那一刻最新的 screencast 帧，裁出区域。"""
     os.makedirs(d, exist_ok=True)
     t0 = run.marks[0][0]; t1 = run.marks[-1][0]
     fr = sorted(run.frames, key=lambda f: f[0])
     x, y, w, h = reg
-    rows, i, j, cache = [], 0, -1, {}
+    rows, j, cache = [], -1, {}
     k = 0
-    t = t0
-    while t <= t1 + 1e-6:
+    for t in sample_times(sid, fr, t0, t1):
         while j + 1 < len(fr) and fr[j + 1][0] <= t: j += 1
         src = max(j, 0) if fr else None
         if src is None: break
@@ -372,7 +397,7 @@ def save(run, d, sid, reg, err):
         if im.size != (VW, VH): im = im.resize((VW, VH))
         im.crop((x, y, x + w, y + h)).save(os.path.join(d, f"f_{k:04d}.jpg"), quality=92)
         rows.append(f"{k}\t{round((t - t0) * 1000)}\t0\t0")
-        k += 1; t += 1 / 30
+        k += 1
     open(os.path.join(d, "frames.tsv"), "w").write("\n".join(rows) + "\n")
     open(os.path.join(d, "marks.tsv"), "w", encoding="utf-8").write("".join(f"{round((tm - t0) * 1000)}\t{s}\n" for tm, s in run.marks))
     real = [f[0] for f in fr if t0 <= f[0] <= t1]
