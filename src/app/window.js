@@ -1,6 +1,6 @@
 import { msgsEl, needsSetup } from "./appearance.js";
 import { activeShare } from "./attach.js";
-import { hv, hvHide } from "./hover.js";
+import { hv, hvHide, hvTrack } from "./hover.js";
 import { calm, jellyDragStart, jellyGrab, jellyKick, jellyRelease, jellySample } from "./jelly.js";
 import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
 import { barWidth, morph, morphing as morphRunning, morphTo } from "./morph.js";
@@ -590,7 +590,7 @@ async function expandNow(view, from) {
     morphTo(true);
     jellyKick(0.06);
   }
-  if (hv.shown || hv.hiding) await hvHide();
+  if (hv.t || hv.showing || hv.shown || hv.hiding) await hvHide();
   if (peekBox) await hidePeek();
   // 贴边的球正在滑出 / 缩回：直接放到终点再按它换算；别的短动画时点下去：等它停稳再展开，不要吞掉这次点击
   await stopGlide();
@@ -1013,6 +1013,7 @@ export function initWindow() {
   // 缩回（停在小球和屏幕边之间让出来的那一条里不算离开），都比网页自己的指针事件早 1–2 帧。{ on, x, y }：x、y 是光标在窗口里的位置
   listen("orb-hover", ({ payload: h }) => {
     if (!h) return;
+    if (!press) hvTrack(h.on);
     if (h.on) {
       if (inside || orb.matches(":hover")) return;
       inside = true;
