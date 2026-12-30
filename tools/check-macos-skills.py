@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import signal
 import subprocess
@@ -63,15 +64,30 @@ def observe(child, logfile, data, started):
     sys.exit("D2 FAIL: 12 秒内未完成预建及观察")
 
 
+def main_binary(app):
+    info = app / "Contents/Info.plist"
+    try:
+        if info.resolve(strict=True) != info or not info.is_file():
+            sys.exit("D2 FAIL: 应用内 Info.plist 路径异常")
+        bundle = plistlib.loads(info.read_bytes())
+        name = bundle.get("CFBundleExecutable")
+        if bundle.get("CFBundleIdentifier") != "com.floatball.desktop" or name not in ("floatball", "悬浮球"):
+            sys.exit("D2 FAIL: 应用标识或主程序名不符")
+        exe = app / "Contents/MacOS" / name
+        if exe.resolve(strict=True) != exe or not exe.is_file() or not os.access(exe, os.X_OK):
+            sys.exit("D2 FAIL: 应用内可执行文件路径异常")
+    except (OSError, plistlib.InvalidFileException):
+        sys.exit("D2 FAIL: 无法读取应用信息或主程序")
+    return exe
+
+
 def main():
     if not (sys.platform == "darwin" and os.getenv("GITHUB_ACTIONS") == "true"
             and os.getenv("D2_RUNNER") == "github-hosted" and os.getenv("GITHUB_EVENT_NAME") == "pull_request"
             and os.getenv("GITHUB_HEAD_REF") == "test/p1-mac-skills"):
         sys.exit("D2: 仅限指定的 GitHub 托管 macOS PR")
-    app = Path("src-tauri/target/release/bundle/macos/悬浮球.app").resolve(strict=True)
-    exe = app / "Contents/MacOS/floatball"
-    if exe.resolve(strict=True) != exe or not exe.is_file():
-        sys.exit("D2 FAIL: 应用内可执行文件路径异常")
+    app = Path.cwd() / "src-tauri/target/release/bundle/macos/悬浮球.app"
+    exe = main_binary(app)
     # 每次新建私有目录，交给临时 runner 回收。不继承 CI 凭据，不输出原始日志。
     home = Path(tempfile.mkdtemp(prefix="fb-d2-", dir=os.environ["RUNNER_TEMP"])).resolve()
     data = home / "Library/Application Support/com.floatball.desktop"
