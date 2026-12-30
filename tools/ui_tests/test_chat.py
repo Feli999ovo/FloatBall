@@ -20,19 +20,24 @@ async def test_capsule_execution_mode(orb_page):
     for width in (364, 288, 264):
         await pg.set_viewport_size({"width": width, "height": pg.viewport_size["height"]})
         await pg.wait_for_function("w => document.querySelector('#bar').offsetWidth === w", arg=min(288, width - 24))
-        layout = await toggle.evaluate("""button => {
+        layout, fit_details = await toggle.evaluate("""button => {
             const box = el => el.getBoundingClientRect();
             const a = document.querySelector('#ask'), mic = box(document.querySelector('#vcMic'));
             const cap = box(document.querySelector('#bar .cap')), mode = box(button), icon = box(button.querySelector('svg'));
             const ctx = document.createElement('canvas').getContext('2d');
             ctx.font = getComputedStyle(a).font;
-            return {cap: [cap.width, cap.height], size: [mode.width, mode.height, icon.width, icon.height],
+            const layout = {cap: [cap.width, cap.height], size: [mode.width, mode.height, icon.width, icon.height],
                 inside: cap.left >= 0 && cap.right <= innerWidth && box(a).right <= mic.left &&
                     mic.right <= mode.left && mode.right <= cap.right,
                 fits: ctx.measureText(a.placeholder).width <= a.clientWidth - 6 && a.scrollHeight <= a.clientHeight};
+            const placeholderWidth = ctx.measureText(a.placeholder).width;
+            return [layout, {viewportWidth: innerWidth, font: getComputedStyle(a).font, canvasFont: ctx.font,
+                placeholderWidth, clientWidth: a.clientWidth, scrollHeight: a.scrollHeight, clientHeight: a.clientHeight,
+                widthFits: placeholderWidth <= a.clientWidth - 6, heightFits: a.scrollHeight <= a.clientHeight}];
         }""")
-        check(layout == {"cap": [min(288, width - 24), 74], "size": [24, 24, 24, 24], "inside": True, "fits": True},
-              f"窗口 {width}：占位完整单行，右侧麦克风和执行钮不重叠 {layout}")
+        expected = {"cap": [min(288, width - 24), 74], "size": [24, 24, 24, 24], "inside": True, "fits": True}
+        extra = f"；占位测量 {fit_details}" if layout != expected else ""
+        check(layout == expected, f"窗口 {width}：占位完整单行，右侧麦克风和执行钮不重叠 {layout}{extra}")
         if width == 364:
             await shot("b1_1_capsule_288x74")
 
