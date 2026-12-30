@@ -31,6 +31,7 @@ let jel,
   hyPrev = 0,
   ownsHl = false,
   wob = 0,
+  rebound = false,
   steps = 0,
   drag = null;
 
@@ -43,6 +44,7 @@ export function calm() {
 // 按下小球：停掉还在进行的落定晃动（原型 pointerdown 时 wob = 0）
 export function jellyGrab() {
   wob = 0;
+  rebound = false;
 }
 
 // 越过 4 像素开始拖动。firsts：程序报来的越过那一步（从按下点、按下时刻算起，带它在网页时间轴上的时刻 t），
@@ -54,11 +56,11 @@ export function jellyDragStart(firsts, t0) {
   drag = { vx: 0, vy: 0, t: now, dx: 0, dy: 0, dt: 0, q: [], firstSt: 0 };
   const back = t0 > now - 120 && t0 < now ? now - t0 : 0;
   for (const p of firsts || []) jellySample(p, p.t);
-  if (raf) acc += back;
-  else {
-    kick();
-    acc = back;
-  }
+  // 原型越过阈值的那一帧就走第一步，不等下一步再把第一笔和后续位移合在一起。
+  kick();
+  last = now;
+  acc = back;
+  step(now - back);
 }
 
 // 一步移动（逻辑像素、毫秒）。带时刻 t 的（程序报来读到光标的时刻）进到 t 所在的那一步；
@@ -76,14 +78,25 @@ export function jellySample(p, t) {
 
 // 松手：形变弹回 0；吸边后的落定晃动
 export function jellyRelease(settled) {
+  rebound = !!drag && settled && !calm() && !S.open;
+  if (rebound) {
+    // 松手可能落在两次绘制之间。先补齐松手前的拖动步，否则整段积压时间都会按目标 0 计算。
+    wob = performance.now();
+    advance(wob, true);
+  }
   drag = null;
-  if (settled && !calm() && !S.open) wob = performance.now();
+  if (rebound) {
+    // 原型 pointerup 先清 drag 再 settle；同帧的弹簧已向 0 走了一步，晃动从 u=0 起算。
+    acc = 0;
+    step(wob);
+  }
   kick();
 }
 
 // 展开 / 收起走到头时的落定晃动（原型形变时间轴走完后 settle()）
 export function jellyWobble() {
   if (calm()) return;
+  rebound = false;
   wob = performance.now();
   kick();
 }
@@ -92,6 +105,7 @@ export function jellyWobble() {
 // 弹簧被横向踢一下，和形变时间轴的压扁叠在一起 —— 约 50–80ms 到峰值，250ms 内弹回
 export function jellyKick(dv) {
   if (calm()) return;
+  rebound = false;
   ang = 0;
   sv += dv;
   const fresh = !raf;
@@ -119,6 +133,8 @@ function kick() {
   acc = 0;
   raf = requestAnimationFrame(loop);
 }
+
+const nextVelocity = (target) => (sv + (target - st) * 0.18) * 0.78;
 
 // 原型一帧的计算（速度平滑、弹簧、高光缓动）
 function step(now) {
@@ -153,7 +169,7 @@ function step(now) {
   // 速度拉伸：目标 = min(|v|·0.12, 0.28)，方向 = 速度方向；弹簧 sv = (sv + (目标 − st)·0.18)·0.78
   const target = drag && !quiet ? Math.min(Math.hypot(drag.vx, drag.vy) * 0.12, 0.28) : 0;
   if (drag && target > 0.02) ang = Math.atan2(drag.vy, drag.vx);
-  sv = (sv + (target - st) * 0.18) * 0.78;
+  sv = nextVelocity(target);
   st += sv;
   if (drag) drag.firstSt ||= st;
 }
@@ -183,7 +199,9 @@ function render(now, k) {
       w = `translate(${p}px,0) scale(${1 + a},${1 - a}) translate(${-p}px,0) `;
     }
   }
-  const s = fit(stPrev + (st - stPrev) * k, 1 + Math.abs(a)),
+  // 松手后目标恒为 0，可直接插值到下一步，不推进状态。若仍用上一步插值，回弹会比外层晃动慢一步。
+  const stretch = rebound ? st + nextVelocity(0) * k : stPrev + (st - stPrev) * k;
+  const s = fit(stretch, 1 + Math.abs(a)),
     x = hxPrev + (hx - hxPrev) * k,
     y = hyPrev + (hy - hyPrev) * k;
   if (jellyDrivingHl()) {
@@ -198,17 +216,26 @@ function render(now, k) {
   jel.style.transform = w + `rotate(${ang}rad) scale(${1 + s},${1 - s * 0.6}) rotate(${-ang}rad)`;
 }
 
-function loop(now) {
-  raf = 0;
+function advance(now, releasing = false) {
   acc += Math.max(0, Math.min(now - last, 100));
   last = now;
+  // 1000/60 不能精确表示；只消除时间戳末位的舍入误差，恰好松手的这一步由回弹接管。
+  const roundoff = Number.EPSILON * now;
   let n = 0;
-  while (acc >= STEP && n < 10) {
-    acc -= STEP;
+  while (acc + roundoff >= STEP && n < 10) {
+    acc = Math.max(0, acc - STEP);
+    if (releasing && acc <= roundoff) break;
     step(now - acc);
     n++;
   }
   if (acc >= STEP) acc = 0;
+}
+
+function loop(now) {
+  raf = 0;
+  // 同帧的 rAF 时间戳可能早于输入回调里的 performance.now()，不能让时钟倒退。
+  now = Math.max(last, now);
+  advance(now);
   const idle =
     !drag && !wob && Math.abs(st) < 5e-4 && Math.abs(sv) < 5e-4 && Math.abs(hx) < 0.02 && Math.abs(hy) < 0.02;
   if (idle) {
