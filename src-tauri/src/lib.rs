@@ -111,6 +111,7 @@ macro_rules! floatball_commands {
 
 mod agent;
 mod applog;
+mod ball_hide;
 mod capture;
 mod catalog;
 mod changes;
@@ -226,7 +227,7 @@ fn hide_win<R: Runtime>(w: &WebviewWindow<R>) {
 }
 
 fn show_win<R: Runtime>(w: &WebviewWindow<R>) {
-    if w.label() == "main" && stage::pending() {
+    if w.label() == "main" && (stage::pending() || ball_hide::hidden()) {
         return;
     }
     let was_hidden = !w.is_visible().unwrap_or(true);
@@ -242,10 +243,15 @@ fn show_win<R: Runtime>(w: &WebviewWindow<R>) {
     }
 }
 
-fn show_ball<R: Runtime>(app: &AppHandle<R>) {
+fn show_ball<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let recalled = ball_hide::clear(app);
     if let Some(w) = main_window(app) {
         show_win(&w);
     }
+    if recalled {
+        refresh_menus(app);
+    }
+    recalled
 }
 
 // ───────── 设置 ─────────
@@ -386,7 +392,9 @@ pub fn run() {
                             let key = capture::foreground_window();
                             *st.current_window.lock().unwrap() = key;
                         }
-                        show_ball(app);
+                        if show_ball(app) && act == "toggle" {
+                            return; // 隐藏时第一次按唤起键只叫回小球（原型 hzShow）
+                        }
                         let _ = app.emit_to("main", "menu", act.to_string());
                     }
                 })
@@ -466,6 +474,7 @@ pub fn run() {
             #[cfg(windows)]
             capture::watch_foreground();
             let handle = app.handle().clone();
+            ball_hide::load(&handle);
             refresh_catalog(&handle, false);
             selection::spawn(handle.clone());
             spawn_routines(handle.clone());
@@ -494,7 +503,9 @@ pub fn run() {
                     if let Some((p, _)) = initial {
                         let _ = w.set_position(p);
                     }
-                    w.show()?;
+                    if !ball_hide::hidden() {
+                        w.show()?;
+                    }
                     fit_small(&w, cfg.orb_size);
                 }
                 // Windows：拖文件到小球上要自己挂 OLE 拖放（见 filedrop.rs）

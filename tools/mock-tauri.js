@@ -585,6 +585,7 @@
       case "hide_ball":
         // 真实程序：藏起小球窗口，再刷新菜单
         st.ballHidden = true;
+        st.hideMode = a?.mode || "hide_boot";
         return null;
       case "set_autostart":
         st.cfg.autostart = a.on;

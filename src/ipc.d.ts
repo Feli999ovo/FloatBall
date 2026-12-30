@@ -173,7 +173,7 @@ export const commands = {
 	 *  菜单就不用松手后再等截屏
 	 */
 	ctxPrefetch: (options?: InvokeOptions) => __TAURI_INVOKE<void>("ctx_prefetch", undefined, options),
-	hideBall: (options?: InvokeOptions) => __TAURI_INVOKE<void>("hide_ball", undefined, options),
+	hideBall: (mode: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("hide_ball", { mode }, options),
 	/**  前端的报错打到终端（npm run dev 时能看到），方便排查 */
 	jsLog: (msg: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("js_log", { msg }, options),
 	/**  语音识别：系统自带（默认）或语音设置里选的模型服务商。返回识别出的文字 */
@@ -441,6 +441,8 @@ export type CtxShow = CtxShow_Serialize | CtxShow_Deserialize;
 
 export type CtxShow_Deserialize = {
 	items: CtxItem_Deserialize[],
+	hide_items: CtxItem_Deserialize[],
+	menu_left: number | null,
 	bd?: string | null,
 	/**  弹出动画的缩放原点（原型：菜单在球左边就从右边长出来，向上翻就从下边） */
 	origin: string,
@@ -448,6 +450,8 @@ export type CtxShow_Deserialize = {
 
 export type CtxShow_Serialize = {
 	items: CtxItem_Serialize[],
+	hide_items: CtxItem_Serialize[],
+	menu_left: number | null,
 	bd: string | null,
 	/**  弹出动画的缩放原点（原型：菜单在球左边就从右边长出来，向上翻就从下边） */
 	origin: string,

@@ -486,23 +486,30 @@ pub fn skill_try(app: AppHandle, name: String) {
     let _ = app.emit_to("main", "skill:try", name);
 }
 
+// 自绘右键、系统回退菜单和托盘共用同一组动作；主窗口统一确认共享、收起后才执行。
+const HIDE_ITEMS: [(&str, &str); 4] = [
+    ("hide_hour", "隐藏 1 小时"),
+    ("hide_today", "今天不再显示"),
+    ("hide_boot", "直到下次重启"),
+    ("hide_call", "隐藏，直到我叫它"),
+];
+
+fn append_hide<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<()> {
+    if ball_hide::hidden() {
+        let show = MenuItem::with_id(app, "show_ball", "显示小球", true, None::<&str>)?;
+        return menu.append(&show);
+    }
+    let sub = tauri::menu::Submenu::new(app, "隐藏小球", true)?;
+    for (id, label) in HIDE_ITEMS {
+        sub.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
+    }
+    menu.append(&sub)
+}
+
 pub(crate) fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let auto = app.autolaunch().is_enabled().unwrap_or(false);
-    let hidden = main_window(app)
-        .map(|w| !w.is_visible().unwrap_or(true))
-        .unwrap_or(false);
     let m = Menu::new(app)?;
-    m.append(&MenuItem::with_id(
-        app,
-        "toggle_ball",
-        if hidden {
-            "显示小球"
-        } else {
-            "隐藏小球"
-        },
-        true,
-        None::<&str>,
-    )?)?;
+    append_hide(app, &m)?;
     m.append(&PredefinedMenuItem::separator(app)?)?;
     m.append(&MenuItem::with_id(
         app,
@@ -555,15 +562,15 @@ pub(crate) fn refresh_menus<R: Runtime>(app: &AppHandle<R>) {
 pub(crate) fn on_menu<R: Runtime>(app: &AppHandle<R>, id: &str) {
     match id {
         "quit" => app.exit(0),
+        "show_ball" => {
+            show_ball(app);
+        }
         "toggle_ball" => {
-            if let Some(w) = main_window(app) {
-                if w.is_visible().unwrap_or(false) {
-                    hide_win(&w);
-                } else {
-                    show_win(&w);
-                }
-            }
-            refresh_menus(app);
+            // 旧版自绘菜单只有父项，保持重启后恢复，也经过同一共享确认。
+            let _ = app.emit_to("main", "menu", "hide_boot");
+        }
+        id if HIDE_ITEMS.iter().any(|(key, _)| *key == id) => {
+            let _ = app.emit_to("main", "menu", id.to_string());
         }
         "autostart" => {
             let al = app.autolaunch();
@@ -655,6 +662,10 @@ fn native_ctx_menu<R: Runtime>(app: &AppHandle<R>, items: &[CtxItem]) -> tauri::
         if it.sep {
             m.append(&PredefinedMenuItem::separator(app)?)?;
         }
+        if it.id == "toggle_ball" {
+            append_hide(app, &m)?;
+            continue;
+        }
         let (id, label) = (it.id, it.label);
         if let Some(on) = it.check {
             let item = CheckMenuItem::with_id(app, id, label, true, on, None::<&str>)?;
@@ -697,6 +708,8 @@ pub(crate) fn ctx_rect(cx: f64, cy: f64, w: f64, h: f64, mon: (f64, f64, f64, f6
 #[derive(Serialize, Clone)]
 pub(crate) struct CtxShow {
     items: Vec<CtxItem>,
+    hide_items: Vec<CtxItem>,
+    menu_left: f64,
     bd: Option<String>,
     /// 弹出动画的缩放原点（原型：菜单在球左边就从右边长出来，向上翻就从下边）
     origin: String,
@@ -752,6 +765,18 @@ pub(crate) fn ctx_place(
         clamp(ot - m - mh, wy + m, wy + wh - mh - m)
     };
     (lx, ty, fl, fu)
+}
+
+// 主菜单仍按原位置放；透明窗口额外包住 184px 子菜单（两层重叠 4px）。
+// 优先向右，放不下向左；窄屏两边都不够时允许部分重叠。
+fn ctx_envelope(x: f64, w: f64, sf: f64, work: (f64, f64, f64, f64)) -> (f64, f64) {
+    let extra = (180.0 * sf).min((work.2 - w).max(0.0));
+    let left = if x + w + extra > work.0 + work.2 {
+        (x - extra).max(work.0)
+    } else {
+        x
+    };
+    (left, w + extra)
 }
 
 #[tauri::command]
@@ -829,6 +854,10 @@ pub async fn show_context_menu(
             (x, y, "0 0".to_string())
         }
     };
+    let center_x = x + w / 2.0;
+    let (left, w) = ctx_envelope(x, w, sf, work);
+    let menu_left = CTX_PAD + (x - left) / sf;
+    let x = left;
     let size = tauri::PhysicalSize::new(w.round() as u32, h.round() as u32);
     let pos = tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32);
     #[cfg(target_os = "macos")]
@@ -866,11 +895,30 @@ pub async fn show_context_menu(
     };
     #[cfg(not(windows))]
     let bd = None;
-    let _ = app.emit_to("ctxmenu", "ctx:show", CtxShow { items, bd, origin });
+    let hide_items = HIDE_ITEMS
+        .into_iter()
+        .map(|(id, label)| CtxItem {
+            id,
+            label,
+            check: None,
+            sep: false,
+        })
+        .collect();
+    let _ = app.emit_to(
+        "ctxmenu",
+        "ctx:show",
+        CtxShow {
+            items,
+            hide_items,
+            menu_left,
+            bd,
+            origin,
+        },
+    );
     let _ = app.emit_to("main", "ctx", true);
     // 原型：菜单开着时眼睛瞥向菜单中心。换算成主窗口页面里的坐标交给小球
     if let Some((ix, iy)) = inner {
-        let (gx, gy) = ((x + w / 2.0 - ix) / ws, (y + h / 2.0 - iy) / ws);
+        let (gx, gy) = ((center_x - ix) / ws, (y + h / 2.0 - iy) / ws);
         let _ = app.emit_to("main", "ctx:glance", json!({ "x": gx, "y": gy }));
     }
     menu.show().map_err(|e| e.to_string())?;
@@ -961,11 +1009,14 @@ pub fn ctx_act(app: AppHandle, id: String) {
 
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn hide_ball(app: AppHandle) {
-    if let Some(w) = main_window(&app) {
-        hide_win(&w);
+pub fn hide_ball(app: AppHandle, mode: Option<String>) -> Result<(), String> {
+    let w = main_window(&app).ok_or("找不到小球窗口")?;
+    if !ball_hide::start(&app, mode.as_deref().unwrap_or("hide_boot")) {
+        return Err("未知的隐藏期限".into());
     }
+    hide_win(&w);
     refresh_menus(&app);
+    Ok(())
 }
 
 /// 小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢）
@@ -1003,6 +1054,14 @@ mod ctx_tests {
         assert_eq!(region_px(10.3, 200.1, 1.5), Some((15, 301)));
         assert_eq!(region_px(-4.0, 96.0, 2.0), Some((0, 192)));
         assert_eq!(region_px(0.0, 96.0, 0.0), Some((0, 96)));
+    }
+    #[test]
+    fn ctx_submenu_fits_at_either_edge() {
+        let work = (-1920.0, 0.0, 1920.0, 1080.0);
+        assert_eq!(ctx_envelope(-1920.0, 324.0, 1.5, work), (-1920.0, 594.0));
+        assert_eq!(ctx_envelope(-324.0, 324.0, 1.5, work), (-594.0, 594.0));
+        let narrow = (0.0, 0.0, 300.0, 768.0);
+        assert_eq!(ctx_envelope(40.0, 216.0, 1.0, narrow), (0.0, 300.0));
     }
     #[test]
     fn ctx_menu_flips_near_edges() {
