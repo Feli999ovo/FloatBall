@@ -8,6 +8,9 @@ use std::sync::{
 };
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow};
 
+#[cfg(windows)]
+pub(crate) mod bridge;
+
 static NEXT: AtomicU64 = AtomicU64::new(1);
 /// 「整个窗口」的区域：比任何显示器都大的矩形（物理像素），窗口长大也不会被它裁掉
 const WHOLE: u32 = 1 << 15;
@@ -180,6 +183,8 @@ pub(crate) fn layout() -> Result<Option<StageLayout>, String> {
 }
 
 pub fn destroy() {
+    #[cfg(windows)]
+    bridge::release();
     *STAGE.lock().unwrap() = None;
 }
 
@@ -382,7 +387,10 @@ pub async fn stage_hit(
     window: WebviewWindow,
     frame: Option<Frame>,
     strip: Option<[f64; 2]>,
+    bridge: Option<[f64; 8]>,
 ) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    let _ = bridge;
     on_ui(window, move |w| {
         let Some(f) = frame else {
             if STAGE.lock().unwrap().is_some() {
@@ -414,7 +422,17 @@ pub async fn stage_hit(
                     radius: 0,
                 },
             };
-            set_region(&w, &[shape])?;
+            // 托住旧画面与裁掉旧版面在同一次 UI 调用；新版面露出来后才撤。
+            #[cfg(windows)]
+            let holding = top == 0.0
+                && bottom == 1.0
+                && bridge.is_some_and(|ball| bridge::hold(&w, ball, s, p));
+            let result = set_region(&w, &[shape]);
+            #[cfg(windows)]
+            if !holding || result.is_err() {
+                bridge::release();
+            }
+            result?;
             return Ok(true);
         };
         let host = {

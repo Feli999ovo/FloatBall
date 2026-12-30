@@ -163,7 +163,7 @@ export const commands = {
 	 *  小球透镜的底图：截球心周围一块（x、y、w、h，物理像素），窗口矩形（wx、wy、ww、wh）以外的指纹等于 known_sig 时
 	 *  只回指纹不回图。截图时窗口临时设成不进截图（约 50 毫秒），用户自己的屏幕上看不出来。拿不到就返回空，前端用原型的纯色底
 	 */
-	lensBackdrop: (x: number, y: number, w: number, h: number, wx: number, wy: number, ww: number, wh: number, knownSig: number | null, options?: InvokeOptions) => __TAURI_INVOKE<LensShot_Serialize | null>("lens_backdrop", { x, y, w, h, wx, wy, ww, wh, knownSig }, options),
+	lensBackdrop: (x: number, y: number, w: number, h: number, wx: number, wy: number, ww: number, wh: number, knownSig: number | null, keepVisible: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<LensShot_Serialize | null>("lens_backdrop", { x, y, w, h, wx, wy, ww, wh, knownSig, keepVisible }, options),
 	readTextFile: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<TextFile>("read_text_file", { path }, options),
 	showContextMenu: (sharing: boolean, orb: OrbBox | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("show_context_menu", { sharing, orb }, options),
 	/**  菜单里点了一项（或点别处、Esc 关掉时 id 为空） */
@@ -204,7 +204,7 @@ export const commands = {
 	/**  小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢） */
 	cursorWatch: (on: boolean, sleeping: boolean, autoSleep: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("cursor_watch", { on, sleeping, autoSleep }, options),
 	stageHost: (generation: number | null, center: [number, number] | null, options?: InvokeOptions) => __TAURI_INVOKE<Host | null>("stage_host", { generation, center }, options),
-	stageHit: (frame: Frame_Deserialize | null, strip: [(number | null), (number | null)] | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("stage_hit", { frame, strip }, options),
+	stageHit: (frame: Frame_Deserialize | null, strip: [(number | null), (number | null)] | null, bridge: [(number | null), (number | null), (number | null), (number | null), (number | null), (number | null), (number | null), (number | null)] | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("stage_hit", { frame, strip, bridge }, options),
 	stageAbort: (generation: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("stage_abort", { generation }, options),
 };
 

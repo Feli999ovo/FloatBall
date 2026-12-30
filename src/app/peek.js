@@ -25,7 +25,7 @@ export async function showPeek(text, err, go) {
       h = mutable.SMALL + PEEK_H;
     const x = toL ? p.x - PEEK_W : p.x,
       y = below ? p.y : p.y - PEEK_H;
-    peekBox = { p, toL, below };
+    peekBox = { p, toL, below, take: takePeek, relayout: clearPeekLayout };
     const el = $("#peek");
     el.textContent = t.length <= 20 ? t : t.slice(0, 20) + "…";
     await reshape(w, h, x, y, toL || !below, () => {
@@ -54,22 +54,40 @@ export async function showPeek(text, err, go) {
   peekTimer = setTimeout(hidePeek, 6000);
 }
 
+// 从小泡直接换到展开版面：直到挪窗那一帧才撤 padding，球一直留在原锚点。
+// 作废正在等 220ms 淡出的那次 hidePeek，不能让它晚些时候把窗口缩回去。
+function takePeek() {
+  const box = peekBox;
+  if (!box || mutable.morphing) return null;
+  clearTimeout(peekTimer);
+  // 窗口即将变高，不能让定位在 bottom 的小泡跟着跑到底部。
+  const el = $("#peek");
+  el.style.top = `${el.offsetTop}px`;
+  el.style.bottom = "auto";
+  el.classList.remove("on");
+  peekBox = null;
+  return box;
+}
+
+function clearPeekLayout() {
+  body.classList.remove("peeking");
+  $("#app").style.padding = "";
+}
+
 export async function hidePeek() {
   clearTimeout(peekTimer);
   const box = peekBox;
   if (!box) return;
   $("#peek").classList.remove("on");
   await new Promise((r) => setTimeout(r, 220));
+  if (peekBox !== box) return;
   if (S.open || mutable.morphing) {
     peekBox = null;
     return;
   } // 已经点开了：展开会自己排版
   mutable.morphing = true;
   try {
-    await reshape(mutable.SMALL, mutable.SMALL, box.p.x, box.p.y, box.toL || !box.below, () => {
-      body.classList.remove("peeking");
-      $("#app").style.padding = "";
-    });
+    await reshape(mutable.SMALL, mutable.SMALL, box.p.x, box.p.y, box.toL || !box.below, clearPeekLayout);
   } finally {
     mutable.morphing = false;
     peekBox = null;
@@ -141,13 +159,11 @@ export function initPeek() {
     const box = peekBox;
     clearTimeout(peekTimer);
     $("#peek").classList.remove("on");
-    if (box) {
+    // 无自定义操作时 expand 自己接手小泡，不要先缩一次窗。
+    if (box && peekGo) {
       mutable.morphing = true;
       try {
-        await reshape(mutable.SMALL, mutable.SMALL, box.p.x, box.p.y, false, () => {
-          body.classList.remove("peeking");
-          $("#app").style.padding = "";
-        });
+        await reshape(mutable.SMALL, mutable.SMALL, box.p.x, box.p.y, box.toL || !box.below, clearPeekLayout);
       } finally {
         mutable.morphing = false;
         peekBox = null;

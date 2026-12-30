@@ -35,6 +35,7 @@ pub async fn lens_backdrop(
     ww: u32,
     wh: u32,
     known_sig: Option<u64>,
+    keep_visible: Option<bool>,
 ) -> Option<capture::LensShot> {
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -45,7 +46,8 @@ pub async fn lens_backdrop(
             w: ww,
             h: wh,
         };
-        match lens::shot(&app, region, win, known_sig).await {
+        let keep = keep_visible.unwrap_or(false);
+        match lens::shot(&app, region, win, known_sig, keep).await {
             Ok(s) => s,
             Err(e) => {
                 log::warn!("透镜底图没截到：{e}");
@@ -55,7 +57,7 @@ pub async fn lens_backdrop(
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (app, x, y, w, h, wx, wy, ww, wh, known_sig);
+        let _ = (app, x, y, w, h, wx, wy, ww, wh, known_sig, keep_visible);
         None
     }
 }
@@ -153,6 +155,7 @@ mod lens {
         region: capture::Rect,
         win: capture::Rect,
         known: Option<u64>,
+        keep_visible: bool,
     ) -> Result<Option<capture::LensShot>, String> {
         if OFF.load(Ordering::Relaxed) || !capture::screen_access() {
             return Ok(None);
@@ -266,6 +269,12 @@ mod lens {
                 }));
             }
         }
+        // 点开时不把整扇窗口排除出录屏。补不上就让胶囊用已有的毛玻璃底图。
+        if keep_visible && !probe {
+            return Ok(None);
+        }
+        #[cfg(windows)]
+        let _exclude_bridge = stage::bridge::EXCLUSION.lock().await;
         for w in &wins {
             if let Err(e) = w.set_content_protected(true) {
                 for w in &wins {
@@ -284,6 +293,8 @@ mod lens {
         for w in &wins {
             let _ = w.set_content_protected(false);
         }
+        #[cfg(windows)]
+        drop(_exclude_bridge);
         let hidden_ms = t1.elapsed().as_millis();
         let Some((rect2, img)) = res? else {
             return Ok(None);
@@ -367,6 +378,8 @@ pub(crate) async fn capture_without_ball(
     check_permission()?;
     let state = app.state::<AppState>();
     let _guard = state.screen_capture.lock().await;
+    #[cfg(windows)]
+    let _exclude_bridge = stage::bridge::EXCLUSION.lock().await;
     let win = main_window(app).ok_or_else(|| AppError::new(ErrorKind::Internal, "no window"))?;
     let was_visible = win.is_visible().unwrap_or(false);
     let was_focused = win.is_focused().unwrap_or(false);
@@ -455,6 +468,7 @@ async fn grab_start_live(
     (cx, cy): (i32, i32),
 ) -> Result<(), AppError> {
     let t0 = std::time::Instant::now();
+    let _exclude_bridge = stage::bridge::EXCLUSION.lock().await;
     if ball {
         let _ = win.set_content_protected(true);
         // 换了显示属性要等 DWM 合成一帧才生效
@@ -467,6 +481,7 @@ async fn grab_start_live(
     if ball {
         let _ = win.set_content_protected(false);
     }
+    drop(_exclude_bridge);
     let shot = shot?;
     let screen = (shot.x, shot.y, shot.img.width(), shot.img.height());
     let orb = orb

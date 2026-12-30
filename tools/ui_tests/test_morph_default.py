@@ -279,6 +279,52 @@ async def test_empty_enter_and_pending(morph_page):
     await pg.evaluate("__mock.progressRuns.at(-1).done(); __mock.progressProbe = null")
 
 
+async def test_peek_handoff_and_stationary_collapse(orb_page):
+    """s03 / s04：小泡直接交接，换窗时用的是旧窗口里的球框，不是新窗口左上角。"""
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("showPeek('后台任务完成')")
+    await pg.wait_for_function("document.body.classList.contains('peeking') && !morphing")
+    state = await pg.evaluate("""async () => {
+        const {M} = await import('./app/morph.js');
+        const {peekBox} = await import('./app/peek.js');
+        const anchor = {...peekBox.p};
+        __mock.bridgeLog = []; __mock.posLog = []; __mock.winDelay = 45;
+        const fading = hidePeek(); // 已经在淡出的旧 timer 不能在打开后再缩窗
+        const opening = expand();
+        const first = M.anim;
+        await opening;
+        const sameClock = !!first && M.anim === first;
+        await fading;
+        __mock.winDelay = 0;
+        const lens = __mock.lensArgs.findLast(a => a.w > a.h);
+        return {anchor, sameClock, open: S.open, positions: __mock.posLog, lens,
+            padding: document.querySelector('#app').style.padding, peeking: document.body.classList.contains('peeking')};
+    }""")
+    assert state['sameClock'] and state['open'] and not state['peeking'] and not state['padding'], state
+    assert len(state['positions']) == 1, state
+    x, y = state['anchor']['x'], state['anchor']['y']
+    lens = state['lens']
+    assert lens['keepVisible'] and [lens[k] for k in ('wx', 'wy', 'ww', 'wh')] == [2*x, 2*y, 240, 240]
+    await pg.wait_for_function("S.open && !morphing")
+    result = await pg.evaluate("""async () => {
+        const {hvTrack} = await import('./app/hover.js');
+        const move = x => orb.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, screenX:x, screenY:370}));
+        move(922);
+        await collapse();
+        move(922); hvTrack(true);
+        const still = !hv.t && !hv.shown;
+        move(923);
+        const real = !!hv.t;
+        hvTrack(false);
+        return {still, real, bridge: __mock.bridge, log: __mock.bridgeLog, pos: __mock.pos, region: __mock.hitRegion};
+    }""")
+    assert result['still'] and result['real'] and not result['bridge'], result
+    assert result['log'] == [[x + 12, y + 12, 96]] * 2, result
+    assert result['pos'] == state['anchor'] and result['region'] == {'top': 0, 'bottom': 0}, result
+    assert not errs, errs
+
+
 @pytest.mark.parametrize("size,x,y", [(96, 24, 25), (64, 1328, 812)])
 async def test_clamped_window_collapse_keeps_anchor(orb_page, size, x, y):
     """左上与右下角：大窗被工作区推开，挂起时及复位后都应回到同一锚点。"""

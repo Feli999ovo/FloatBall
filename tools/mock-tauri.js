@@ -840,6 +840,8 @@
         if (st.host) return false;
         // __mock.hitLag：「藏」（0/1）要过这么久才在程序里生效（主线程被占住时几个调用攒着一起到，先发的可能后落地）
         if (st.hitLag && a.strip[0] === 0 && a.strip[1] === 1) await new Promise((r) => setTimeout(r, st.hitLag));
+        st.bridge = a.bridge || null;
+        if (st.bridge) (st.bridgeLog ||= []).push([st.pos.x + a.bridge[0], st.pos.y + a.bridge[1], a.bridge[2]]);
         st.hitRegion = { top: a.strip[0], bottom: a.strip[1] };
         (st.hitRegionLog ||= []).push(st.hitRegion);
         return true;

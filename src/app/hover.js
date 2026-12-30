@@ -9,6 +9,22 @@ import { docked, expand, monitorArea, peel, press, reshape, stopGlide, winPos } 
 
 export let HV_ACT, hv, hvQ, hvTip, hvIds, hvOk;
 
+// 收起、换窗会合成 enter/leave，甚至 pointermove；只有屏幕坐标真的变化才重新计时。
+let lastPointer, stationary;
+export function pauseHover() {
+  stationary = lastPointer;
+  clearTimeout(hv.t);
+  hv.t = 0;
+}
+
+function trackPointer(e) {
+  if (e.pointerType === "touch") return;
+  lastPointer = { x: e.screenX, y: e.screenY };
+  if (!stationary || (stationary.x === e.screenX && stationary.y === e.screenY)) return;
+  stationary = null;
+  if (orb.contains(e.target) && !e.buttons) hvTrack(true);
+}
+
 // 原型 design-reference/index.html:5792–5799、5881–5897：从进球开始计时，贴边滑出不另加等待。
 // Windows 的 orb-hover 比网页早一两帧；两边共用一次计时，到点仍要命中球。
 export function hvTrack(on) {
@@ -288,6 +304,7 @@ export function initHover() {
   };
   hvOk = () =>
     hvIds().length &&
+    !stationary &&
     !hv.block &&
     !hv.hiding &&
     !mutable.vc &&
@@ -300,6 +317,9 @@ export function initHover() {
     !press &&
     !eating() &&
     !orb.className.includes("s-sleep");
+  for (const type of ["pointerdown", "pointermove", "pointerover", "pointerout"]) {
+    document.addEventListener(type, trackPointer, true);
+  }
   orb.addEventListener("pointerenter", (e) => {
     if (e.pointerType === "touch") return;
     if (hv.shown) hvBridge(e.clientX, e.clientY);

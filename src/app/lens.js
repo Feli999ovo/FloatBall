@@ -320,7 +320,7 @@ let sig = null,
   movedAt = 0,
   run = 0, // 连续几次检查都发现桌面变了（视频、动画）：检查间隔从 3 秒翻倍退到 24 秒，少让别人录屏里的小球闪
   nextAt = 0;
-export async function refreshLens(force) {
+export async function refreshLens(force, keepVisible = false) {
   if (busy || !orbCv || S.open || mutable.morphing) return;
   busy = true;
   try {
@@ -346,9 +346,12 @@ export async function refreshLens(force) {
       ww: sz.width,
       wh: sz.height,
       knownSig: force || !orbBd ? null : sig,
+      keepVisible,
     });
     if (gen !== stage.host?.generation || S.open) return;
     if (!res) {
+      // 刚收起时不为刷新而隐去录屏里的球。补不上就留到空闲时再截。
+      if (keepVisible) return;
       if (orbBd) {
         orbBd = null;
         sig = null;
@@ -379,7 +382,7 @@ let soonT = 0;
 // 停稳（settle）、收起（collapse）之后：等吸边动画停下再强制截一次
 export function lensSoon(ms = 150, force = true) {
   clearTimeout(soonT);
-  soonT = setTimeout(() => refreshLens(force), ms);
+  soonT = setTimeout(() => refreshLens(force, !force && !stage.host && S.cfg?.platform === "windows"), ms);
 }
 
 // 胶囊的底图：展开前截胶囊将要盖住的那一条（r 是桌面上的逻辑像素，k 是缩放），和小球一样用 lens_backdrop：
@@ -387,9 +390,10 @@ export function lensSoon(ms = 150, force = true) {
 // 上一次胶囊底图截的哪块（物理像素）、它的指纹：同一块、桌面没变就不再截（不用把窗口设成不进截图，别人的录屏里小球不闪），
 // 这时返回 { same: true }，接着用手上那张
 let capShot = null;
-export async function grabCapLens(r, k) {
+export async function grabCapLens(r, k, before) {
   try {
-    const ball = stage.host && stage.screenBall();
+    // 展开即将改真窗口，沿用换窗前的小球矩形，避免异步量到大窗口。
+    const ball = before || (stage.host && stage.screenBall());
     const [p, sz] = ball ? [ball, ball] : await Promise.all([appWin.outerPosition(), appWin.outerSize()]);
     const rect = [r.x, r.y, r.w, r.h].map((v) => Math.round(v * k)).join(),
       known = capShot && capShot.rect === rect && capBd ? capShot.sig : null;
@@ -403,6 +407,7 @@ export async function grabCapLens(r, k) {
       ww: sz.width,
       wh: sz.height,
       knownSig: known,
+      keepVisible: !!before,
     }).catch(() => null);
     // 平常 100ms 左右；截屏提问正占着截图锁之类的情况别让展开干等
     const res = await Promise.race([shot, new Promise((ok) => setTimeout(() => ok(null), 500))]);
