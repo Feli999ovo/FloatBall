@@ -391,10 +391,10 @@ pub async fn stage_hit(
 ) -> Result<bool, String> {
     #[cfg(not(windows))]
     let _ = bridge;
-    on_ui(window, move |w| {
+    let (applied, presented) = on_ui(window, move |w| {
         let Some(f) = frame else {
             if STAGE.lock().unwrap().is_some() {
-                return Ok(false);
+                return Ok((false, None));
             }
             let [top, bottom] = strip.ok_or("missing strip")?;
             let s = w.scale_factor().map_err(|e| e.to_string())?;
@@ -422,23 +422,29 @@ pub async fn stage_hit(
                     radius: 0,
                 },
             };
-            // 托住旧画面与裁掉旧版面在同一次 UI 调用；新版面露出来后才撤。
+            // 托住旧画面与裁掉旧版面在同一次 UI 调用；还原裁区后等合成，不能当场撤。
             #[cfg(windows)]
-            let holding = top == 0.0
-                && bottom == 1.0
-                && bridge.is_some_and(|ball| bridge::hold(&w, ball, s, p));
+            let hidden = top == 0.0 && bottom == 1.0;
+            #[cfg(windows)]
+            if let (true, Some(ball)) = (hidden, bridge) {
+                bridge::hold(&w, ball, s, p);
+            }
             let result = set_region(&w, &[shape]);
             #[cfg(windows)]
-            if !holding || result.is_err() {
+            if result.is_err() {
                 bridge::release();
             }
             result?;
-            return Ok(true);
+            #[cfg(windows)]
+            let presented = if hidden { None } else { bridge::present(w) };
+            #[cfg(not(windows))]
+            let presented = None::<tokio::sync::oneshot::Receiver<()>>;
+            return Ok((true, presented));
         };
         let host = {
             let g = STAGE.lock().unwrap();
             let Some(s) = g.as_ref().filter(|s| s.accepts(&f)) else {
-                return Ok(false);
+                return Ok((false, None));
             };
             s.host
         };
@@ -461,7 +467,7 @@ pub async fn stage_hit(
         let first = {
             let mut g = STAGE.lock().unwrap();
             let Some(s) = g.as_mut() else {
-                return Ok(false);
+                return Ok((false, None));
             };
             s.layout = Some(layout);
             !std::mem::replace(&mut s.shown, true)
@@ -476,9 +482,14 @@ pub async fn stage_hit(
             }
         }
         cursor::wake();
-        Ok(true)
+        Ok((true, None))
     })
-    .await
+    .await?;
+    // 撤掉临时层后再通知网页继续伸展，不让新旧两种轮廓叠在一起。只等实际换窗的那一笔。
+    if let Some(rx) = presented {
+        let _ = rx.await;
+    }
+    Ok(applied)
 }
 
 fn restore<R: Runtime>(w: &WebviewWindow<R>) -> Result<(), String> {

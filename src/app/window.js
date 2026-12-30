@@ -276,7 +276,7 @@ function sized(w, h) {
 // 改窗口的大小和位置。窗口往左或往上长（缩）的时候，有一两帧画的还是旧版面，小球会闪到别处；
 // 所以这种情况先挡掉旧版面，等新版面排好再显示。Windows 在原位临时画球（stage/bridge.rs）。
 // 藏着的时间能短就短：变大时先原地长（左上角不动、版面不变，小球不动，不用藏），只把「挪窗口 + 换版面」那一步藏起来；
-// 变小时反过来，先藏着挪回去、换版面，显示出来以后再原地缩（只裁掉右下的空白）。藏起来的 resizing 放在 finally 里去掉：
+// Windows 缩窗也在托住原位时完成，否则刚露出的 WebView 又要重建表面。藏起来的 resizing 放在 finally 里去掉：
 // 窗口调用出错或迟迟不返回（等确认时收起，审计 s15b）也不会把小球一直藏着
 export async function reshape(w, h, x, y, hide, relayout) {
   if (stage.host) {
@@ -301,6 +301,7 @@ export async function reshape(w, h, x, y, hide, relayout) {
     // 也不会像以前那样整块窗口没了区域、透明内容外露出一圈窗口边框（真机 s04 / s14 / s15b 收起时录到过）
     viaRegion = S.cfg?.platform === "windows",
     keep = regionTB;
+  let shrinkAfter = !grow && !mixed;
   try {
     if (grow || mixed) {
       const width = Math.max(w, innerWidth),
@@ -329,6 +330,10 @@ export async function reshape(w, h, x, y, hide, relayout) {
         await frame();
         await frame();
       }
+    } else if (viaRegion && shrinkAfter) {
+      // 只在正常托住球时先缩再露。慢挪窗已经撤过临时层，仍需先露新版面再缩。
+      await soon(appWin.setSize(new LogicalSize(w, h)).then(() => sized(w, h)));
+      shrinkAfter = false;
     }
     if (mixed) {
       await soon(appWin.setSize(new LogicalSize(w, h)));
@@ -341,7 +346,7 @@ export async function reshape(w, h, x, y, hide, relayout) {
     body.classList.remove("resizing");
     if (viaRegion) await regionNow(...keep);
   }
-  if (!grow && !mixed) {
+  if (shrinkAfter) {
     await soon(appWin.setSize(new LogicalSize(w, h)));
     await sized(w, h);
   }

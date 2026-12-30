@@ -1,43 +1,96 @@
 //! 换窗时 WebView2 的新版面晚一两帧才提交。只在这两帧用应用内置的 orb.png
 //! 和表情参数在原位画一个不接输入的球。不取屏幕 DC、不接收网页图片、不用透镜底图。
 use image::{imageops, RgbaImage};
-use std::{cell::Cell, ptr::null_mut, sync::OnceLock};
+use std::{
+    cell::{Cell, RefCell},
+    ptr::{null, null_mut},
+    sync::OnceLock,
+};
 use tauri::{PhysicalPosition, Runtime, WebviewWindow};
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{oneshot, Mutex, MutexGuard};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, SIZE},
-    Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-        BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS,
+    Graphics::{
+        Dwm::DwmFlush,
+        Gdi::{
+            CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, RedrawWindow,
+            SelectObject, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS,
+            RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW,
+        },
     },
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, IsWindowVisible, SetTimer, ShowWindow, UpdateLayeredWindow,
-        SW_SHOWNOACTIVATE, ULW_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DestroyWindow, IsWindowVisible, KillTimer, SetTimer, ShowWindow,
+        UpdateLayeredWindow, SW_SHOWNOACTIVATE, ULW_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
 
 // 主动截图和透镜排除期间不得创建临时层；反过来截图等临时层撤掉（不阻塞 UI 线程）。
 pub(crate) static EXCLUSION: Mutex<()> = Mutex::const_new(());
+
+struct Layer {
+    hwnd: HWND,
+    id: usize,
+    presented: Option<oneshot::Sender<()>>,
+    _guard: MutexGuard<'static, ()>,
+}
+
 thread_local! {
-    static HELD: Cell<Option<(HWND, MutexGuard<'static, ()>)>> = const { Cell::new(None) };
+    static HELD: RefCell<Option<Layer>> = const { RefCell::new(None) };
+    static NEXT: Cell<usize> = const { Cell::new(1) };
 }
 
 pub(super) fn release() {
-    if let Some((h, _guard)) = HELD.with(Cell::take) {
-        unsafe { DestroyWindow(h) };
+    if let Some(layer) = HELD.with_borrow_mut(Option::take) {
+        // 不持有 RefCell 借用调用 Win32；销毁完成后再释放截图互斥锁。
+        unsafe {
+            KillTimer(layer.hwnd, layer.id);
+            DestroyWindow(layer.hwnd);
+        }
+        if let Some(tx) = layer.presented {
+            let _ = tx.send(());
+        }
     }
 }
 
-// 页面退出或 IPC 中断也不能留下静止的球。窗口销毁时计时器随之销毁。
-extern "system" fn expire(h: HWND, _: u32, _: usize, _: u32) {
-    if let Some((current, guard)) = HELD.with(Cell::take) {
-        if h == current {
-            unsafe { DestroyWindow(h) };
-        } else {
-            HELD.with(|slot| slot.set(Some((current, guard))));
+// HWND 可能复用。旧计时器和上一次 DWM 回执都不能撤掉下一次交接的图层。
+fn release_if_current(id: usize) {
+    if HELD.with_borrow(|slot| slot.as_ref().is_some_and(|layer| layer.id == id)) {
+        release();
+    }
+}
+
+extern "system" fn expire(_: HWND, _: u32, id: usize, _: u32) {
+    release_if_current(id);
+}
+
+pub(super) fn present<R: Runtime>(w: WebviewWindow<R>) -> Option<oneshot::Receiver<()>> {
+    let (id, rx) = HELD.with_borrow_mut(|slot| {
+        let layer = slot.as_mut()?;
+        if layer.presented.is_some() {
+            return None;
+        }
+        let (tx, rx) = oneshot::channel();
+        layer.presented = Some(tx);
+        Some((layer.id, rx))
+    })?;
+    // SetWindowRgn 成功并不等于新内容已上屏。让 WebView 子窗先处理露出的区域，
+    // 再等 DWM 合成这一批更新；等合成时 UI 线程仍可处理绘制、挪窗和兜底计时器。
+    if let Ok(owner) = w.hwnd() {
+        unsafe {
+            RedrawWindow(
+                owner.0 as HWND,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            );
         }
     }
+    tauri::async_runtime::spawn_blocking(move || {
+        unsafe { DwmFlush() };
+        let _ = w.run_on_main_thread(move || release_if_current(id));
+    });
+    Some(rx)
 }
 
 // 透明、预乘 alpha 的 BGRA。内核只用深蓝纯色；眼睛随网页的睁眼 / 眯眼交叉淡入。
@@ -66,13 +119,14 @@ fn paint(w: u32, h: u32, fade: f64, eyes: f64, arcs: f64) -> Option<Vec<u8>> {
         let face = (eyes * eye + arcs * arc * (-y).clamp(0.0, 1.0)).min(1.0);
         let channel = |v: u8, bg: f64, fg: f64| {
             let body = v as f64 * glass + bg * base;
-            (body * (1.0 - face) + fg * face) as u8
+            (body * (1.0 - face) + fg * face).round() as u8
         };
         pixel.0 = [
             channel(b, 64.0, 220.0),
             channel(g, 22.0, 241.0),
             channel(r, 26.0, 255.0),
-            ((glass + base + (1.0 - glass - base) * face) * 255.0) as u8,
+            // 同一组权重合成 alpha，避免全亮眼睛的 255 被另一条浮点路径截成 254。
+            channel(255, 255.0, 255.0),
         ];
     }
     Some(img.into_raw())
@@ -173,11 +227,23 @@ pub(super) fn hold<R: Runtime>(
         if !bmp.is_null() {
             DeleteObject(bmp);
         }
-        if !ok || SetTimer(h, 1, 650, Some(expire)) == 0 {
+        let id = NEXT.with(|next| {
+            let id = next.get();
+            next.set(id.wrapping_add(1).max(1));
+            id
+        });
+        if !ok || SetTimer(h, id, 650, Some(expire)) == 0 {
             DestroyWindow(h);
             return false;
         }
-        HELD.with(|slot| slot.set(Some((h, guard))));
+        HELD.with_borrow_mut(|slot| {
+            *slot = Some(Layer {
+                hwnd: h,
+                id,
+                presented: None,
+                _guard: guard,
+            });
+        });
         ShowWindow(h, SW_SHOWNOACTIVATE);
         true
     }

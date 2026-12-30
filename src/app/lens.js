@@ -345,8 +345,7 @@ export async function refreshLens(force, keepVisible = false) {
       wy: sz.y ?? p.y,
       ww: sz.width,
       wh: sz.height,
-      knownSig: force || !orbBd ? null : sig,
-      keepVisible,
+      hint: [force || !orbBd ? null : sig, keepVisible],
     });
     if (gen !== stage.host?.generation || S.open) return;
     if (!res) {
@@ -406,8 +405,7 @@ export async function grabCapLens(r, k, before) {
       wy: p.y,
       ww: sz.width,
       wh: sz.height,
-      knownSig: known,
-      keepVisible: !!before,
+      hint: [known, !!before],
     }).catch(() => null);
     // 平常 100ms 左右；截屏提问正占着截图锁之类的情况别让展开干等
     const res = await Promise.race([shot, new Promise((ok) => setTimeout(() => ok(null), 500))]);

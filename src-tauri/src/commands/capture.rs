@@ -34,8 +34,8 @@ pub async fn lens_backdrop(
     wy: i32,
     ww: u32,
     wh: u32,
-    known_sig: Option<u64>,
-    keep_visible: Option<bool>,
+    // 可选的 (known_sig, keep_visible)：只在换窗时禁止隐去窗口来补图。
+    hint: Option<(Option<u64>, bool)>,
 ) -> Option<capture::LensShot> {
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -46,7 +46,7 @@ pub async fn lens_backdrop(
             w: ww,
             h: wh,
         };
-        let keep = keep_visible.unwrap_or(false);
+        let (known_sig, keep) = hint.unwrap_or_default();
         match lens::shot(&app, region, win, known_sig, keep).await {
             Ok(s) => s,
             Err(e) => {
@@ -57,7 +57,7 @@ pub async fn lens_backdrop(
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (app, x, y, w, h, wx, wy, ww, wh, known_sig, keep_visible);
+        let _ = (app, x, y, w, h, wx, wy, ww, wh, hint);
         None
     }
 }
