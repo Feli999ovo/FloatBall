@@ -2,13 +2,13 @@ import { hv, hvHide } from "./hover.js";
 import { feedGaze, mood } from "./orb.js";
 import * as stage from "./stage.js";
 import { $, appWin, body, LogicalPosition, LogicalSize, mutable, orb, PAD, S } from "./state.js";
-import { frame, winPos } from "./window.js";
+import { feedBridge, frame, winPos } from "./window.js";
 
 /* ───────── 拖文件到球上：靠近变大、眼睛盯着文件，放下后文件飞进球心「吞一口」（照原型 startFeed / endFeed / swallow） ─────────
    文件卡按原有 33×42 单位绘制，默认缩放到原型 44×56；眼睛跟随与截屏共用同一套距离和摆幅。
    收起时窗口只有小球那么大，放不下涟漪和文件卡：文件一进来就把窗口扩成以小球为中心的方块，小球留在原地；结束后缩回。
    不直接用 reshape（悬停入口那样改大小 + 挪位置全程藏着）：只往右下长 / 缩的那一步版面不变、小球不动，不用藏，
-   只有「挪窗口 + 版面推回去」这一步要藏，而且窗口大小不变、不用等网页拿到新尺寸 —— 藏着的时间短很多（真机录制里那一帧小球不见）。 */
+   只有「挪窗口 + 版面推回去」这一步要藏。Windows 进入时从第一次改尺寸前就托住原位小球，整窗继续接拖放。 */
 const FLY = 300, // 文件卡飞到球心
   SHRINK = 150, // 在球里从 1 缩到 0.2
   D = FLY + SHRINK,
@@ -86,6 +86,8 @@ async function grow() {
     return;
   }
   mutable.morphing = true;
+  let bridge = false,
+    offset = 0;
   try {
     const p = await winPos(),
       ORB = mutable.SMALL - PAD * 2,
@@ -93,6 +95,8 @@ async function grow() {
       off = radius - mutable.SMALL / 2,
       side = radius * 2;
     box = { p };
+    bridge = S.cfg?.platform === "windows";
+    if (bridge) await feedBridge(true);
     // 1 位置不动只往右下长：版面贴着左上，小球不动，不用藏
     await appWin.setSize(new LogicalSize(side, side));
     await sized(side, side);
@@ -104,9 +108,21 @@ async function grow() {
       $("#app").style.padding = `${radius - ORB / 2}px 0 0 ${radius - ORB / 2}px`;
       // 文件位置是旧窗口里的坐标：窗口往左上长了 off，跟着挪
       if (fp) fp = { x: fp.x + off, y: fp.y + off };
+      offset = off;
     });
+  } catch (error) {
+    // 挪窗被拒绝时，交还前先把版面和指针坐标退回原位，不能在新位置露出真球。
+    if (bridge && offset) {
+      unfeed();
+      if (fp) fp = { x: fp.x - offset, y: fp.y - offset };
+    }
+    throw error;
   } finally {
     moving = false;
+    if (bridge) {
+      await frame(); // shift 已撤掉 resizing，给真球一帧重绘再交还
+      await feedBridge(false);
+    }
     mutable.morphing = false;
   }
 }
