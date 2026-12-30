@@ -60,7 +60,10 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
     conv.title = chatTitle(shot?.head || shot?.label || text) || "截图提问";
     if (conv === S.conv) $("#title").textContent = conv.title;
   }
-  saveMsg(conv, "user", historyText(text, shown), null, first ? conv.title : null).catch(() => {});
+  const summary = historyText(text, shown);
+  // 普通会话也可能先转临时、再改回普通；共享画面只出现在 shown 里。
+  if (shown.length) conv.attachmentSummaries.set(conv.msgs.at(-1), summary);
+  saveMsg(conv, "user", summary, null, first ? conv.title : null).catch(() => {});
   run(shared ? buildContent(text, shown) : undefined, conv, plan, null, null, onDone);
 }
 
