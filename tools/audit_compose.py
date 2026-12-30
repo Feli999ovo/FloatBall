@@ -6,7 +6,7 @@
 - cmp_<场景>.png：上一行原型、下一行 Windows，每列一个时刻；cmp_<场景>.mp4/.gif：左右并排的动画（20 帧/秒）。
 - 某一边没有这个场景（原型没有出错表情、网页里拖不了系统文件……）就画一块灰底并写明。
 """
-import bisect, glob, os, shutil, subprocess, sys, tempfile
+import bisect, glob, json, os, shutil, subprocess, sys, tempfile
 from PIL import Image, ImageDraw, ImageFont
 
 # 场景 → [(动作标记, 相对毫秒), …]
@@ -40,9 +40,16 @@ KEYS = {
     "s22": [("dbl", t) for t in (0, 300, 700, 1200, 1700)],
     "s23": [("open", t) for t in (0, 300, 800, 1500, 2400)],
     "s24": [("enter", t) for t in (0, 300, 800, 1500, 2300)],
+    "s25": [("open_skill", t) for t in (0, 80, 180, 400)] + [("steady", 0)]
+           + [("esc", t) for t in (0, 50, 100, 180)] + [("hidden", 0)],
+    **{key: [("open_skill", t) for t in (0, 80, 180, 400)] + [("steady", 0)] for key in ("s26", "s27", "s28")},
+    "s30": [("tray_icon", -80), ("tray_settings", -80), ("settings_visible", 0),
+            ("open_skill", 0), ("open_skill", 180), ("steady", 0)],
 }
+D2 = {"s25", "s26", "s27", "s28", "s30"}
 MISSING = {
-    "proto": {"s14": "原型没有「出错」表情", "s10": "（网页演示：文件卡从左下飞来）"},
+    "proto": {"s14": "原型没有「出错」表情", "s10": "（网页演示：文件卡从左下飞来）",
+              "s30": "原型没有 Windows 托盘；设置后半段对照见 s26"},
     "win": {"s10": ""},
 }
 
@@ -57,6 +64,33 @@ def load(d):
             t, s = l.split("\t", 1)
             marks.setdefault(s.strip(), int(t))
     return {"dir": d, "ts": [int(r[1]) for r in rows], "marks": marks}
+
+
+def check_d2(side, key, platform):
+    """补录必须真的到达入口和相应稳态；不以 start 帧代替缺失的动作。"""
+    if key == "s30" and platform == "proto":
+        return None, MISSING[platform][key]
+    if side is None or not side["ts"]:
+        return None, "这一边没有可用录帧"
+    try:
+        with open(os.path.join(side["dir"], "meta.json"), encoding="utf-8-sig") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None, "缺少有效的 meta.json"
+    if meta.get("error"):
+        return None, "录制动作失败，详情见 meta.json / 日志"
+    required = (["prewarmed"] if platform == "win" else []) + ["open_skill", "steady"]
+    if key == "s25":
+        required += ["esc", "hidden"]
+    elif key == "s30":
+        required[1:1] = (["tray_overflow"] if "tray_overflow" in side["marks"] else []) + ["tray_icon", "tray_settings", "settings_visible"]
+    marks, ts = side["marks"], side["ts"]
+    if not all(m in marks for m in required):
+        return None, "缺少验证标记：" + ", ".join(m for m in required if m not in marks)
+    times = [marks[m] for m in required]
+    if not ts[0] <= times[0] or not times[-1] <= ts[-1] or times != sorted(set(times)):
+        return None, "动作标记顺序或帧覆盖不完整"
+    return side, ""
 
 
 def frame_at(side, ms):
@@ -99,8 +133,22 @@ def main():
         if only and key not in only:
             continue
         P, Wn = load(os.path.join(pdir, sid)), load(os.path.join(wdir, sid))
-        ref = Image.open(fpath((P or Wn)["dir"], 0))
-        w, h = ref.size
+        if key in D2:
+            # 失败侧保留原始帧和 meta，但不纳入对拍。若两侧都未成功，仍产出标明缺口的关键帧表。
+            ref = next((side for side in (P, Wn) if side and side["ts"]), None)
+            P, pe = check_d2(P, key, "proto")
+            Wn, we = check_d2(Wn, key, "win")
+            missing = {"proto": pe, "win": we}
+            for sk, msg in missing.items():
+                if msg:
+                    print("未验", sid, sk, msg)
+        else:
+            ref, missing = P or Wn, {sk: MISSING[sk].get(key, "这一边没录到") for sk in MISSING}
+        if ref:
+            with Image.open(fpath(ref["dir"], 0)) as im:
+                w, h = im.size
+        else:
+            w, h = 1024, 768   # D2 两侧没有可读取的帧时的占位尺寸
         k = 1 if w <= 480 else 0.5 if w >= 900 else 0.75   # 大区域缩小一点
         cw, ch = int(w * k), int(h * k)
         keys = KEYS.get(key, [("start", t) for t in (0, 500, 1000, 1500, 2000)])
@@ -114,14 +162,16 @@ def main():
             for c, (mk, off) in enumerate(keys):
                 x = 70 + c * (cw + pad)
                 if side is None:
-                    msg = MISSING[sk].get(key, "这一边没录到")
+                    msg = missing[sk]
                     if c == 0: sheet.paste(placeholder(cw * min(cols, 3) + pad * 2, ch, msg or "没录到", Fs), (x, y))
                     continue
                 im, _ = frame_at(side, at(side, mk, off))
-                sheet.paste(im.resize((cw, ch), Image.LANCZOS), (x, y))
+                sheet.paste(im.resize((cw, ch), Image.Resampling.LANCZOS), (x, y))
                 miss = "" if mk in side["marks"] else "?"
                 d.text((x + 2, y + ch + 2), f"{mk}{'+' if off >= 0 else ''}{off}ms{miss}", font=Fs, fill=(200, 196, 210))
         sheet.save(os.path.join(out, f"cmp_{sid}.png"))
+        if key in D2 and not (P or Wn):
+            continue
         if os.environ.get("AUDIT_NOVIDEO"):
             print("ok", sid); continue
         # 并排动画：以第一个关键帧的动作为零点，前 300ms 到两边都结束
@@ -134,7 +184,8 @@ def main():
             fr = Image.new("RGB", (w * 2 + 10, h + 30), (24, 22, 34)); dd = ImageDraw.Draw(fr)
             for j, (name, side, t0) in enumerate([("原型", P, t0p), ("Windows 真机", Wn, t0w)]):
                 if side is None:
-                    fr.paste(placeholder(w, h, "没有", Fs), (j * (w + 10), 30))
+                    msg = missing[("proto", "win")[j]] if key == "s30" else "没有"
+                    fr.paste(placeholder(w, h, msg, Fs), (j * (w + 10), 30))
                 else:
                     fr.paste(frame_at(side, t0 + i)[0], (j * (w + 10), 30))
                 dd.text((j * (w + 10) + 6, 4), f"{name}  {i - 300}ms", font=Fs, fill=(255, 241, 220))
