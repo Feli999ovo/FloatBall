@@ -82,6 +82,24 @@ public static class W {
     var h = GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
     uint pid = 0; if (h != IntPtr.Zero) GetWindowThreadProcessId(h, out pid); return pid;
   }
+  // s29，云桌面 100%：标题按钮 34px、间距 4px，18px SVG 三点中心距 4.875px。
+  // 同一行左移两格须是新对话的「+」，防把正文省略号或壁纸当按钮。多个候选不猜。
+  static bool White(Bitmap b, int x, int y) {
+    Color c = b.GetPixel(x, y);
+    return c.R > 145 && c.G > 145 && c.B > 145;
+  }
+  public static Point MoreCenter(Bitmap b) {
+    Point found = Point.Empty;
+    for (int y = 4; y < b.Height - 4; y++) for (int x = 80; x < b.Width - 7; x++) {
+      if (!White(b,x,y) || !White(b,x-5,y) || !White(b,x+5,y) || White(b,x-2,y) || White(b,x+2,y)
+          || White(b,x,y-3) || White(b,x,y+3)) continue;
+      int plus = x - 76;
+      if (!White(b,plus-3,y) || !White(b,plus+3,y) || !White(b,plus,y-3) || !White(b,plus,y+3)) continue;
+      if (!found.IsEmpty && (Math.Abs(found.X-x) > 2 || Math.Abs(found.Y-y) > 2)) return Point.Empty;
+      found = new Point(x,y);
+    }
+    return found;
+  }
   public static IntPtr MainWindowOf(uint pid) {
     var l = WindowsOf(pid);
     return l.Count > 0 ? (IntPtr)l[0][4] : IntPtr.Zero;
@@ -224,6 +242,32 @@ function UiaClick([string]$name) {
     }
   } catch { Log "UiaClick $name：$($_.Exception.Message)" }
   return $false
+}
+
+# s29：PidAt 只能确认进程，不能从窗口顶推标题位置（生成中还多放开了 80px）。
+# 按 (922,370) 上方的短卡片找真实图标；两次按下前都重新核对，但绝不追着移动后的按钮点。
+function MorePoint {
+  $sx = $BX - 100; $sy = $BY - 310
+  $bmp = New-Object System.Drawing.Bitmap 200, 220
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  try {
+    $g.CopyFromScreen($sx, $sy, 0, 0, $bmp.Size)
+    $pos = [Audit.W]::MoreCenter($bmp)
+    if ($pos.IsEmpty) { throw '没有唯一可见的标题「+ ⋯」图标组，拒绝盲点' }
+    return @(($sx + $pos.X), ($sy + $pos.Y))
+  } finally { $g.Dispose(); $bmp.Dispose() }
+}
+
+function MoreClick([string]$down, [string]$up, [int]$x, [int]$y) {
+  $center = MorePoint
+  $pt = [System.Windows.Forms.Cursor]::Position
+  if ($pt.X -ne $x -or $pt.Y -ne $y -or [Audit.W]::PidAt($x, $y) -ne $script:appPid -or
+      [Math]::Abs($center[0] - $x) -gt 2 -or [Math]::Abs($center[1] - $y) -gt 2) {
+    throw "$down 原位 ($x,$y) 已偏离标题「⋯」或被遮挡"
+  }
+  M "hit:$down ($x,$y) 标题图标 + ⋯"
+  M $down; LDown; Start-Sleep -Milliseconds 90; M $up; LUp
+  Note 's29' "$down ($x,$y) pid=$script:appPid 标题「⋯」中心 ($($center -join ','))"
 }
 
 # ── 程序 ──
@@ -660,6 +704,20 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
       }
       Click ($sr[0] + $sr[2] - 41) ($sr[1] + 31); Start-Sleep -Milliseconds 800
     } else { Note 's23' '设置窗口没出现' }
+  }
+
+  if (Want 's29_短卡片更多菜单') {
+    Reset-App
+    Scene 's29_短卡片更多菜单' '回答中短卡片：点标题「⋯」打开四项菜单，原位再点关闭' 'wide' 30 550 {
+      # 假模型 slow 首字前停 2 秒，在卡片长高前完成两次点击；不借用 s12 的状态。
+      AskQ 'slow please'; M 'sent'; Start-Sleep -Milliseconds 650
+      $point = MorePoint
+      $cx = $point[0]; $cy = $point[1]
+      MoveTo $cx $cy; Start-Sleep -Milliseconds 150
+      MoreClick 'moreDown' 'moreOpen' $cx $cy
+      Start-Sleep -Milliseconds 520
+      MoreClick 'againDown' 'moreClose' $cx $cy
+    }
   }
 } catch {
   Write-Host "::error::审计脚本出错：$($_.Exception.Message)"

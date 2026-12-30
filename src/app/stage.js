@@ -1,6 +1,7 @@
 // The native host is a viewport. The old small-window and card layouts are virtual
 // boxes inside it. Screen origins below always mean the *client* origin, not the ball.
 import { resetMorph } from "./morph.js";
+import { moreOpen } from "./peek.js";
 import { $, appWin, body, invoke, listen, mutable, orb, S } from "./state.js";
 
 export let host = null;
@@ -119,6 +120,13 @@ export function measure() {
       } else card = null;
     }
   }
+  // 独立浮层只纳入自身的圆角矩形，不把虚拟窗口的透明部分变成点击区或拖放区。
+  const menu = $("#moreDd.present");
+  if (menu) {
+    const rect = shape(menu, 14);
+    visible.push(rect);
+    if (menu.classList.contains("on")) hit.push(rect);
+  }
   for (const el of document.querySelectorAll(
     "#peek.on,.x-hvq.on .x-hvb,#hvTip.on,#vcBub.on,#vcRip.on i,#feedCard.on,#toast.on",
   )) {
@@ -160,6 +168,7 @@ function reset() {
   $("#card").style.height = "";
   S.open = false;
   S.card = false;
+  moreOpen(false);
   S.redock = 0;
   sync();
 }
@@ -220,7 +229,7 @@ export function schedule() {
     paint();
     // Only track finite overlay transitions while they actually run.
     if (
-      body.querySelector("#feedCard.on,.x-hvq.on,#vcRip.on,#vcBub.on,#peek.on,#toast.on") &&
+      body.querySelector("#feedCard.on,.x-hvq.on,#vcRip.on,#vcBub.on,#peek.on,#toast.on,#moreDd.present") &&
       document.getAnimations().some((a) => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity)
     )
       schedule();

@@ -1,6 +1,67 @@
 import os
 
-from ui_support import check, OUT, ROOT
+from ui_support import check, enable_model, OUT, ROOT
+
+
+async def test_save_skill_from_menu_and_history(orb_page):
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await pg.evaluate("expand('chat')")
+    menu = pg.locator('#moreDd').get_by_role('menuitem', name='存为技能', exact=True)
+
+    async def open_menu_draft():
+        await pg.click('#moreBtn')
+        await menu.click()
+        await pg.wait_for_function("document.activeElement.id === 'skillName'")
+        check(await pg.get_attribute('#moreBtn', 'aria-expanded') == 'false', '打开草稿时收起更多菜单')
+
+    await open_menu_draft()
+    check(await pg.locator('#vSkill .x-in').evaluate_all('fields => fields.map(f => f.value)') == ['', '', ''],
+          '没有回答时给出空模板')
+    check(await pg.locator('#vSkill label').all_text_contents() == ['名称', '何时用', '步骤'] and
+          '跟随当前对话的模型' in await pg.inner_text('#vSkill'), '空模板说明使用时的模型来源')
+    await pg.keyboard.press('Escape')
+    check(await pg.is_visible('#vChat') and await pg.evaluate("document.activeElement.id === 'moreBtn'"),
+          'Esc 只收起草稿，焦点回到更多按钮')
+
+    # 模拟已保存的多轮对话，末轮只有中途停止的部分回复。
+    await pg.evaluate(r"""__mock.convs = [{id: 80, title: '两份做法', updated: Date.now(), msgs: [
+        {role: 'user', content: '整理周报'}, {role: 'assistant', content: '## 流程\n1. 汇总本周进度'},
+        {role: 'user', content: '核对数字'}, {role: 'assistant', content: '逐项回查原始凭据'},
+        {role: 'user', content: '未完成的问题'}, {role: 'assistant', content: '半句\n\n（已停止）'}
+    ]}]""")
+    await pg.click('#histBtn')
+    await pg.click('#histList li')
+    actions = pg.locator('.m.ai .meta .skill-add')
+    await actions.first.wait_for()
+    check(await actions.count() == 2, '历史回答逐条可存为技能，停止的部分回复不算')
+    await actions.first.click()
+    check(await pg.input_value('#skillName') == '整理周报' and
+          await pg.input_value('#skillSteps') == '## 流程\n1. 汇总本周进度', '历史入口保留对应问题和原始 Markdown')
+    await pg.click('#skillCancel')
+    await open_menu_draft()
+    check(await pg.input_value('#skillName') == '核对数字' and await pg.input_value('#skillSteps') == '逐项回查原始凭据',
+          '更多菜单选择当前对话最近的完整回答，不串到未完成问题')
+    await pg.click('#skillSave')
+    await pg.wait_for_function('__mock.skillsOpened === 1')
+    saved = await pg.evaluate('__mock.cfg.skills[0]')
+    check(saved['src'] == 'chat' and 'model' not in saved and saved['id'] == await pg.evaluate('__mock.skillsId'),
+          '保存不固定模型，并让技能库打开刚保存的技能')
+
+    await pg.click('#newBtn')
+    await pg.evaluate('__mock.chatProbe = []')
+    await pg.fill('#ask', '起草工作计划')
+    await pg.press('#ask', 'Enter')
+    await pg.wait_for_function('__mock.chatProbe.length === 1')
+    await open_menu_draft()
+    check(await pg.input_value('#skillSteps') == '', '新对话尚在回答时不带入上一段对话')
+    await pg.keyboard.press('Escape')
+    check(await pg.evaluate("!!S.busy && !__mock.calls.includes('cancel_chat')"), 'Esc 不停止生成')
+    await pg.evaluate('__mock.finishChatProbe()')
+    await open_menu_draft()
+    check(await pg.input_value('#skillName') == '起草工作计划' and await pg.input_value('#skillSteps') == '已给出方案',
+          '新回复完成后菜单采用本轮内容')
+    check(not errs, f'保存技能无页面错误 {errs}')
 
 
 async def test_skills_window(b, base_url, tmp_path):
@@ -27,6 +88,9 @@ async def test_skills_window(b, base_url, tmp_path):
     await pg.click("#lbNew"); await pg.wait_for_timeout(150)
     check(await pg.evaluate("document.activeElement.id") == "lbfName" and "## 流程" in await pg.input_value("#lbfHow"), "新建技能：进入编辑，名称获得焦点，做法预填骨架")
     check(await pg.inner_text(".x-lbh h3") == "新建技能" and await pg.inner_text(".x-lbi b") == "新技能", "列表顶上出现一条「新技能」")
+    check(await pg.locator('#lbRight label.x-lbk').all_text_contents() == ['名称', '何时用', '步骤'] and
+          not await pg.input_value('#lbfName') and not await pg.input_value('#lbfDesc') and
+          '跟随当前对话的模型' in await pg.inner_text('.x-lbh'), '新建给出空字段和原型步骤骨架，不独立选模型')
     await pg.fill("#lbfName", "周报写法")
     await pg.fill("#lbfDesc", "按公司格式写周报：本周完成、问题、下周计划；用户说写周报时使用。")
     check(await pg.inner_text(".x-lbcc") == "32 / 1024", "说明字数计数")
@@ -42,6 +106,7 @@ async def test_skills_window(b, base_url, tmp_path):
     m = await mock()
     sk = m["cfg"]["skills"][0]
     check(sk["name"] == "周报写法" and sk["when"].startswith("按公司格式") and sk["steps"].startswith("## 流程") and sk["tools"] == ["读文件", "发邮件"] and sk["files"][0]["name"] == "周报模板.md", f"保存：名称 / 说明 / 做法 / 工具 / 附带文件都存进配置 {sk}")
+    check('model' not in sk, '技能库新建不存模型快照')
     check(all(sk["id"] in (g.get("skills") or []) for g in m["cfg"]["agents"]), "新建的技能默认所有 Agent 都会（原型「全部 Agent」）")
     check(await pg.inner_text(".x-lbh h3") == "周报写法" and await pg.inner_text("#lbCount") == "1 个", "保存后回到说明书，标题栏显示 1 个")
     md = await pg.evaluate("[document.querySelectorAll('.x-md h4').length, document.querySelectorAll('.x-md ol li').length, document.querySelector('.x-md code').textContent]")
@@ -114,5 +179,23 @@ async def test_skills_window(b, base_url, tmp_path):
     await pg.evaluate("__emit('skills:open', { bd: null, goto: __mock.cfg.skills[0].id, x: 0, y: 0, scale: 2 })"); await pg.wait_for_timeout(150)
     g = await pg.evaluate("[document.body.classList.contains('off'), document.querySelector('.x-lbi').getAttribute('aria-current'), document.activeElement.classList.contains('x-lbi')]")
     check(g == [False, "true", True], f"skills:open：淡入、选中要打开的技能、光标在列表上 {g}")
+    # 让打开请求早于 skills:changed；替换数组而非原地追加，模拟跨窗口的配置快照。
+    await pg.fill('#lbSearch', '周报')
+    await pg.evaluate("""__mock.cfg.skills = [...__mock.cfg.skills, {id:'from-chat', name:'新保存的做法', steps:'逐项核对'}];
+        __emit('skills:goto', 'from-chat')""")
+    await pg.wait_for_function("document.querySelector('.x-lbh h3')?.textContent === '新保存的做法'")
+    check(await pg.inner_text('.x-lbi[aria-current=true] b') == '新保存的做法' and not await pg.input_value('#lbSearch'),
+          '窗口已开：新保存的技能不在旧快照里也能选中，清掉搜索条件')
+    await pg.click('#lbNew')
+    await pg.fill('#lbfName', '保留这份草稿')
+    await pg.evaluate("__emit('skills:goto', 'from-chat')")
+    check(await pg.input_value('#lbfName') == '保留这份草稿', '窗口正在编辑时不覆盖草稿')
+    await pg.keyboard.press('Escape')
+    await pg.click('#lbClose')
+    await pg.wait_for_function('__mock.hidden === 2')
+    await pg.evaluate("""__mock.cfg.skills = [...__mock.cfg.skills, {id:'later', name:'重开时的新技能', steps:'第二步'}];
+        __emit('skills:open', {bd:null, goto:'later', x:0, y:0, scale:2})""")
+    await pg.wait_for_function("!document.body.classList.contains('off') && document.querySelector('.x-lbh h3')?.textContent === '重开时的新技能'")
+    check(await pg.inner_text('.x-lbi[aria-current=true] b') == '重开时的新技能', '复用已预排的窗口时，打开指定的新技能')
     check(not errs, "技能库无 JS 错误 " + "; ".join(errs))
     await ctx.close()

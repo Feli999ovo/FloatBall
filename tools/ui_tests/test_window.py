@@ -130,7 +130,7 @@ async def test_window(orb_page):
     await pg.click("#moreBtn"); await pg.wait_for_timeout(200)
     check(await pg.evaluate("document.querySelector('#moreDd').classList.contains('on')"), "⋯ 打开下拉")
     cm = await pg.evaluate("[...document.querySelectorAll('#moreDd [data-cm]')].map(b => [b.dataset.cm, b.getAttribute('role')])")
-    check(cm == [["pin", "menuitemcheckbox"], ["tmp", "menuitemcheckbox"], ["ho", "menuitem"]], f"更多菜单含临时模式开关 {cm}")
+    check(cm == [["pin", "menuitemcheckbox"], ["tmp", "menuitemcheckbox"], ["ho", "menuitem"], ["skill", "menuitem"]], f"更多菜单含临时模式开关和存为技能 {cm}")
     bg = await pg.evaluate("getComputedStyle(document.querySelector('#moreDd')).backgroundImage")
     check("rgba" not in bg and "rgb(" in bg, f"⋯ 下拉用不透明的底，后面的气泡不会透出来 {bg}")
     await shot("12b_more_menu")

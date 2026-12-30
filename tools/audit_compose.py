@@ -40,6 +40,9 @@ KEYS = {
     "s22": [("dbl", t) for t in (0, 300, 700, 1200, 1700)],
     "s23": [("open", t) for t in (0, 300, 800, 1500, 2400)],
     "s24": [("enter", t) for t in (0, 300, 800, 1500, 2300)],
+    # 两次按住时各看一帧指针，松手起对齐 120ms 过渡，再看停稳的玻璃和收起结果。
+    "s29": [("moreDown", 50)] + [("moreOpen", t) for t in (0, 45, 85, 120, 350)]
+           + [("againDown", 50)] + [("moreClose", t) for t in (0, 45, 85, 120, 350)],
 }
 MISSING = {
     "proto": {"s14": "原型没有「出错」表情", "s10": "（网页演示：文件卡从左下飞来）"},
@@ -99,7 +102,10 @@ def main():
         if only and key not in only:
             continue
         P, Wn = load(os.path.join(pdir, sid)), load(os.path.join(wdir, sid))
-        ref = Image.open(fpath((P or Wn)["dir"], 0))
+        source = P or Wn
+        if source is None:
+            raise RuntimeError(f"{sid} 两侧都缺少录制帧索引")
+        ref = Image.open(fpath(source["dir"], 0))
         w, h = ref.size
         k = 1 if w <= 480 else 0.5 if w >= 900 else 0.75   # 大区域缩小一点
         cw, ch = int(w * k), int(h * k)
@@ -107,7 +113,10 @@ def main():
         cols = len(keys); lab = 40; pad = 6
         sheet = Image.new("RGB", (78 + cols * (cw + pad), 34 + 2 * (ch + lab)), (24, 22, 34))
         d = ImageDraw.Draw(sheet)
-        d.text((10, 6), sid.replace("_", " · ", 1), font=F, fill=(255, 241, 220))
+        title = sid.replace("_", " · ", 1)
+        if key == "s29":
+            title += "   原型三项（钉住、临时对话、交给终端）｜Windows 四项（另有存为技能） · 标题原位二次点击"
+        d.text((10, 6), title, font=F, fill=(255, 241, 220))
         for row, (name, side, sk) in enumerate([("原型", P, "proto"), ("Windows", Wn, "win")]):
             y = 34 + row * (ch + lab)
             d.text((8, y + ch // 2), name, font=Fs, fill=(255, 241, 220))
@@ -117,10 +126,17 @@ def main():
                     msg = MISSING[sk].get(key, "这一边没录到")
                     if c == 0: sheet.paste(placeholder(cw * min(cols, 3) + pad * 2, ch, msg or "没录到", Fs), (x, y))
                     continue
+                if key == "s29" and mk not in side["marks"]:
+                    sheet.paste(placeholder(cw, ch, f"缺少动作：{mk}", Fs), (x, y))
+                    continue
                 im, _ = frame_at(side, at(side, mk, off))
-                sheet.paste(im.resize((cw, ch), Image.LANCZOS), (x, y))
+                sheet.paste(im.resize((cw, ch), Image.Resampling.LANCZOS), (x, y))
                 miss = "" if mk in side["marks"] else "?"
                 d.text((x + 2, y + ch + 2), f"{mk}{'+' if off >= 0 else ''}{off}ms{miss}", font=Fs, fill=(200, 196, 210))
+                if key == "s29" and mk in ("moreDown", "againDown"):
+                    prefix = f"hit:{mk} "
+                    hit = next((m[len(prefix):] for m in side["marks"] if m.startswith(prefix)), "未记录落点")
+                    d.text((x + 2, y + ch + 20), hit[:32], font=Fs, fill=(255, 241, 220))
         sheet.save(os.path.join(out, f"cmp_{sid}.png"))
         if os.environ.get("AUDIT_NOVIDEO"):
             print("ok", sid); continue

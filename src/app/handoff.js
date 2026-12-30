@@ -5,7 +5,8 @@ import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
 import { focusAsk } from "./window.js";
 
-export let hoS, hoH, skillButton, hoClose;
+export let hoS, hoH, hoClose;
+let skillDraft = null;
 
 /* ───────── 交给终端（B4，照原型 #ho）───────── */
 // 交接说明：从这次对话整理（要做什么、讨论过什么、最后的结论、下一步），用户可以先改再交
@@ -220,17 +221,32 @@ export function hoOpen() {
   });
 }
 
-export function draftSkill(conv, button, question, answer) {
-  // 不让 goConv 去聚焦输入框：它 30ms 后才聚焦，会把光标从下面的「名字」抢走，正在打的字落进输入框
+// 原型 skBtn / openSk：回复末尾打开可编辑草稿，保留该轮问题和回答。
+export function addSkillAction(conv, meta, question, answer) {
+  if (!answer.trim()) return;
+  const source = { question, answer };
+  conv.skillSource = source;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "skill-add";
+  button.textContent = "存为技能";
+  button.onclick = () => draftSkill(conv, button, source);
+  meta.appendChild(button);
+}
+
+export function openConversationSkillDraft(button) {
+  draftSkill(S.conv, button, S.conv.skillSource);
+}
+
+function draftSkill(conv, button, source) {
+  // 不让 goConv 延时聚焦胶囊，把光标从「名称」抢走。
   goConv(conv, false);
-  skillButton = button;
-  const request = (
-    typeof question === "string" ? question : question.find((x) => x.type === "text")?.text || ""
-  ).trim();
-  const title = request.replace(/\s+/g, " ").slice(0, 40);
-  $("#skillName").value = title || "未命名技能";
+  skillDraft = { button };
+  const { question = "", answer = "" } = source || {};
+  const request = typeof question === "string" ? question : question.find((x) => x.type === "text")?.text || "";
+  const title = request.trim().replace(/\s+/g, " ").slice(0, 40);
+  $("#skillName").value = title || (source ? "未命名技能" : "");
   $("#skillWhen").value = title ? "用户提出「" + title + "」这类请求时" : "";
-  // 沿用这条回复中的步骤与 Markdown，让用户保存前修改。
   $("#skillSteps").value = answer.trim().slice(0, 6000);
   showView("skill");
   $("#skillName").focus();
@@ -238,8 +254,8 @@ export function draftSkill(conv, button, question, answer) {
 
 export function closeSkillDraft() {
   showView("chat");
-  skillButton?.focus({ preventScroll: true });
-  skillButton = null;
+  skillDraft?.button.focus({ preventScroll: true });
+  skillDraft = null;
 }
 
 export function initHandoff() {
@@ -319,12 +335,11 @@ export function initHandoff() {
       toastErr(e);
     }
   };
-  skillButton = null;
   $("#skillCancel").onclick = closeSkillDraft;
   $("#vSkill").onsubmit = async (e) => {
     e.preventDefault();
     const save = $("#skillSave"),
-      button = skillButton;
+      draft = skillDraft;
     if (save.disabled) return;
     save.disabled = true;
     try {
@@ -335,7 +350,7 @@ export function initHandoff() {
         src: "chat",
       };
       const id = await invoke("save_skill", { skill });
-      if (skillButton === button && !$("#vSkill").hidden) closeSkillDraft();
+      if (skillDraft === draft && !$("#vSkill").hidden) closeSkillDraft();
       toast("已存为技能");
       // 原型：存好后打开技能库，选中这一条，可以接着细改
       invoke("open_skills", { id }).catch(() => {});
@@ -388,13 +403,17 @@ export function initHandoff() {
       b.disabled = false;
     }
   };
-  moreDd.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
+  addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key !== "Escape" || !moreDd.classList.contains("on")) return;
+      e.preventDefault();
       e.stopPropagation();
       moreOpen(false);
-      moreBtn.focus();
-    }
-  });
+      moreBtn.focus({ preventScroll: true });
+    },
+    true,
+  );
   addEventListener("pointerdown", (e) => {
     if (moreDd.classList.contains("on") && !e.target.closest("#moreDd,#moreBtn")) moreOpen(false);
   });

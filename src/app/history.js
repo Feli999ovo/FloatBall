@@ -1,4 +1,5 @@
 import { addAiBubble, addUserBubble, Conv, liveById, newChat, scrollEnd, setConvId, showConv } from "./conversation.js";
+import { addSkillAction } from "./handoff.js";
 import { md } from "./markdown.js";
 import { renderChanges, setMeta } from "./receipt.js";
 import { $, invoke, S } from "./state.js";
@@ -68,8 +69,10 @@ export async function openConv(c) {
   setConvId(conv, c.id);
   showConv(conv);
   const receipts = [];
+  let question = "";
   for (const r of rows) {
     if (r.role === "user") {
+      question = r.content;
       addUserBubble(r.content);
       S.msgs.push({ role: "user", content: r.content });
     } else {
@@ -78,6 +81,8 @@ export async function openConv(c) {
       t.classList.remove("cursor");
       t.innerHTML = md(r.content);
       setMeta(el, "", { copy: r.content });
+      // 旧存档以这段后缀标记停止的部分回复，没有单独的状态字段。
+      if (!r.content.endsWith("\n\n（已停止）")) addSkillAction(conv, el.querySelector(".meta"), question, r.content);
       S.msgs.push({ role: "assistant", content: r.content });
       if (r.task) receipts.push([el, r.task]);
     }
