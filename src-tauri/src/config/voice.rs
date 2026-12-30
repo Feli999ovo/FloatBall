@@ -33,7 +33,16 @@ impl Default for Voice {
     }
 }
 
+// 0 是用户主动选择的「默认模型」；失效选择必须在可复用的模型编号范围之外。
+pub(crate) const INVALID_VOICE_MODEL: u32 = u32::MAX;
+
 impl Voice {
+    pub(super) fn invalidate_model(&mut self, id: u32) {
+        if id != 0 && self.model == id {
+            self.model = INVALID_VOICE_MODEL;
+        }
+    }
+
     pub fn normalized(mut self) -> Self {
         if !["auto", "zh", "en", "yue"].contains(&self.lang.as_str()) {
             self.lang = "auto".into();

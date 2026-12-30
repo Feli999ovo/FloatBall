@@ -7,6 +7,23 @@ pub(crate) const VOICE_NO_PROVIDER: &str =
 pub(crate) const VOICE_NO_KEY: &str =
     "语音识别选的服务商还没填 API Key：设置 → 模型里补上，或在设置 → 语音里改用系统识别";
 
+/// None 表示系统识别。仅主动选择「默认模型」时才跟随默认，不能替失效的选择换服务商。
+pub(crate) fn transcription_model(c: &Config) -> Result<Option<&Model>, &'static str> {
+    if c.voice.engine == "system" {
+        return Ok(None);
+    }
+    let id = c.voice.model;
+    let model = if id == 0 {
+        c.current().or(c.models.first()).ok_or(VOICE_NO_PROVIDER)?
+    } else {
+        c.models
+            .iter()
+            .find(|m| id != config::INVALID_VOICE_MODEL && m.id == id)
+            .ok_or("语音识别选的模型已失效，请在设置 → 语音里重新选择")?
+    };
+    Ok(Some(model))
+}
+
 /// 按下说话时调用：系统识别在 Windows 上从这里开始听麦克风（其他情况什么都不做）
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
@@ -80,30 +97,16 @@ pub async fn transcribe(
     mime: String,
 ) -> Result<String, String> {
     use base64::Engine;
-    let engine = state.cfg.lock().unwrap().voice.engine.clone();
-    if engine == "system" {
-        let lang = state.cfg.lock().unwrap().voice.lang.clone();
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(audio.trim())
-            .map_err(|_| "录音数据不对".to_string())?;
-        return transcribe_system(bytes, &mime, lang).await;
-    }
     let (m, v) = {
         let c = state.cfg.lock().unwrap();
-        let v = c.voice.clone();
-        let m = c
-            .models
-            .iter()
-            .find(|m| m.id == v.model)
-            .or_else(|| c.models.iter().find(|m| m.id == c.default_model))
-            .or(c.models.first())
-            .cloned();
-        (m, v)
+        (transcription_model(&c)?.cloned(), c.voice.clone())
     };
-    let m = m.ok_or(VOICE_NO_PROVIDER)?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(audio.trim())
         .map_err(|_| "录音数据不对".to_string())?;
+    let Some(m) = m else {
+        return transcribe_system(bytes, &mime, v.lang).await;
+    };
     if bytes.len() > 24 * 1024 * 1024 {
         return Err("录音太长了，请分几次说".into());
     }

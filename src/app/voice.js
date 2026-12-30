@@ -31,8 +31,9 @@ export function vcNotReady() {
       ? ""
       : "这个系统没有自带语音识别，请在设置 → 语音里改用服务商识别";
   const ms = (S.cfg && S.cfg.models) || [];
-  const v = vcCfg(),
-    m = ms.find((x) => x.id === v.model) || ms.find((x) => x.id === S.cfg.default_model) || ms[0];
+  const id = vcCfg().model ?? 0;
+  const m = id === 0 ? ms.find((x) => x.id === S.cfg.default_model) || ms[0] : ms.find((x) => x.id === id);
+  if (!m && id !== 0) return "语音识别选的模型已失效，请在设置 → 语音里重新选择";
   if (!m) return "语音识别选的是服务商，但还没有添加模型：设置 → 模型里添加，或在设置 → 语音里改用系统识别";
   if (!m.no_key && !m.has_key)
     return "语音识别选的服务商还没填 API Key：设置 → 模型里补上，或在设置 → 语音里改用系统识别";

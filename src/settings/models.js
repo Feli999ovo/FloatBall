@@ -63,9 +63,11 @@ export function renderLib() {
           return;
         }
         if (a === "del") {
+          const voiceTarget = mutable.cfg.voice?.model === m.id;
           await invoke("delete_model", { id: m.id });
           await reload();
-          toast(`已删除 ${m.name || m.model}`);
+          const note = voiceTarget ? "，服务商语音识别模型已失效，请在「语音」里重新选择" : "";
+          toast(`已删除 ${m.name || m.model}${note}`);
           $("libAdd").focus({ preventScroll: true });
         }
       } catch (err) {

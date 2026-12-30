@@ -29,7 +29,15 @@ export function renderVoice() {
     o.value = String(m.id);
     sel.appendChild(o);
   });
-  sel.value = String(ms.some((m) => m.id === mutable.vcCfg.model) ? mutable.vcCfg.model : 0);
+  const id = mutable.vcCfg.model ?? 0;
+  const missing = id !== 0 && !ms.some((m) => m.id === id);
+  if (missing) {
+    const option = mk("option", "", "原模型已失效，请重新选择");
+    option.value = "";
+    option.disabled = true;
+    sel.appendChild(option);
+  }
+  sel.value = missing ? "" : String(id);
   sel.disabled = !ms.length;
   if (a !== "vcStt") $("vcStt").value = mutable.vcCfg.stt;
   $("vcTts").setAttribute("aria-checked", !!mutable.vcCfg.tts);
@@ -84,6 +92,7 @@ export function initVoice() {
     n.click();
   });
   $("vcModel").addEventListener("change", (e) => {
+    if (e.target.value === "") return;
     mutable.vcCfg.model = +e.target.value;
     savePrefs();
   });
