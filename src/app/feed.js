@@ -1,7 +1,7 @@
 import { hv, hvHide } from "./hover.js";
 import { feedGaze, mood } from "./orb.js";
 import * as stage from "./stage.js";
-import { $, appWin, body, LogicalPosition, LogicalSize, mutable, orb, PAD, S } from "./state.js";
+import { $, appWin, body, jslog, LogicalPosition, LogicalSize, mutable, orb, PAD, S } from "./state.js";
 import { feedBridge, frame, winPos } from "./window.js";
 
 /* ───────── 拖文件到球上：靠近变大、眼睛盯着文件，放下后文件飞进球心「吞一口」（照原型 startFeed / endFeed / swallow） ─────────
@@ -75,6 +75,11 @@ function sized(w, h) {
   });
 }
 
+async function resizeSquare(side) {
+  await appWin.setSize(new LogicalSize(side, side));
+  await sized(side, side);
+}
+
 async function grow() {
   if (box || S.open || mutable.morphing) return;
   if (hv.shown) await hvHide();
@@ -98,8 +103,7 @@ async function grow() {
     bridge = S.cfg?.platform === "windows";
     if (bridge) await feedBridge(true);
     // 1 位置不动只往右下长：版面贴着左上，小球不动，不用藏
-    await appWin.setSize(new LogicalSize(side, side));
-    await sized(side, side);
+    await resizeSquare(side);
     // 2 藏着往左上挪 off、版面往右下推 off：小球回到屏幕上原来的地方。
     // 挪的过程中到的 over 还是旧窗口里的坐标（文件卡会往左上跳一下），先不用，挪完下一个 over 再跟上
     moving = true;
@@ -111,12 +115,22 @@ async function grow() {
       offset = off;
     });
   } catch (error) {
-    // 挪窗被拒绝时，交还前先把版面和指针坐标退回原位，不能在新位置露出真球。
-    if (bridge && offset) {
+    if (S.cfg?.platform !== "windows") throw error;
+    jslog("拖文件扩窗失败：" + error);
+    // 挪窗被拒绝时仍在原位，退回版面和指针坐标，只缩尺寸，不再依赖挪窗。
+    if (offset) {
       unfeed();
       if (fp) fp = { x: fp.x - offset, y: fp.y - offset };
     }
-    throw error;
+    // shrink / 吞咽都在等 growing，不能从这里调用 shrink 或把拒绝留给它们。
+    if (box) {
+      box = null;
+      try {
+        await resizeSquare(mutable.SMALL);
+      } catch (restoreError) {
+        jslog("拖文件扩窗失败后恢复尺寸失败：" + restoreError);
+      }
+    }
   } finally {
     moving = false;
     if (bridge) {
@@ -148,8 +162,7 @@ async function shrink() {
     // 1 藏着挪回原位、版面推回左上（窗口还是方块）
     await shift(p.x, p.y, unfeed);
     // 2 位置不动往左上缩回小球大小：只裁掉右下的空白，不用藏
-    await appWin.setSize(new LogicalSize(mutable.SMALL, mutable.SMALL));
-    await sized(mutable.SMALL, mutable.SMALL);
+    await resizeSquare(mutable.SMALL);
   } finally {
     mutable.morphing = false;
   }
