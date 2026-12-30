@@ -1,6 +1,6 @@
 import { mk } from "./agent-form.js";
 import { reload } from "./startup.js";
-import { $, invoke, mutable, toast } from "./state.js";
+import { $, invoke, mutable, toast, win } from "./state.js";
 
 export let radio, showGlass, sw, MDS_POS, MDS_CAP, HV_NAME, KEY_DEF, keyVal;
 
@@ -111,6 +111,48 @@ export function hvRender(focusId, focusSel) {
   }
 }
 
+// 托盘和右键也能改系统启动项。只同步这一项，不用 reload() 覆盖其他页面的草稿。
+let autostartRead = 0;
+let savingAutostart = false;
+
+function showAutostart(on) {
+  if (mutable.cfg) mutable.cfg.autostart = on;
+  $("lkAutostart").setAttribute("aria-checked", on);
+  $("lkAutostart").disabled = false;
+}
+
+export async function syncAutostart() {
+  const read = ++autostartRead;
+  if (savingAutostart) return; // 写入期间重新获焦或切回外观，等写完再读
+  $("lkAutostart").disabled = true;
+  try {
+    const { autostart } = await invoke("get_config");
+    if (read === autostartRead) showAutostart(autostart);
+  } catch (e) {
+    if (read === autostartRead) toast(`读取开机启动状态失败，请重新进入外观页：${e}`);
+  }
+}
+
+async function toggleAutostart() {
+  const b = $("lkAutostart");
+  if (b.disabled) return;
+  const on = !sw(b.id);
+  const read = autostartRead;
+  b.disabled = true;
+  savingAutostart = true;
+  try {
+    const actual = await invoke("set_autostart", { on });
+    showAutostart(actual);
+    if (actual !== on) toast(`开机启动未能${on ? "开启" : "关闭"}`);
+    if (read === autostartRead) return;
+  } catch (e) {
+    toast(`设置开机启动失败：${e}`);
+  } finally {
+    savingAutostart = false;
+  }
+  await syncAutostart();
+}
+
 export function initAppearance() {
   // 外观（原型的 lkSize / lkGlass / lkEye）
   radio = (g, v) =>
@@ -164,6 +206,10 @@ export function initAppearance() {
   };
   sw = (id) => $(id).getAttribute("aria-checked") === "true";
   $("lkIdle").addEventListener("change", savePrefs);
+  $("lkAutostart").addEventListener("click", toggleAutostart);
+  win.onFocusChanged(({ payload: focused }) => {
+    if (focused && !$("paneLook").hidden) syncAutostart();
+  });
   // 多显示器的示意图（原型原样）：小球点跟着所选的方式挪；没开「滑过去」时闪一下表示跳过去
   MDS_POS = { mouse: [270, 60], main: [150, 46], last: [40, 78] };
   MDS_CAP = {
