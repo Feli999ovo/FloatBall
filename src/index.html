@@ -73,7 +73,10 @@
       <button type="button" class="ib pnb" id="pinMark" title="取消钉住" aria-label="取消钉住" aria-pressed="true" hidden><svg viewBox="0 0 24 24"><path class="pnh" d="M9 3.5h6l-.9 5.6 3.4 3.4v1.6h-11v-1.6l3.4-3.4z"/><path d="M12 14.1v6.4"/></svg></button>
       <span id="stopRow" hidden><button type="button" class="ib" id="stopBtn" title="停止生成" aria-label="停止生成"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><rect x="9.2" y="9.2" width="5.6" height="5.6" rx="1"/></svg></button></span>
       <button class="ib" id="newBtn" title="新对话" aria-label="新对话"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
-      <button class="ib" id="histBtn" title="历史记录" aria-label="历史记录"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></button>
+      <button class="ib" id="histBtn" title="历史记录" aria-label="历史记录" aria-controls="vHist">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>
+        <svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>
+      </button>
       <button type="button" class="ib" id="moreBtn" title="更多" aria-label="更多：钉住、临时对话、交给终端、存为技能" aria-haspopup="menu" aria-expanded="false" aria-controls="moreDd"><svg viewBox="0 0 24 24" class="dots"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg></button>
     </header>
     <div id="shareBanner" hidden><span id="shareName"></span><button type="button" class="txt" id="shareStop">停止</button></div>
@@ -113,7 +116,6 @@
       <div id="shareList" aria-label="可共享的窗口和屏幕"></div>
     </div>
 
-    <!-- 历史 -->
     <!-- 任务：这次打开以来发出的请求 -->
     <div class="view" id="vTask" role="tabpanel" aria-labelledby="tabTask" hidden><div id="tasks"></div></div>
 
@@ -150,10 +152,14 @@
     <!-- 「交给」「用哪个终端」的下拉列表（原型 .x-mlist.x-pkl，挂在页面上，不被面板裁掉） -->
     <div class="x-mlist x-glassy x-pkl" id="hoPkL" role="listbox" hidden></div>
 
-    <div class="view" id="vHist" hidden>
-      <div class="vh"><b>历史记录</b><span class="grow"></span><button class="txt danger" id="clearHist">全部删除</button></div>
-      <ul id="histList"></ul>
-      <p class="muted" id="histEmpty" hidden>还没有对话。</p>
+    <!-- 只裁切滑动层，不裁卡片外的浮层。历史和对话共用同一组操作按钮。 -->
+    <div class="hist-clip">
+      <div class="view" id="vHist" hidden inert>
+        <header><b class="title">历史记录</b></header>
+        <button class="txt danger" id="clearHist" hidden>全部删除</button>
+        <ul id="histList"></ul>
+        <p class="muted" id="histEmpty" hidden>还没有对话。</p>
+      </div>
     </div>
 
   </section>
