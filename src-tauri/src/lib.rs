@@ -482,7 +482,7 @@ pub fn run() {
                 .icon(tauri::image::Image::from_bytes(tray_png)?)
                 .icon_as_template(template)
                 .tooltip("悬浮球")
-                .menu(&build_menu(&handle, true)?)
+                .menu(&build_tray_menu(&handle)?)
                 .show_menu_on_left_click(true)
                 .build(app)?;
             app.on_menu_event(|app, ev| on_menu(app, ev.id().as_ref()));

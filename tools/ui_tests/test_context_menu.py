@@ -51,5 +51,19 @@ async def test_context_menu(b, base_url):
     check(not await mp.evaluate("document.querySelector('#menu').classList.contains('glassy')"), "拿不到底图：用卡片同款不透明底")
     await mp.keyboard.press("Escape"); await mp.wait_for_timeout(100)
     check((await mp.evaluate("__mock")).get("ctxActs") == ["settings", "capture_window", "share", "new_tmp", "skills", "routines", "sleep", ""], "Esc 关掉菜单，什么也不做")
+    # 原型 openMenu：睡着时第 10 项是「唤醒」，方向键录制用的第 7、8 项仍为技能、定时任务。
+    items[9].update(id="wake", label="唤醒")
+    await mp.evaluate("it => __emit('ctx:show', { items: it })", items)
+    for index in range(1, 11):
+        await mp.keyboard.press("ArrowDown")
+        if index in (7, 8, 10):
+            check(await mp.evaluate("document.activeElement.dataset.id") == items[index - 1]["id"], f"菜单第 {index} 项键盘定位正确")
+    check(await mp.get_by_role("menuitem", name="唤醒").count() == 1, "睡眠时菜单提供可访问的唤醒入口")
+    await mp.keyboard.press("Enter")
+    check(await mp.evaluate("__mock.ctxActs.at(-1)") == "wake", "键盘确认唤醒而不是再次切换睡眠")
+    for event in ("wheel", "pointerdown"):
+        await mp.evaluate("it => __emit('ctx:show', { items: it })", items)
+        await mp.dispatch_event("body", event)
+    check(await mp.evaluate("__mock.ctxActs.slice(-3)") == ["wake", "", ""], "滚轮、点击菜单外阴影均只收起，不执行菜单动作")
     check(not merrs, "菜单窗口无 JS 错误 " + "; ".join(merrs))
     await ctxm.close()

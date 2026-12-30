@@ -33,7 +33,9 @@ T.event.listen("ctx:show", (e) => {
   if (bd) menu.style.setProperty("--bd", 'url("' + bd + '")');
   menu.classList.toggle("glassy", !!bd);
   open = true;
-  requestAnimationFrame(() => menu.classList.add("on"));
+  requestAnimationFrame(() => {
+    if (open) menu.classList.add("on");
+  });
   menu.focus({ preventScroll: true }); // 焦点放在菜单上（不高亮任何一项，和原型一样）；方向键从第一项开始
 });
 menu.addEventListener("click", (e) => {
@@ -56,6 +58,11 @@ document.addEventListener("keydown", (e) => {
     bs[n].focus();
   }
 });
+// 窗口四周的阴影也在 WebView 内，点那里不会触发失焦。
+document.addEventListener("pointerdown", (e) => {
+  if (e.target === document.body || e.target === document.documentElement) close("");
+});
+window.addEventListener("wheel", () => close(""), { passive: true });
 // 点到菜单外（窗口失去焦点）就关掉
 window.addEventListener("blur", () =>
   setTimeout(() => {

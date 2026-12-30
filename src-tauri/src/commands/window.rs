@@ -486,26 +486,24 @@ pub fn skill_try(app: AppHandle, name: String) {
     let _ = app.emit_to("main", "skill:try", name);
 }
 
-pub(crate) fn build_menu<R: Runtime>(app: &AppHandle<R>, for_tray: bool) -> tauri::Result<Menu<R>> {
+pub(crate) fn build_tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let auto = app.autolaunch().is_enabled().unwrap_or(false);
     let hidden = main_window(app)
         .map(|w| !w.is_visible().unwrap_or(true))
         .unwrap_or(false);
     let m = Menu::new(app)?;
-    if for_tray {
-        m.append(&MenuItem::with_id(
-            app,
-            "toggle_ball",
-            if hidden {
-                "显示小球"
-            } else {
-                "隐藏小球"
-            },
-            true,
-            None::<&str>,
-        )?)?;
-        m.append(&PredefinedMenuItem::separator(app)?)?;
-    }
+    m.append(&MenuItem::with_id(
+        app,
+        "toggle_ball",
+        if hidden {
+            "显示小球"
+        } else {
+            "隐藏小球"
+        },
+        true,
+        None::<&str>,
+    )?)?;
+    m.append(&PredefinedMenuItem::separator(app)?)?;
     m.append(&MenuItem::with_id(
         app,
         "new_chat",
@@ -543,22 +541,13 @@ pub(crate) fn build_menu<R: Runtime>(app: &AppHandle<R>, for_tray: bool) -> taur
         auto,
         None::<&str>,
     )?)?;
-    if !for_tray {
-        m.append(&MenuItem::with_id(
-            app,
-            "toggle_ball",
-            "隐藏小球",
-            true,
-            None::<&str>,
-        )?)?;
-    }
     m.append(&PredefinedMenuItem::separator(app)?)?;
     m.append(&MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?)?;
     Ok(m)
 }
 
 pub(crate) fn refresh_menus<R: Runtime>(app: &AppHandle<R>) {
-    if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), build_menu(app, true)) {
+    if let (Some(tray), Ok(menu)) = (app.tray_by_id("main"), build_tray_menu(app)) {
         let _ = tray.set_menu(Some(menu));
     }
 }
@@ -614,8 +603,7 @@ pub(crate) struct CtxItem {
     sep: bool,
 }
 
-pub(crate) fn ctx_items<R: Runtime>(app: &AppHandle<R>, sharing: bool) -> Vec<CtxItem> {
-    let auto = app.autolaunch().is_enabled().unwrap_or(false);
+fn ctx_items(auto: bool, sharing: bool, sleeping: bool) -> Vec<CtxItem> {
     let it = |id, label| CtxItem {
         id,
         label,
@@ -639,7 +627,11 @@ pub(crate) fn ctx_items<R: Runtime>(app: &AppHandle<R>, sharing: bool) -> Vec<Ct
         it("skills", "技能"),
         it("routines", "定时任务"),
         it("settings", "设置"),
-        it("sleep", "睡眠"),
+        if sleeping {
+            it("wake", "唤醒")
+        } else {
+            it("sleep", "睡眠")
+        },
         it("toggle_ball", "隐藏小球"),
         CtxItem {
             id: "autostart",
@@ -654,6 +646,24 @@ pub(crate) fn ctx_items<R: Runtime>(app: &AppHandle<R>, sharing: bool) -> Vec<Ct
             sep: true,
         },
     ]
+}
+
+// 自绘窗口不可用时也按同一份清单构建系统菜单，不退回项数、顺序不同的托盘菜单。
+fn native_ctx_menu<R: Runtime>(app: &AppHandle<R>, items: &[CtxItem]) -> tauri::Result<Menu<R>> {
+    let m = Menu::new(app)?;
+    for it in items {
+        if it.sep {
+            m.append(&PredefinedMenuItem::separator(app)?)?;
+        }
+        let (id, label) = (it.id, it.label);
+        if let Some(on) = it.check {
+            let item = CheckMenuItem::with_id(app, id, label, true, on, None::<&str>)?;
+            m.append(&item)?;
+        } else {
+            m.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
+        }
+    }
+    Ok(m)
 }
 
 /// 菜单窗口的逻辑大小：原型 .x-menu 宽 200、上下各 6 内边距、每项 38、分隔线 11；四周留 8 给阴影
@@ -754,12 +764,12 @@ pub async fn show_context_menu(
 ) -> Result<(), String> {
     let key = capture::foreground_window();
     *app.state::<AppState>().menu_window.lock().unwrap() = key;
+    let auto = app.autolaunch().is_enabled().unwrap_or(false);
+    let items = ctx_items(auto, sharing, crate::cursor::sleeping());
     let Some(menu) = app.get_webview_window("ctxmenu") else {
-        // 没有菜单窗口（不该发生）：退回系统菜单
-        let m = build_menu(&app, false).map_err(|e| e.to_string())?;
+        let m = native_ctx_menu(&app, &items).map_err(|e| e.to_string())?;
         return window.popup_menu(&m).map_err(|e| e.to_string());
     };
-    let items = ctx_items(&app, sharing);
     let c = app.cursor_position().map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     let c = c.to_logical::<f64>(
@@ -1072,6 +1082,45 @@ mod ctx_tests {
             at += i + 1;
         }
         assert!(!body.contains("\"handoff\""));
+    }
+    #[test]
+    fn ctx_menu_labels_and_actions_follow_orb_state() {
+        // design-reference/index.html #menu、openMenu：动态项只换动作或文案，不挤掉录制用的序号。
+        let items = ctx_items(false, false, false);
+        let rows: Vec<_> = items.iter().map(|it| (it.id, it.label)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("new_chat", "新对话"),
+                ("new_tmp", "新临时对话"),
+                ("history", "历史记录"),
+                ("capture", "截屏提问"),
+                ("capture_window", "发送当前窗口"),
+                ("share", "共享屏幕"),
+                ("skills", "技能"),
+                ("routines", "定时任务"),
+                ("settings", "设置"),
+                ("sleep", "睡眠"),
+                ("toggle_ball", "隐藏小球"),
+                ("autostart", "开机启动"),
+                ("quit", "退出"),
+            ]
+        );
+        assert_eq!(items[11].check, Some(false));
+        for (sharing, sleeping) in [(true, false), (false, true), (true, true)] {
+            let menu = ctx_items(true, sharing, sleeping);
+            assert_eq!(menu.len(), rows.len());
+            for (i, it) in menu.iter().enumerate() {
+                let expected = match i {
+                    5 if sharing => ("share", "停止共享"),
+                    9 if sleeping => ("wake", "唤醒"),
+                    _ => rows[i],
+                };
+                assert_eq!((it.id, it.label), expected);
+                assert_eq!(it.sep, i == 12);
+                assert_eq!(it.check, (i == 11).then_some(true));
+            }
+        }
     }
     #[test]
     fn ctx_menu_size_matches_prototype() {
