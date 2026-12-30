@@ -520,7 +520,7 @@ pub fn run() {
                 #[cfg(windows)]
                 filedrop::watch(&w);
                 #[cfg(windows)]
-                no_alt_menu(&w);
+                install_main_window_filter(&w);
             }
             cursor::spawn(handle.clone());
             commands::window::prewarm_skills_window(&handle);
@@ -578,17 +578,17 @@ pub fn export_ipc(path: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
-// Windows：小球窗口不进「按一下 Alt 激活菜单」的模式。
+// Windows：只过滤无装饰的小球主窗的消息，不影响独立窗口。
 // 唤起 / 收起快捷键带 Alt（默认 Alt+Space）：RegisterHotKey 吃掉了空格，松开 Alt 时系统当成单按了一下 Alt，
 // 给有焦点的窗口发 WM_SYSCOMMAND / SC_KEYMENU，DefWindowProc 进菜单的模态循环（小球没有菜单栏，看不见）。
 // 这个循环是在 WebView2 转交按键的回调里开的，WebView2 的事件不重入，网页发来的程序调用全部排着不处理，
 // 直到下一次按键或点击 —— 真机审计 s15b（确认卡有焦点时 Alt+Space 收起）：形变放完了，挪窗口、换回小球大小的调用一直不返回，
 // 窗口停在 364×414。小球窗口没有系统菜单可用，这里直接把 SC_KEYMENU 吞掉（Alt+F4 等别的系统命令照旧）。
 #[cfg(windows)]
-fn no_alt_menu(w: &tauri::WebviewWindow) {
+fn install_main_window_filter(w: &tauri::WebviewWindow) {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_NCACTIVATE, WM_SYSCOMMAND};
     unsafe extern "system" fn sub(
         h: HWND,
         msg: u32,
@@ -600,10 +600,17 @@ fn no_alt_menu(w: &tauri::WebviewWindow) {
         if msg == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_KEYMENU as usize {
             return 0;
         }
+        // s28：任务卡切到技能库时，失焦重绘会在无装饰的主窗上露出原生标题栏。
+        // WM_NCACTIVATE 的 lParam = -1 只禁止 DefWindowProc 重绘非客户区；仍透传消息和返回值。
+        let lp = if msg == WM_NCACTIVATE && wp == 0 {
+            -1
+        } else {
+            lp
+        };
         unsafe { DefSubclassProc(h, msg, wp, lp) }
     }
     let Ok(h) = w.hwnd() else { return };
     if unsafe { SetWindowSubclass(h.0 as HWND, Some(sub), 0xA17, 0) } == 0 {
-        log::warn!("小球窗口挂不上 Alt 菜单过滤");
+        log::warn!("小球主窗挂不上窗口消息过滤");
     }
 }
