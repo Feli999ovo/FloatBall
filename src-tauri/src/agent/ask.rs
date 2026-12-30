@@ -133,15 +133,6 @@ impl Task {
         r
     }
 
-    pub(super) fn pre_authorized(&self, kind: &str) -> bool {
-        let routine_kind = match kind {
-            "打开网页" => "打开",
-            "写入" | "删除" | "发送" => kind,
-            _ => return false,
-        };
-        self.pre_allow.iter().any(|k| k == routine_kind)
-    }
-
     pub(super) async fn ask(
         &self,
         call: &str,
@@ -150,16 +141,7 @@ impl Task {
         scope: &str,
         hi: bool,
         no_always: bool,
-    ) -> (Answer, bool) {
-        if !no_always && self.pre_authorized(kind) {
-            return (
-                Answer {
-                    allow: true,
-                    ..Answer::default()
-                },
-                true,
-            );
-        }
+    ) -> Answer {
         let id = self.asks.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
         self.asks.wait.lock().unwrap().insert(id, tx);
@@ -182,12 +164,9 @@ impl Task {
                 .and_then(|r| r.ok())
         };
         self.asks.wait.lock().unwrap().remove(&id);
-        (
-            r.unwrap_or(Answer {
-                reason: "5 分钟没有确认，已跳过".into(),
-                ..Answer::default()
-            }),
-            false,
-        )
+        r.unwrap_or(Answer {
+            reason: "5 分钟没有确认，已跳过".into(),
+            ..Answer::default()
+        })
     }
 }

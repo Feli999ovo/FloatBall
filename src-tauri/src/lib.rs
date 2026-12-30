@@ -39,6 +39,7 @@ macro_rules! floatball_commands {
             commands::handoff::handoff_pick,
             commands::handoff::handoff_go,
             commands::routine::save_routine,
+            commands::routine::approve_routine,
             commands::routine::delete_routine,
             commands::routine::routine_next,
             commands::routine::routine_done,

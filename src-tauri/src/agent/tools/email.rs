@@ -35,6 +35,7 @@ impl Tool for SendEmail {
             "发送",
             format!("发送邮件给 {}：{}", arg(a, "to"), arg(a, "subject")),
         )
+        .access(Access::External)
     }
     fn scope(&self, a: &Value) -> String {
         arg(a, "to")

@@ -87,21 +87,30 @@ pub(crate) fn system_glass() -> bool {
 
 /// 存盘，并告诉小球窗口设置变了
 pub(crate) fn commit(app: &AppHandle, state: &AppState, next: Config) -> Result<(), String> {
-    next.save(&state.cfg_dir)?;
-    apply_config(app, state, next);
-    Ok(())
+    commit_with(app, state, next, || ())
 }
 
-fn apply_config(app: &AppHandle, state: &AppState, next: Config) {
-    let mcp_changed = state.cfg.lock().unwrap().mcp != next.mcp;
-    if mcp_changed {
-        let (m, servers) = (state.mcp.clone(), next.mcp.clone());
+fn commit_with<T>(
+    app: &AppHandle,
+    state: &AppState,
+    mut next: Config,
+    after_save: impl FnOnce() -> T,
+) -> Result<T, String> {
+    let mut cfg = state.cfg.lock().unwrap();
+    // 定时任务和批准只由 commands/routine.rs 在同一把锁内更新；其他设置的旧快照不能覆盖它们。
+    next.routines = cfg.routines.clone();
+    next.save(&state.cfg_dir)?;
+    let out = after_save();
+    let mcp = (cfg.mcp != next.mcp).then(|| (state.mcp.clone(), next.mcp.clone()));
+    *cfg = next;
+    drop(cfg);
+    if let Some((m, servers)) = mcp {
         tauri::async_runtime::spawn(async move { m.sync(&servers) });
     }
-    *state.cfg.lock().unwrap() = next;
     selection::wake();
     let _ = app.emit_to("main", "config", ());
     let _ = app.emit_to("selbar", "config", ()); // 划词工具栏缓存着配置（弹出时不再现取，省一次往返）
+    Ok(out)
 }
 
 /// 新增或修改模型库里的一个模型。api_key：None 表示不改；Some("") 表示删除。返回模型的编号。
@@ -389,11 +398,12 @@ pub fn save_prefs(
     }
     let plan = next.shortcut_plan()?;
     // 存盘失败时保留原来的注册；占用只影响实际注册，不改用户写下的快捷键。
-    next.save(&state.cfg_dir)?;
-    let shortcuts = register_shortcuts(&app, &plan);
-    let busy = shortcuts.warning.clone();
-    *state.shortcuts.lock().unwrap() = shortcuts;
-    apply_config(&app, &state, next);
+    let busy = commit_with(&app, &state, next, || {
+        let shortcuts = register_shortcuts(&app, &plan);
+        let busy = shortcuts.warning.clone();
+        *state.shortcuts.lock().unwrap() = shortcuts;
+        busy
+    })?;
     if turned_on {
         refresh_catalog(&app, false);
     }

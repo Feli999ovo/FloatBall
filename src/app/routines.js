@@ -2,6 +2,7 @@ import { rtForm, rtRun, rtSave } from "./routine-form.js";
 import { invoke, jslog, mutable } from "./state.js";
 import { renderTasks } from "./tasks.js";
 import { toast, toastErr } from "./toast.js";
+import { expand } from "./window.js";
 
 export let WK, rtNext, rtOpen, hm2, RT_ALLOW, rtComplete;
 // 原型 ICON.play
@@ -63,6 +64,7 @@ export function rtAddBtn() {
       monthday: 1,
       date: "",
       allow: [],
+      scope: "",
       time: "09:00",
       on: true,
     };
@@ -99,14 +101,7 @@ export function rtRow(r) {
   const acts = document.createElement("span");
   acts.className = "tka";
   [
-    [
-      PLAY,
-      "立即运行",
-      () => {
-        rtRun(r, "手动运行");
-        toast(`已开始：${r.name}`);
-      },
-    ],
+    [PLAY, "立即运行", () => rtRun(r, "手动运行")],
     [
       "×",
       "删除",
@@ -185,6 +180,13 @@ export function rtDl(d) {
   };
 }
 
+export async function rtShowApproval(r) {
+  rtOpen = r.id;
+  mutable.rtFocus = "rtApprove" + r.id;
+  await expand("task");
+  renderTasks();
+}
+
 export function rtDetail(r) {
   const d = rtBox(),
     row = rtDl(d);
@@ -209,6 +211,38 @@ export function rtDetail(r) {
     ul.appendChild(li);
   });
   row("运行记录", ul);
+  if (!r._del && !r.approval) {
+    const p = document.createElement("p");
+    const selected = RT_ALLOW.filter(([kind, , manual]) => !manual && (r.allow || []).includes(kind));
+    const scope = selected.length
+      ? `${r.scope || "尚未填写文件夹"}（${selected.map(([, label]) => label).join("、")}）`
+      : "不自动访问本地文件";
+    p.className = "rnote";
+    p.style.overflowWrap = "anywhere";
+    p.textContent = `首次运行前需要批准。文件权限：${scope}。指令和获准读取的内容会交给任务使用的模型；范围外文件、MCP、联网工具和邮件草稿逐次确认。`;
+    d.appendChild(p);
+    const bar = rtBtns(d, [
+      [
+        "批准定时运行",
+        async (e) => {
+          const button = e.currentTarget;
+          button.disabled = true;
+          try {
+            const { _edit, _del, ...expected } = r;
+            // 旧设置里的联网权限不再参与批准；后端同样只认可本地文件选项。
+            await invoke("approve_routine", { expected });
+            toast(`已批准：${r.name}`);
+          } catch (err) {
+            toastErr(err);
+          } finally {
+            button.disabled = false;
+          }
+        },
+        "x-pri",
+      ],
+    ]);
+    bar.firstElementChild.id = "rtApprove" + r.id;
+  }
   if (r._del) {
     const bar = rtBtns(d, [
       [
@@ -271,10 +305,11 @@ export function initRoutines() {
   mutable.rtFocus = "";
   hm2 = (d) => String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
   RT_ALLOW = [
+    ["读文件", "读文件"],
     ["写入", "写文件"],
-    ["打开", "打开网页"],
     ["删除", "删除文件（移到回收站）"],
-    ["发送", "写邮件草稿"],
+    ["打开", "打开网页", true],
+    ["发送", "写邮件草稿", true],
   ];
   rtComplete = (r) => r.every === "once" && !!r.last && r.last >= new Date(`${r.date}T${r.time}`).getTime() / 1000;
 }

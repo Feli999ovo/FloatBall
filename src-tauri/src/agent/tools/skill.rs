@@ -31,8 +31,18 @@ impl Tool for ReadSkill {
         }
         Ok(())
     }
-    fn risk(&self, _: &Value, _: &Ctx) -> Risk {
-        Risk::read_only(self.name())
+    fn risk(&self, a: &Value, _: &Ctx) -> Risk {
+        let file = arg(a, "file");
+        if file.is_empty() {
+            Risk::read_only(self.name())
+        } else {
+            Risk::new(
+                0,
+                "读文件",
+                format!("读取技能「{}」的附带文件：{file}", arg(a, "name")),
+            )
+            .access(Access::AttachedFile)
+        }
     }
     fn label(&self, a: &Value) -> (String, String) {
         ("读技能".into(), arg(a, "name"))

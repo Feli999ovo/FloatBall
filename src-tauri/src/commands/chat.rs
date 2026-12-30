@@ -57,17 +57,40 @@ pub fn chat(
     messages: Vec<Value>,
     temporary: Option<bool>,
     plan: Option<bool>,
-    pre_allow: Option<Vec<String>>,
+    routine_run: Option<routine::RoutineStart>,
     review_agent: Option<String>,
     on_event: Channel<ChatEvent>,
 ) -> Result<(), String> {
-    let cfg = state.cfg.lock().unwrap().clone();
     let review = review_agent.is_some();
+    let protected = commands::routine::protected_paths(&state);
+    let (cfg, messages, routine_access) = if let Some(start) = routine_run {
+        if review {
+            return Err("定时任务不能以审查模式运行".into());
+        }
+        let (cfg, r) = commands::routine::claim_run(&app, &state, &start)?;
+        let folder = r.approved_folder(&protected);
+        let messages = vec![json!({"role":"user","content":r.prompt})];
+        let handle = app.clone();
+        let access = agent::RoutineAccess {
+            folder,
+            kinds: r.allow,
+            current: Arc::new(move || {
+                let state = handle.state::<AppState>();
+                let cfg = state.cfg.lock().unwrap();
+                cfg.routines
+                    .iter()
+                    .any(|r| r.id == start.id && r.approval == start.approval && r.is_approved())
+            }),
+        };
+        (cfg, messages, Some(access))
+    } else {
+        (state.cfg.lock().unwrap().clone(), messages, None)
+    };
     let lead = match review_agent {
         Some(id) => review_agent_for(&cfg, &id)?,
         None => cfg.lead().clone(),
     };
-    let plan = review || plan.unwrap_or_default();
+    let plan = review || (routine_access.is_none() && plan.unwrap_or_default());
     let catalog = state.catalog.lock().unwrap().clone();
     let got = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (g2, ch) = (got.clone(), on_event.clone());
@@ -86,7 +109,7 @@ pub fn chat(
     });
     let app2 = app.clone();
     let app3 = app.clone();
-    let memory = if temporary == Some(false) {
+    let memory = if routine_access.is_none() && temporary == Some(false) {
         Some(Box::new(AppMemory(app.clone())) as Box<dyn agent::MemoryStore>)
     } else {
         None
@@ -128,17 +151,12 @@ pub fn chat(
         .join(uuid::Uuid::new_v4().to_string());
     // 读文件的边界：自己的设置和数据目录算敏感；这次拖进来的文件直接放行
     let mut boundary = agent::guard::Boundary::default();
-    for d in [&state.cfg_dir, &state.data_dir] {
-        boundary
-            .protected
-            .push(agent::guard::canon(d).unwrap_or_else(|_| d.clone()));
+    boundary.protected = protected;
+    if routine_access.is_none() {
+        boundary.granted = std::mem::take(&mut *state.dropped.lock().unwrap());
     }
-    boundary.granted = std::mem::take(&mut *state.dropped.lock().unwrap());
     let task_id = id.clone();
     let task = tauri::async_runtime::spawn(async move {
-        // 旧 IPC 仍可传 preAllow，但界面提供的操作种类不是授权凭据。
-        // 定时任务若要预授权，必须由后端验证本次运行已获用户批准（B1.4）。
-        let _ = pre_allow;
         let t = agent::Task::new(
             cfg.clone(),
             world.clone(),
@@ -146,7 +164,7 @@ pub fn chat(
             trash.clone(),
             emit.clone(),
             plan,
-            vec![],
+            routine_access.clone(),
             changes.clone(),
             backup.clone(),
         );
@@ -171,7 +189,17 @@ pub fn chat(
             let mut l2 = lead.clone();
             l2.model = lead.fallback;
             l2.auto = false;
-            let t2 = agent::Task::new(cfg, world, asks, trash, emit, plan, vec![], changes, backup);
+            let t2 = agent::Task::new(
+                cfg,
+                world,
+                asks,
+                trash,
+                emit,
+                plan,
+                routine_access,
+                changes,
+                backup,
+            );
             let _ = t2.task_id.set(task_id);
             *t2.catalog.lock().unwrap() = Some(catalog);
             t2.use_mcp(mcp);

@@ -61,7 +61,7 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
     if (conv === S.conv) $("#title").textContent = conv.title;
   }
   saveMsg(conv, "user", historyText(text, shown), null, first ? conv.title : null).catch(() => {});
-  run(shared ? buildContent(text, shown) : undefined, conv, plan, [], null, onDone);
+  run(shared ? buildContent(text, shown) : undefined, conv, plan, null, null, onDone);
 }
 
 function canSend(conv) {

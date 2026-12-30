@@ -105,7 +105,7 @@ floatball/
    - `run`：真正做事，返回给模型的文字；出错返回 `Err`，药丸显示「出错了」。
 2. 在 `agent/tools/mod.rs` 的 `REGISTRY` 里加一行。顺序就是列给模型的顺序。
 3. 在 `agent/tests/` 用假模型（`tool("名字", json!({...}))`）写端到端用例：要问的确实问了、拒绝后没做、结果对。注册表测试会核对每个工具的分组都在 `TOOLS` 里。
-4. 如果它是定时任务能预授权的种类，同步 `ask.rs` 的 `pre_authorized`；README 的权限说明和 CHANGELOG 各写一句。
+4. 定时任务按 `approval.rs` 的文件访问类型和批准目录放行；外发（含 MCP）不支持预授权。新增文件类权限时同步定时任务表单与 README。
 
 MCP 服务器上的工具不进 `REGISTRY`：`agent/tools/mcp.rs` 的 `McpTool` 在运行时按连接登记，`Task::find_tool` 先找内置再找 MCP（见 [docs/decisions/mcp-client.md](decisions/mcp-client.md)）。
 

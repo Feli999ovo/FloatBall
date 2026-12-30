@@ -2,11 +2,111 @@
 //! 到点时只发一个事件给小球窗口，由界面像普通提问一样在后台跑（审批卡、预算、历史都复用）。
 //! 错过的（关机、睡眠）开机后补跑一次，只补最近一个周期内的；更早的不补。
 
+use crate::agent::guard;
 use chrono::{
     DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveTime, TimeZone, Timelike, Weekday,
 };
+use std::path::{Path, PathBuf};
 
 pub use crate::config::routines::{Routine, Run, MAX_ROUTINES};
+
+/// 发起一轮定时任务；仅定时派发携带到点时间，手动测试不消耗定时次数。
+#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
+#[derive(serde::Deserialize)]
+pub struct RoutineStart {
+    pub id: String,
+    pub approval: String,
+    pub due: i64,
+}
+
+impl Routine {
+    fn approval_snapshot(&self) -> String {
+        serde_json::json!([
+            1,
+            self.id,
+            self.name,
+            self.prompt,
+            self.every,
+            self.weekday,
+            self.monthday,
+            self.date,
+            self.time,
+            self.scope,
+            self.allow
+        ])
+        .to_string()
+    }
+
+    pub fn is_approved(&self) -> bool {
+        !self.prompt.is_empty()
+            && self
+                .approval
+                .split_once('\n')
+                .is_some_and(|(id, saved)| !id.is_empty() && saved == self.approval_snapshot())
+    }
+
+    pub(crate) fn approve(&mut self, expected: &Self, protected: &[PathBuf]) -> Result<(), String> {
+        if self.approval_snapshot() != expected.approval_snapshot() {
+            return Err("定时任务已修改，请重新查看后批准".into());
+        }
+        if self.prompt.is_empty() {
+            return Err("要写上每次让它做什么".into());
+        }
+        if self.has_file_permissions() && self.approved_folder(protected).is_none() {
+            return Err(
+                "请填写实际存在的绝对文件夹路径，不能用根目录、主文件夹、敏感位置或链接".into(),
+            );
+        }
+        if !self.is_approved() {
+            self.approval = format!("{}\n{}", uuid::Uuid::new_v4(), self.approval_snapshot());
+        }
+        Ok(())
+    }
+
+    fn has_file_permissions(&self) -> bool {
+        self.allow
+            .iter()
+            .any(|k| matches!(k.as_str(), "读文件" | "写入" | "删除"))
+    }
+
+    pub(crate) fn approved_folder(&self, protected: &[PathBuf]) -> Option<PathBuf> {
+        if !self.has_file_permissions() {
+            return None;
+        }
+        let path = Path::new(&self.scope);
+        if !path.is_absolute() {
+            return None;
+        }
+        let real = guard::canon(path).ok()?;
+        (path == real.as_path()
+            && real.is_dir()
+            && !guard::too_wide(&real)
+            && guard::sensitive(&real, protected).is_none())
+        .then_some(real)
+    }
+
+    /// 保存不能接受前端声称的批准；配置任一批准字段改变就撤销旧批准。
+    pub(crate) fn keep_approval(&mut self, old: &Self) {
+        self.approval = old.approval.clone();
+        if !self.is_approved() {
+            self.approval.clear();
+        }
+    }
+
+    pub(crate) fn verify_start<Tz: TimeZone>(
+        &self,
+        start: &RoutineStart,
+        now: &DateTime<Tz>,
+    ) -> Result<(), String> {
+        if self.id != start.id || !self.is_approved() || self.approval != start.approval {
+            return Err("请先批准当前定时任务及其权限范围".into());
+        }
+        if start.due != 0 && due(self, now) != Some(start.due) {
+            return Err("这次定时任务已派发、暂停或过期".into());
+        }
+        Ok(())
+    }
+}
 
 fn hm(t: &str) -> NaiveTime {
     NaiveTime::parse_from_str(t.trim(), "%H:%M")
@@ -154,7 +254,8 @@ pub fn clean(mut r: Routine) -> Routine {
     r.weekday %= 7;
     r.monthday = r.monthday.clamp(1, 31);
     r.date = r.date.trim().to_string();
-    r.allow = ["写入", "打开", "删除", "发送"]
+    r.scope = r.scope.trim().to_string();
+    r.allow = ["读文件", "写入", "删除"]
         .into_iter()
         .filter(|kind| r.allow.iter().any(|value| value.as_str() == *kind))
         .map(str::to_string)
@@ -336,6 +437,78 @@ mod tests {
             ("week", 5, 42, 1)
         );
         assert!(r.date.is_empty() && r.allow.is_empty());
+    }
+
+    #[test]
+    fn routine_approval_is_required_before_claim_and_survives_restart() {
+        let mut r = Routine {
+            id: "rt1".into(),
+            prompt: "写周报".into(),
+            every: "once".into(),
+            date: "2026-11-30".into(),
+            ..Routine::default()
+        };
+        let now = t(2026, 11, 30, 9, 5);
+        let mut start = RoutineStart {
+            id: r.id.clone(),
+            approval: "界面不能自行批准".into(),
+            due: t(2026, 11, 30, 9, 0).timestamp(),
+        };
+        assert!(r.verify_start(&start, &now).is_err());
+        assert_eq!(due(&r, &now), Some(start.due));
+        assert!(r.on);
+
+        let old = r.clone();
+        r.approve(&old, &[]).unwrap();
+        assert!(r.verify_start(&start, &now).is_err());
+        start.approval = r.approval.clone();
+        let json = serde_json::to_vec(&r).unwrap();
+        let mut reloaded: Routine = serde_json::from_slice(&json).unwrap();
+        assert!(reloaded.verify_start(&start, &now).is_ok());
+        assert!(mark_due(&mut reloaded, &now));
+        assert!(!reloaded.on);
+        assert!(reloaded.verify_start(&start, &now).is_err());
+
+        for mut changed in [
+            Routine {
+                prompt: "新指令".into(),
+                ..r.clone()
+            },
+            Routine {
+                scope: "新目录".into(),
+                ..r.clone()
+            },
+            Routine {
+                allow: vec!["写入".into()],
+                ..r.clone()
+            },
+            Routine {
+                time: "10:00".into(),
+                ..r.clone()
+            },
+        ] {
+            assert!(!changed.is_approved());
+            changed.keep_approval(&r);
+            assert!(changed.approval.is_empty());
+            assert!(changed.approve(&old, &[]).is_err());
+            assert!(changed.verify_start(&start, &now).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_routine_categories_do_not_approve_or_authorize_files() {
+        let mut old: Routine =
+            serde_json::from_str(r#"{"id":"rt1","prompt":"写周报","allow":["打开","发送"]}"#)
+                .unwrap();
+        assert!(!old.is_approved());
+        old.approve(&old.clone(), &[]).unwrap();
+        assert!(old.is_approved());
+        assert!(old.approved_folder(&[]).is_none());
+
+        let mut old: Routine =
+            serde_json::from_str(r#"{"id":"rt1","prompt":"写周报","allow":["写入"]}"#).unwrap();
+        assert!(old.approve(&old.clone(), &[]).is_err());
+        assert!(!old.is_approved());
     }
 
     #[test]
