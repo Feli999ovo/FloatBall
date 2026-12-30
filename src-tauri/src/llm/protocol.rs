@@ -132,6 +132,28 @@ pub fn usage_event(v: &Value, d: &Dialect) -> Option<ChatEvent> {
     })
 }
 
+/// 仅检查协议指定的顶层错误；部分兼容服务在成功时也保留空 error。
+pub(super) fn response_error(v: &Value, d: &Dialect) -> Option<String> {
+    let err = v.pointer(d.error)?;
+    match err {
+        Value::Null | Value::Bool(false) => return None,
+        Value::Number(n) if n.as_f64() == Some(0.0) => return None,
+        Value::String(s) if s.trim().is_empty() => return None,
+        Value::Array(a) if a.is_empty() => return None,
+        Value::Object(o) if o.is_empty() => return None,
+        _ => {}
+    }
+    // 不把未知错误对象（可能含请求上下文）整段传给界面。
+    let message = err
+        .get(d.error_message)
+        .and_then(Value::as_str)
+        .or_else(|| err.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("模型服务返回错误");
+    Some(message.chars().take(200).collect())
+}
+
 /// delta.tool_calls / message.tool_calls → ToolCall 事件
 pub fn push_tool_calls(v: &Value, out: &mut Vec<ChatEvent>) {
     for (i, c) in v
@@ -219,13 +241,8 @@ impl SseParser {
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             return;
         };
-        if let Some(err) = v.pointer(d.error) {
-            let msg = err
-                .get(d.error_message)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| err.to_string());
-            out.push(ChatEvent::Error { message: msg });
+        if let Some(message) = response_error(&v, d) {
+            out.push(ChatEvent::Error { message });
             return;
         }
         if let Some(delta) = v.pointer(d.delta) {

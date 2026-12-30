@@ -10,7 +10,7 @@ use std::time::Duration;
 mod protocol;
 
 pub use protocol::SseParser;
-use protocol::{provider_for, push_tool_calls, usage_event, Dialect, TurnBuilder};
+use protocol::{provider_for, push_tool_calls, response_error, usage_event, Dialect, TurnBuilder};
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -344,6 +344,28 @@ pub async fn stream_chat_with(
     pump(resp, dialect, emit).await
 }
 
+fn emit_json_reply(v: &Value, dialect: &Dialect, mut emit: impl FnMut(ChatEvent)) {
+    if let Some(message) = response_error(v, dialect) {
+        emit(ChatEvent::Error { message });
+        return;
+    }
+    let msg = v.pointer(dialect.message);
+    if let Some(t) = msg.and_then(|m| m.get("content")).and_then(Value::as_str) {
+        emit(ChatEvent::Delta {
+            text: t.to_string(),
+        });
+    }
+    let mut calls = vec![];
+    if let Some(m) = msg {
+        push_tool_calls(m, &mut calls);
+    }
+    calls.into_iter().for_each(&mut emit);
+    if let Some(u) = usage_event(v, dialect) {
+        emit(u);
+    }
+    emit(ChatEvent::Done);
+}
+
 async fn pump(resp: reqwest::Response, dialect: &'static Dialect, mut emit: impl FnMut(ChatEvent)) {
     // 不是 SSE（服务忽略了 stream:true）就按普通 JSON 读
     let is_sse = resp
@@ -354,23 +376,7 @@ async fn pump(resp: reqwest::Response, dialect: &'static Dialect, mut emit: impl
         .unwrap_or(true);
     if !is_sse {
         match resp.json::<Value>().await {
-            Ok(v) => {
-                let msg = v.pointer(dialect.message);
-                if let Some(t) = msg.and_then(|m| m.get("content")).and_then(Value::as_str) {
-                    emit(ChatEvent::Delta {
-                        text: t.to_string(),
-                    });
-                }
-                let mut calls = vec![];
-                if let Some(m) = msg {
-                    push_tool_calls(m, &mut calls);
-                }
-                calls.into_iter().for_each(&mut emit);
-                if let Some(u) = usage_event(&v, dialect) {
-                    emit(u);
-                }
-                emit(ChatEvent::Done);
-            }
+            Ok(v) => emit_json_reply(&v, dialect, emit),
             Err(e) => emit(ChatEvent::Error {
                 message: format!("读不懂返回内容：{e}"),
             }),
@@ -409,8 +415,17 @@ async fn pump(resp: reqwest::Response, dialect: &'static Dialect, mut emit: impl
             }
         }
     }
+    finish_sse(&mut parser, emit);
+}
+
+fn finish_sse(parser: &mut SseParser, mut emit: impl FnMut(ChatEvent)) {
+    // 最后一行可能没有换行，flush 也可能读到错误。
     for ev in parser.flush() {
+        let is_err = matches!(ev, ChatEvent::Error { .. });
         emit(ev);
+        if is_err {
+            return;
+        }
     }
     emit(ChatEvent::Done);
 }
@@ -521,14 +536,28 @@ pub async fn test_connection(
     })?;
     let code = r.status().as_u16();
     let text = r.text().await.unwrap_or_default();
-    if (200..300).contains(&code) {
-        Ok(format!("连接成功，用时 {} 毫秒", t0.elapsed().as_millis()))
-    } else {
-        Err(crate::error::AppError::new(
-            crate::error::ErrorKind::Network,
-            friendly_status(code, &text),
-        ))
+    check_connection_response(code, &text, provider_for(endpoint).dialect)?;
+    Ok(format!("连接成功，用时 {} 毫秒", t0.elapsed().as_millis()))
+}
+
+fn check_connection_response(
+    code: u16,
+    text: &str,
+    dialect: &Dialect,
+) -> Result<(), crate::error::AppError> {
+    use crate::error::{AppError, ErrorKind};
+    if !(200..300).contains(&code) {
+        return Err(AppError::new(
+            ErrorKind::Network,
+            friendly_status(code, text),
+        ));
     }
+    let v = serde_json::from_str::<Value>(text)
+        .map_err(|_| AppError::new(ErrorKind::Network, "读不懂返回内容"))?;
+    if let Some(message) = response_error(&v, dialect) {
+        return Err(AppError::new(ErrorKind::Network, message));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -578,6 +607,100 @@ mod tests {
         let mut turn = Turn::default();
         record_usage(&mut turn, 125, 37);
         assert_eq!((turn.prompt, turn.completion, turn.tokens), (125, 37, 162));
+    }
+
+    #[test]
+    fn response_error_overrides_content_tools_and_usage() {
+        let d = &protocol::OPENAI_COMPAT;
+        let v = json!({
+            "error": {"message": "denied", "extra": "ignored"},
+            "choices": [{"message": {"content": "unused", "tool_calls": [{"id": "x"}]}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2}
+        });
+        let mut events = vec![];
+        emit_json_reply(&v, d, |e| events.push(e));
+        assert_eq!(
+            events,
+            vec![ChatEvent::Error {
+                message: "denied".into()
+            }]
+        );
+        let err = check_connection_response(200, &v.to_string(), d).unwrap_err();
+        assert_eq!(err.kind, crate::error::ErrorKind::Network);
+        assert_eq!(err.message, "denied");
+    }
+
+    #[test]
+    fn response_error_without_message_is_not_dumped() {
+        let d = &protocol::OPENAI_COMPAT;
+        let v = json!({"error": {"code": 42, "detail": "ignored"}});
+        let mut events = vec![];
+        emit_json_reply(&v, d, |e| events.push(e));
+        assert_eq!(
+            events,
+            vec![ChatEvent::Error {
+                message: "模型服务返回错误".into()
+            }]
+        );
+        let err = check_connection_response(200, &v.to_string(), d).unwrap_err();
+        assert_eq!(err.message, "模型服务返回错误");
+        assert!(check_connection_response(200, r#"{"error":"failed"}"#, d).is_err());
+        assert!(check_connection_response(200, "not json", d).is_err());
+    }
+
+    #[test]
+    fn response_error_empty_values_allow_tool_only_reply() {
+        let d = &protocol::OPENAI_COMPAT;
+        for error in [
+            json!(null),
+            json!(false),
+            json!(0),
+            json!("  "),
+            json!({}),
+            json!([]),
+        ] {
+            let v = json!({
+                "error": error,
+                "choices": [{"message": {"content": null, "tool_calls": [{
+                    "id": "x", "function": {"name": "lookup", "arguments": "{}"}
+                }]}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2}
+            });
+            let mut events = vec![];
+            emit_json_reply(&v, d, |e| events.push(e));
+            assert_eq!(
+                events,
+                vec![
+                    ChatEvent::ToolCall {
+                        index: 0,
+                        id: "x".into(),
+                        name: "lookup".into(),
+                        args: "{}".into(),
+                    },
+                    ChatEvent::Usage {
+                        prompt: 3,
+                        completion: 2,
+                    },
+                    ChatEvent::Done,
+                ]
+            );
+            assert!(check_connection_response(200, &v.to_string(), d).is_ok());
+        }
+    }
+
+    #[test]
+    fn response_error_sse_unterminated_line_is_terminal() {
+        let mut parser = SseParser::default();
+        let tail = br#"data: {"error":{"message":"denied"}}"#;
+        assert!(parser.feed(tail).is_empty());
+        let mut events = vec![];
+        finish_sse(&mut parser, |e| events.push(e));
+        assert_eq!(
+            events,
+            vec![ChatEvent::Error {
+                message: "denied".into()
+            }]
+        );
     }
 
     #[test]
