@@ -916,6 +916,11 @@ body:not(.collapsed) #vcBub, body:not(.collapsed) #vcRip { display: none; }
 .tk[data-st="pause"] .bar i { animation-play-state: paused; }
 /* 计划卡、预算卡在跑时不再显示空的打字光标（原型没有） */
 .x-plan ~ .txt.cursor:empty, .x-ap ~ .txt.cursor:empty { display: none; }
+/* 预算卡在普通块流里，不在原型的 .x-msgs 里。前面有内容才补 10 − 4px，跳过空光标。 */
+.m.ai > .txt.cursor:empty:has(+ .x-budget) { display: none; }
+.m.ai > .x-budget { margin-top: 0; }
+.m.ai > :not([hidden], .txt:empty) ~ .x-budget { margin-top: 6px; }
+.m.ai > .x-budget > .x-aph { margin-bottom: 0; }
 
 /* 任务页分组 + 定时任务（B5，照原型 .x-hg / .x-rt / .x-rd） */
 #tasks .hg { flex: none; margin: 10px 8px 4px; font: var(--type-caption); color: rgba(255, 255, 255, 0.6); }

@@ -103,7 +103,7 @@ export function budgetCard(el, ev, task, onDecision) {
   renderTasks();
   const tok = ev.kind === "tokens";
   const c = document.createElement("div");
-  c.className = "x-ap";
+  c.className = "x-ap x-budget";
   c.setAttribute("role", "group");
   c.setAttribute("aria-label", "预算已用完");
   c.innerHTML = `<p class="x-aph"><span class="x-risk">预算</span>${tok ? "单个任务上限" : "最多步数"}</p><p class="x-apd"></p><div class="x-apb"><button type="button" class="x-sb x-pri"></button><button type="button" class="x-sb">停止</button></div>`;
