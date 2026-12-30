@@ -589,6 +589,10 @@ body:not(.collapsed) #peek { display: none; }
   html:not(.calm) #card > header, html:not(.calm) #vChat { transition: opacity .15s; }
   html:not(.calm) #card.hist > header, html:not(.calm) #card.hist #vChat { transition: opacity .15s, visibility 0s .15s; }
 }
+@media (prefers-reduced-motion: reduce) {
+  /* 进退两向都立即落定：全局的 0.01ms 仍会让可见性晚一帧。 */
+  #vHist, #card > header, #card > #vChat, #card > .ctab { transition-property: none; }
+}
 /* 共用的按钮换栏后仍给原栏留出高度，退出时历史标题也不横跳。 */
 #card.hist > header, #card #vHist header { min-height: 47px; }
 body.stage #card.hist > header, body.stage #card #vHist header { min-height: 49px; }
