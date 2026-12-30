@@ -93,6 +93,7 @@
       "allow": [
         "打开"
       ],
+      "approval": "",
       "date": "",
       "every": "workday",
       "id": "r1",
@@ -102,6 +103,7 @@
       "on": true,
       "prompt": "总结今天的新闻",
       "runs": [],
+      "scope": "",
       "time": "08:30",
       "weekday": 1
     }
