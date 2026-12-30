@@ -105,11 +105,14 @@ async def test_window(orb_page_72):
     check(g["barW"] == 288, f"展开后胶囊照原型 288 长，不跟窗口宽 {g['barW']}")
     # 卡片照原型随内容长高（最矮 160，最高 480）；窗口按最高留好，上面多出来的透明部分不接鼠标
     check(g["cardW"] == 340 and 160 <= g["cardH"] <= 480, f"卡片照原型 340 宽、高度随内容 {g['cardW']}×{g['cardH']}")
-    check(g["max"] == 480 and g["size"] == {"w": 364, "h": 585}, f"上方空间够：窗口按卡片最高 480 留好 {g['max']} {g['size']}")
-    check(g["region"] == {"top": max(0, g["cardTop"] - 12), "bottom": 585}, f"只有卡片和胶囊那一段接鼠标 {g['region']} 卡片顶 {g['cardTop']}")
+    # 原型 placeChat 上开 capTop - 12：窗口边到球心 + 半个胶囊 + 间距 + 卡片 + 顶部留白；底边锚定，底图按 2 倍截。
+    height = 96 // 2 + 74 // 2 + 12 + 480 + 12
+    top = 700 + 96 - height
+    check(g["max"] == 480 and g["size"] == {"w": 364, "h": height}, f"上方空间够：窗口按卡片最高 480 留好 {g['max']} {g['size']}")
+    check(g["region"] == {"top": max(0, g["cardTop"] - 12), "bottom": height}, f"只有卡片和胶囊那一段接鼠标 {g['region']} 卡片顶 {g['cardTop']}")
     check("flip-y" in g["cls"] and g["cardBottom"] <= g["barTop"], "上方放得下时卡片在胶囊上方")
-    check(g["pos"] == {"x": 274, "y": 211}, f"卡片在上方时小球留在原地（窗口往上长；胶囊照原型 74 高，比小球多出的 1 让给卡片） {g['pos']}")
-    check(g["glassy"] and g["args"]["w"] == 728 and g["args"]["h"] == 1170 and g["args"]["y"] == 422, f"展开前截下窗口后面的桌面当毛玻璃底 {g['args']}")
+    check(g["pos"] == {"x": 274, "y": top}, f"卡片在上方时小球留在原地（窗口往上长；胶囊照原型 74 高，比小球多出的 1 让给卡片） {g['pos']}")
+    check(g["glassy"] and g["args"]["w"] == 728 and g["args"]["h"] == 2 * height and g["args"]["y"] == 2 * top, f"展开前截下窗口后面的桌面当毛玻璃底 {g['args']}")
     await shot("12_capsule_glass")
     await pg.evaluate("__mock.backdrop = null")
     await pg.click("#orb"); await pg.wait_for_timeout(1200)  # 卡片上不再有 ×（照原型），点小球收起（倒放 600ms + 卡片收回）

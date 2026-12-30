@@ -67,8 +67,8 @@ export function initState() {
   CAP_H = 74; // 照原型胶囊 288×74，不随小球大小变（= style.css 的 --caph）
   OVER = (CARD_W - CAP_W) / 2;
   BIG_W = CARD_W + PAD * 2;
-  // 留白 + 小球那一条 + 胶囊比小球多出的那半截（卡片从胶囊边算，见 style.css 的 #card margin）+ 间距 + 卡片
-  bigH = (c = CARD_H) => PAD * 2 + (mutable.SMALL - PAD * 2) + (CAP_H - (mutable.SMALL - PAD * 2)) / 2 + 8 + c;
+  // 从窗口外沿到球心，再到胶囊边。原型 placeChat：上开 capTop - 12，下开 capBot + 8（同 #app gap）。
+  bigH = (c = CARD_H, flipY = false) => mutable.SMALL / 2 + CAP_H / 2 + (flipY ? 12 : 8) + c + PAD;
   S = {
     open: false,
     card: false, // 展开时对话卡片在不在（照原型：点小球只开胶囊，有内容才出卡片，见 window.js 的 showCard）

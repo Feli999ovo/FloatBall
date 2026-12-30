@@ -377,9 +377,9 @@ export function stageCard(p) {
   const above = anchor.y + side - v.y,
     below = v.y + v.h - anchor.y;
   const flipX = flipOf(anchor, v),
-    flipY = above >= bigH(CARD_H) + 4 || above > below;
-  S.cardMax = Math.min(CARD_MAX, Math.max(1, Math.floor((flipY ? above : below) - bigH(0) - 4)));
-  const h = bigH(S.cardMax),
+    flipY = above >= bigH(CARD_H, true) + 4 || above > below;
+  S.cardMax = Math.min(CARD_MAX, Math.max(1, Math.floor((flipY ? above : below) - bigH(0, flipY) - 4)));
+  const h = bigH(S.cardMax, flipY),
     y = flipY ? anchor.y + side - h : anchor.y;
   const bx = flipX ? anchor.x + side - CAP_W - PAD : anchor.x + PAD;
   const x = Math.min(v.x + v.w - BIG_W, Math.max(v.x, bx - OVER - PAD));
@@ -647,9 +647,9 @@ async function expandNow(view, from) {
     // 窗口往上长时 Windows 上有一两帧画的是旧版面，边回答边改窗口大小胶囊会跟着抖
     const above = S.anchor.y + mutable.SMALL - a.y - 4,
       below = a.y + a.h - S.anchor.y - 4;
-    const flipY = above >= bigH(CARD_H) || above > below;
-    S.cardMax = Math.min(CARD_MAX, Math.max(CARD_H, (flipY ? above : below) - bigH(0)));
-    const h = bigH(S.cardMax);
+    const flipY = above >= bigH(CARD_H, true) || above > below;
+    S.cardMax = Math.min(CARD_MAX, Math.max(CARD_H, (flipY ? above : below) - bigH(0, flipY)));
+    const h = bigH(S.cardMax, flipY);
     let x = flipX ? S.anchor.x + mutable.SMALL + OVER - BIG_W : S.anchor.x - OVER;
     let y = flipY ? S.anchor.y + mutable.SMALL - h : S.anchor.y;
     x = Math.max(a.x + 4, Math.min(x, a.x + a.w - BIG_W - 4));

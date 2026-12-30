@@ -315,5 +315,7 @@ async def test_capsule_fixed_any_orb_size(morph_page, size):
     check(abs(size * 0.97 * g["sy"] - 74) < 0.1, f"球 {size}：拉伸末纵向压到胶囊高 74 sy={g['sy']:.3f}")
     gap = await pg.evaluate("""(() => { const c = document.querySelector('#bar .cap').getBoundingClientRect(), k = document.querySelector('#card').getBoundingClientRect();
         return k.top >= c.bottom ? k.top - c.bottom : c.top - k.bottom; })()""")
-    check(abs(gap - 8) < 0.6, f"[{mode}] 球 {size}：卡片离胶囊边 8 {gap}")
+    # 原型 placeChat：向上卡底为 capTop - 12，向下卡顶为 capBot + 8；均不随球径缩放。
+    expected = 12 if await pg.evaluate("document.body.classList.contains('flip-y')") else 8
+    check(abs(gap - expected) < 0.6, f"[{mode}] 球 {size}：卡片离胶囊边 {expected} {gap}")
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(1300)

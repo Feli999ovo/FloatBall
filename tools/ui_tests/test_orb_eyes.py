@@ -331,7 +331,8 @@ async def test_card_grows_with_content(orb_page_72):
     await pg.evaluate("async () => { newChat(); await expand('chat'); }")
     await pg.wait_for_timeout(600)
     g0 = await pg.evaluate(GROW)
-    check(g0["flip"] and g0["max"] == 480 and g0["win"] == 585, f"窗口按卡片最高 480 留好（胶囊照原型 74 高，比小球多 1） {g0}")
+    # 原型 placeChat 上开 capTop - 12：窗口边到球心 + 半个胶囊 + 间距 + 卡片 + 顶部留白。
+    check(g0["flip"] and g0["max"] == 480 and g0["win"] == 96 // 2 + 74 // 2 + 12 + 480 + 12, f"窗口按卡片最高 480 留好（胶囊照原型 74 高，比小球多 1） {g0}")
     check(160 <= g0["h"] < 300 and g0["h"] == g0["need"], f"空白页：卡片按欢迎语的高度 {g0}")
     check(g0["region"] == {"top": g0["top"] - 12, "bottom": g0["win"]}, f"卡片上面透明的那一截不接鼠标 {g0}")
 

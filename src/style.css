@@ -39,7 +39,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 /* overflow: clip：#app 是 absolute、body 是 static，它的包含块是视口而不是 body，body 上的 clip 管不到它；
    小球的贴边溢光比窗口底边多出约 4px，视口就能被点击 / 聚焦悄悄滚 4px，收起后小球整个往上偏 */
 #app { position: absolute; inset: 0; overflow: clip; padding: var(--pad); display: flex; flex-direction: column; gap: 8px; }
-body.flip-y #app { flex-direction: column-reverse; }
+body.flip-y #app { flex-direction: column-reverse; gap: 12px; }
 /* 小球点开后原地拉长成胶囊（和设计稿一样）。小球在屏幕右半边时胶囊往左长，小球留在右端不动。 */
 #bar { position: relative; display: flex; align-items: center; width: 100%; height: var(--orb); flex: none; align-self: flex-start;
   transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1); }
@@ -422,7 +422,7 @@ body:not(.collapsed) #capsule { opacity: 1; transform: none; transition: opacity
   /* 照原型 .x-chat：从胶囊那一侧裁切着长出来（0.38s 带过冲），收起时反着裁回去。展开后裁切框比卡片大一圈，不裁阴影和下拉菜单 */
   opacity: 0; visibility: hidden; clip-path: inset(0 0 70% 0 round 22px);
   transition: clip-path 0.38s cubic-bezier(0.5, 0, 0.75, 0), opacity 0.3s ease-in, visibility 0s 0.38s; }
-/* 卡片和胶囊（不是 #bar）之间照旧 8：胶囊比小球高 / 矮多少，卡片就让开 / 靠近一半 */
+/* 卡片与胶囊（不是 #bar）之间照原型下开 8、上开 12（见 bigH）：胶囊比小球高 / 矮多少，卡片就让开 / 靠近一半 */
 #card { margin-top: calc((var(--caph) - var(--orb)) / 2); }
 body.flip-y #card { margin: 0 0 calc((var(--caph) - var(--orb)) / 2); clip-path: inset(70% 0 0 0 round 22px); }
 /* 毛玻璃：程序在展开前截下卡片后面那块桌面、模糊后传过来（见 app.js 的 grabBackdrop），垫在一层墨色下面。拿不到时就是上面不透明的底。 */
