@@ -330,8 +330,11 @@ async def s32(r):
 
 async def prep_s33(r):
     await r.click(BX, BY); await r.sleep(1400)
-    box = r.page.locator("#ask")
-    await box.click(timeout=3000)
+    # 原型 expand() 在 750ms 后自然聚焦；胶囊持续形变，不能等 #ask 的位置静止。
+    box = r.page.locator("#orb.open #ask")
+    await expect(box).to_be_visible()
+    await expect(box).to_be_focused()
+    await expect(box).to_have_value("")
     return box
 
 
@@ -347,7 +350,16 @@ async def s33(r):
     await expect(r.page.locator("#slash")).to_be_hidden()
     await expect(r.target).to_have_value("")
     await r.sleep(450); r.mark("pill")
-    r.mark("remove_skill"); await remove.click(timeout=2000)
+    # × 也随胶囊运动。像 s29 那样核对实测中心的命中，再用鼠标按下、松手。
+    box = await remove.bounding_box(timeout=2000)
+    if not box:
+        raise RuntimeError("没有可见的周报写法移除按钮")
+    x, y = round(box["x"] + box["width"] / 2), round(box["y"] + box["height"] / 2)
+    await r.move(x, y); await r.sleep(120)
+    if not await remove.evaluate("(b, [x, y]) => !b.disabled && b.contains(document.elementFromPoint(x, y))", [x, y]):
+        raise RuntimeError(f"移除技能落点 ({x},{y}) 未命中周报写法的 ×")
+    await r.page.mouse.down(); await r.sleep(90)
+    r.mark("remove_skill"); await r.page.mouse.up()
     await expect(r.page.locator(".x-skpill")).to_be_hidden()
     await expect(r.target).to_have_attribute("aria-label", "输入问题")
     await r.sleep(450); r.mark("removed")
@@ -484,8 +496,9 @@ async def record(out, only, url):
                     if key in D1_PREP:
                         await page.wait_for_function("document.querySelector('#wall').naturalWidth > 0", timeout=5000)
                     target = await asyncio.wait_for(prep(run), 30)
-                    await target.scroll_into_view_if_needed(timeout=5000)
-                    await target.hover(timeout=5000)
+                    if key != "s33":  # s33 从自然聚焦的输入框直接按 /，不滚动或悬停胶囊
+                        await target.scroll_into_view_if_needed(timeout=5000)
+                        await target.hover(timeout=5000)
                     run.target = target
                 except Exception as e:
                     err = f"准备实际入口失败：{type(e).__name__} {e}"[:300]
