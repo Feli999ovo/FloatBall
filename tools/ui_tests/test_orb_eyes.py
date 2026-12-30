@@ -195,9 +195,9 @@ async def test_sleep_looks_like_prototype(orb_page_72):
     check(float(g["arcOp"]) == 1 and g["svg"] == "none", f"换成闭眼弧线 {g}")
     check(g["border"] == "3px" and g["scale"] == "0.9" and g["radius"] == "50%" and "inset(50%" in g["clip"],
           f"弧线 = 圆环只留下半（向下弯），原型 3px × .9 = 2.7px 粗 {g}")
-    # 原型 .x-arc 10×10 + 3px 边（content-box）、left 21 / 43、睡觉 top 22（80 单位的脸）→ 72 单位 ×0.9：外径 14.4，左上 (18.9, 19.8) / (38.7, 19.8)；
-    # 球在窗口 (12,12)、脸 72 单位 = 72 像素；球的漂浮、睡觉下沉、呼吸缩放都在，留 7px 余量，只比左右
-    check(abs(g["l"][2] - 14.4 * 0.99) < 0.6 and abs(g["l"][1] - g["r"][1]) < 0.01 and abs((g["r"][0] - g["l"][0]) - 19.8 * 0.99) < 0.6,
+    # design-reference/index.html:13 引入 hark.css:94 的全局 border-box；:203–204、261 的 .x-arc 外径 10px 已含 3px 边框。
+    # 旧期望误按 content-box 算成 16px。80 → 72 单位乘 0.9，左右间距 (43 − 21) × 0.9，再计入睡眠呼吸缩放。
+    check(abs(g["l"][2] - 10 * 0.9 * 0.99) < 0.6 and abs(g["l"][1] - g["r"][1]) < 0.01 and abs((g["r"][0] - g["l"][0]) - 19.8 * 0.99) < 0.6,
           f"两道弧线一样高，间距照原型 {g['l']} {g['r']}")
     check(abs(float(g["face"]) - 0.6) < 0.01, f"脸变淡到 .6 {g['face']}")
     check(g["glass"] == "brightness(0.55)" and abs(float(g["lens"]) - 0.5) < 0.01, f"玻璃压暗到 .55、折射层 .5 {g}")
@@ -210,6 +210,18 @@ async def test_sleep_looks_like_prototype(orb_page_72):
     await pg.wait_for_timeout(700)
     g = await pg.evaluate(SLEEP)
     check(float(g["eye"]) > 0.95 and float(g["arcOp"]) < 0.05 and g["glass"] == "none", f"醒来恢复 {g}")
+    check(not errs, f"没有前端报错 {errs}")
+
+
+async def test_sleep_arc_size_default_96(orb_page):
+    """默认 96px 球：原型 80 单位的脸放大到 1.2 倍，裁去上半圆前两眼外径均为 12px（另计呼吸）。"""
+    pg, _, errs = orb_page
+    await pg.evaluate("mood('sleep')")
+    await pg.wait_for_timeout(900)
+    g = await pg.evaluate(SLEEP)
+    check(float(g["arcOp"]) == 1 and "inset(50%" in g["clip"], f"睡眠显示下半圆 {g}")
+    for side in ("l", "r"):
+        check(all(abs(size - 10 * 1.2 * 0.99) < 0.6 for size in g[side][2:]), f"默认球睡眠弧眼外径 {side}: {g[side]}")
     check(not errs, f"没有前端报错 {errs}")
 
 

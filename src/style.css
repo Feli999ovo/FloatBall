@@ -187,7 +187,7 @@ body:not(.collapsed) .halo { opacity: 0.45; }
 @keyframes pfill { to { width: 100%; } }
 @keyframes shim { to { transform: translateX(260%); } }
 /* 弧线眼（照原型 .x-arc）：平时是 3px 粗的圆环只留上半（∩，形变时眯眼、吃完开心用），睡觉留下半（∪），「完成」换成 SVG 细弧 ^ ^。
-   原型没设 box-sizing，圆环外径 = 10 + 3×2。尺寸照抄原型 80 单位的值，再 scale(.9) 到 72 单位（从左上角缩，left/top 已是 ×0.9 的值）：
+   平时沿用 content-box，睡眠按原型 hark.css 的全局 border-box（10px 外径已含 3px 边框）。从左上角 scale(.9) 到 72 单位，left/top 已乘 0.9：
    边框写 2.7px 会被浏览器取整成 2px，先画 3px 再缩才是 2.7 */
 .arc { box-sizing: content-box; left: 18.9px; top: 27px; width: 10px; height: 10px; border: 3px solid var(--c); border-radius: 50%; scale: 0.9; transform-origin: 0 0;
   filter: drop-shadow(0 0 4px var(--eye-glow)); opacity: 0; clip-path: inset(0 0 50% 0); }
@@ -348,7 +348,7 @@ body.collapsed:not(.feeding) #orb.s-feed .float::before, body.collapsed:not(.fee
 body.collapsed:not(.feeding) #orb.s-feed:not(.docked) .float { clip-path: inset(-20% -20% -20% -20% round 0); }
 /* 睡觉（照原型 .s-sleep）：眼睛收起，换成两道闭眼弧（圆环只留下半，比平时的弧高 7.2）；脸降到 .6，玻璃图压暗到 .55、折射层降到一半，
    球往下沉 8px（96 像素球，按 --orb 等比）慢慢呼吸，两眼之间冒小气泡 */
-.s-sleep .arc { top: 19.8px; clip-path: inset(50% 0 0 0); }
+.s-sleep .arc { box-sizing: border-box; top: 19.8px; clip-path: inset(50% 0 0 0); }
 .s-sleep .face { opacity: 0.6; }
 #orb .glass { transition: opacity 0.15s 0.22s, filter 0.5s; }
 .s-sleep .glass { filter: brightness(0.55); }
