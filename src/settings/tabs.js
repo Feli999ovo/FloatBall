@@ -1,4 +1,5 @@
 import { renderAgents } from "./agents.js";
+import { syncAutostart } from "./appearance.js";
 import { lookupCaps } from "./capabilities.js";
 import { renderGeneral } from "./general.js";
 import { openForm, renderLib, syncProv } from "./models.js";
@@ -20,6 +21,7 @@ export function showTab(t) {
   if (k === "agents") renderAgents();
   if (k === "perm") renderPerm();
   if (t === "add") openForm();
+  if (k === "look") syncAutostart();
   if (k === "keys") stopRec();
   if (k === "sel") selStatus();
   if (k === "gen") renderGeneral();
