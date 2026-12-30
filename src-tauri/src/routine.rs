@@ -197,10 +197,21 @@ pub fn next_due<Tz: TimeZone>(r: &Routine, now: &DateTime<Tz>) -> Option<DateTim
                 .find(|c| c > now);
         }
         "once" => return once_at(r, &tz).filter(|c| c > now && c.timestamp() > r.last),
+        "day" | "week" => {
+            // 按本地日期找下一个钟点，和 prev_due 共用 at；跨夏令时的一天不一定是 24 小时。
+            let time = hm(&r.time);
+            let weekly = r.every == "week";
+            let weekday = u32::from(r.weekday % 7);
+            return (0..=7)
+                .filter_map(|k| now.date_naive().checked_add_signed(Duration::days(k)))
+                .filter(|d| !weekly || d.weekday().num_days_from_sunday() == weekday)
+                .filter_map(|d| at(&tz, d, time))
+                .find(|c| c > now);
+        }
         _ => {}
     }
     let period = period(r);
-    // 从「最近一次」往后加一个周期；夏令时那天差一小时不要紧，再往后找一次
+    // 每小时计划仍从「最近一次」往后加一个周期。
     let p = prev_due(r, now)?;
     let mut n = p + period;
     if n <= *now {
@@ -286,6 +297,114 @@ mod tests {
             every: "day".into(),
             time: time.into(),
             ..Routine::default()
+        }
+    }
+
+    mod calendar {
+        use super::*;
+        use chrono::{LocalResult, NaiveDateTime};
+
+        // 合成时区：2026 年两个周日，3 月 8 日 02:00 跳到 03:00，11 月 1 日 02:00 回到 01:00。
+        #[derive(Clone, Copy, Debug)]
+        struct Dst;
+
+        fn wall(month: u32, day: u32, hour: u32, minute: u32) -> NaiveDateTime {
+            NaiveDate::from_ymd_opt(2026, month, day)
+                .unwrap()
+                .and_hms_opt(hour, minute, 0)
+                .unwrap()
+        }
+
+        fn local(month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Dst> {
+            Dst.from_local_datetime(&wall(month, day, hour, minute))
+                .unwrap()
+        }
+
+        impl TimeZone for Dst {
+            type Offset = FixedOffset;
+
+            fn from_offset(_: &FixedOffset) -> Self {
+                Self
+            }
+
+            fn offset_from_local_date(&self, date: &NaiveDate) -> LocalResult<FixedOffset> {
+                self.offset_from_local_datetime(&date.and_time(NaiveTime::MIN))
+            }
+
+            fn offset_from_utc_date(&self, date: &NaiveDate) -> FixedOffset {
+                self.offset_from_utc_datetime(&date.and_time(NaiveTime::MIN))
+            }
+
+            fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+                let summer = (wall(3, 8, 2, 0)..wall(11, 1, 1, 0)).contains(utc);
+                FixedOffset::east_opt(if summer { 3600 } else { 0 }).unwrap()
+            }
+
+            fn offset_from_local_datetime(&self, dt: &NaiveDateTime) -> LocalResult<FixedOffset> {
+                let winter = FixedOffset::east_opt(0).unwrap();
+                let summer = FixedOffset::east_opt(3600).unwrap();
+                if (wall(3, 8, 2, 0)..wall(3, 8, 3, 0)).contains(dt) {
+                    LocalResult::None
+                } else if (wall(11, 1, 1, 0)..wall(11, 1, 2, 0)).contains(dt) {
+                    LocalResult::Ambiguous(summer, winter)
+                } else if (wall(3, 8, 3, 0)..wall(11, 1, 1, 0)).contains(dt) {
+                    LocalResult::Single(summer)
+                } else {
+                    LocalResult::Single(winter)
+                }
+            }
+        }
+
+        fn daily_and_sunday(time: &str) -> [Routine; 2] {
+            [
+                day(time),
+                Routine {
+                    every: "week".into(),
+                    weekday: 0,
+                    ..day(time)
+                },
+            ]
+        }
+
+        #[test]
+        fn fall_back_keeps_nine_and_does_not_extend_catch_up() {
+            let at_nine = local(11, 1, 9, 0);
+            for r in daily_and_sunday("09:00") {
+                let before = local(11, 1, 7, 30);
+                assert_eq!(next_due(&r, &before), Some(at_nine));
+                assert!(due(&r, &before).is_some());
+                // 上一次已满 24 或 168 小时，不再补跑；今天仍要等到 09:00。
+                assert_eq!(due(&r, &local(11, 1, 8, 0)), None);
+                assert_eq!(due(&r, &at_nine), Some(at_nine.timestamp()));
+                let next_day = if r.every == "week" { 8 } else { 2 };
+                assert_eq!(next_due(&r, &at_nine), Some(local(11, next_day, 9, 0)));
+            }
+        }
+
+        #[test]
+        fn spring_gap_uses_the_same_shift_as_due() {
+            let shifted = local(3, 8, 3, 30);
+            for r in daily_and_sunday("02:30") {
+                assert_eq!(next_due(&r, &local(3, 8, 3, 0)), Some(shifted));
+                assert_eq!(due(&r, &shifted), Some(shifted.timestamp()));
+                let next_day = if r.every == "week" { 15 } else { 9 };
+                assert_eq!(next_due(&r, &shifted), Some(local(3, next_day, 2, 30)));
+            }
+        }
+
+        #[test]
+        fn repeated_time_only_counts_the_first_occurrence() {
+            let repeated = Dst.from_local_datetime(&wall(11, 1, 1, 30));
+            let first = repeated.earliest().unwrap();
+            let second = repeated.latest().unwrap();
+            assert!(first < second);
+            for mut r in daily_and_sunday("01:30") {
+                assert_eq!(next_due(&r, &local(11, 1, 0, 30)), Some(first));
+                assert!(mark_due(&mut r, &first));
+                assert_eq!(due(&r, &second), None);
+                let next_day = if r.every == "week" { 8 } else { 2 };
+                assert_eq!(next_due(&r, &first), Some(local(11, next_day, 1, 30)));
+            }
         }
     }
 
