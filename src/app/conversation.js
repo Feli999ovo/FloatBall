@@ -10,7 +10,9 @@ import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
 import { expand, focusAsk } from "./window.js";
 
-export let convs, liveById, ASK_PH, TMP_PH, PLAN_PH, planToggle, askHistory, tmpQ, tmpOk, tmpNo, tmpTarget, unseen;
+export const ASK_PH = "有什么可以帮你？";
+export let convs, liveById, TMP_PH, PLAN_PH, askHistory, tmpQ, tmpOk, tmpNo, tmpTarget, unseen;
+let execToggle;
 
 export function updateEmpty() {
   $("#empty").hidden = msgsEl.children.length > 0;
@@ -91,8 +93,7 @@ export function syncTmp() {
   b.setAttribute("aria-checked", c.tmp);
   b.disabled = c.tmpChanging || (c.busy && !c.tmp);
   $("#planBanner").hidden = !c.plan || $("#vChat").hidden;
-  planToggle.textContent = c.plan ? "只规划" : "执行";
-  planToggle.setAttribute("aria-pressed", c.plan);
+  execToggle.setAttribute("aria-pressed", !c.plan);
   const ph = c.plan ? PLAN_PH : c.tmp ? TMP_PH : ASK_PH;
   if ([ASK_PH, TMP_PH, PLAN_PH].includes(ask.placeholder) && ask.placeholder !== ph) ask.placeholder = ph;
 }
@@ -310,15 +311,14 @@ export function initConversation() {
   // 有请求在跑的对话（跑完就删掉）
   liveById = new Map();
   S.conv = Conv(null);
-  // 提示都要在一行内放得下：胶囊里放了「执行 / 只规划」后输入框只剩约 98–109px（test_chat 里有检查）
-  ASK_PH = "问点什么";
   TMP_PH = "临时对话…";
   PLAN_PH = "先出方案…";
-  planToggle = $("#planToggle");
-  planToggle.onclick = () => {
+  execToggle = $("#execToggle");
+  execToggle.onclick = (e) => {
     S.conv.plan = !S.conv.plan;
     syncTmp();
-    ask.focus();
+    // 鼠标点完继续输入；键盘激活保留焦点，便于获知新状态或再次切换。
+    if (e.detail) ask.focus();
   };
   askHistory = [];
   mutable.historyDraft = "";

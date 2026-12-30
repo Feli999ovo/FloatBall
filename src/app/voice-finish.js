@@ -1,4 +1,4 @@
-import { scrollEnd } from "./conversation.js";
+import { ASK_PH, scrollEnd } from "./conversation.js";
 import { autosize } from "./input.js";
 import { mood } from "./orb.js";
 import { showPeek } from "./peek.js";
@@ -92,7 +92,7 @@ export async function vcDictStop(thenSend) {
     err = String(e);
   }
   vcMic.classList.remove("vc-busy");
-  ask.placeholder = vcAsk0 || "问点什么";
+  ask.placeholder = vcAsk0 || ASK_PH;
   if (mutable.vc === me) mutable.vc = null;
   if (err) {
     toastErr(err);

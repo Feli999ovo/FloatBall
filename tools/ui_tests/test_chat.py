@@ -1,4 +1,62 @@
-from ui_support import check, OUT
+from ui_support import check, enable_model, OUT
+
+
+async def test_capsule_execution_mode(orb_page):
+    pg, shot, errors = orb_page
+    await pg.emulate_media(reduced_motion="reduce")
+    await enable_model(pg)
+    await pg.evaluate("expand()")
+    await pg.wait_for_function("""() => {
+        const form = getComputedStyle(document.querySelector('#capsule'));
+        return S.open && !morphing && form.opacity === '1' && form.transform === 'none';
+    }""")
+    await pg.focus("#ask")
+    assert await pg.evaluate("document.activeElement === ask")
+    toggle = pg.get_by_role("button", name="执行模式", exact=True)
+    assert await toggle.get_attribute("title") == "执行模式：可改文件、运行命令"
+    assert await toggle.get_attribute("aria-pressed") == "true"
+    assert (await pg.text_content("#capsule")).strip() == ""
+    assert await pg.get_attribute("#ask", "placeholder") == "有什么可以帮你？"
+    for width in (364, 288, 264):
+        await pg.set_viewport_size({"width": width, "height": pg.viewport_size["height"]})
+        await pg.wait_for_function("w => document.querySelector('#bar').offsetWidth === w", arg=min(288, width - 24))
+        # #bar 宽度更新后，留一轮渲染让输入框的容器查询同步到新宽度。
+        await pg.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        layout, fit_details = await toggle.evaluate("""button => {
+            const box = el => el.getBoundingClientRect();
+            const a = document.querySelector('#ask'), mic = box(document.querySelector('#vcMic'));
+            const cap = box(document.querySelector('#bar .cap')), mode = box(button), icon = box(button.querySelector('svg'));
+            const ctx = document.createElement('canvas').getContext('2d');
+            ctx.font = getComputedStyle(a).font;
+            const layout = {cap: [cap.width, cap.height], size: [mode.width, mode.height, icon.width, icon.height],
+                inside: cap.left >= 0 && cap.right <= innerWidth && box(a).right <= mic.left &&
+                    mic.right <= mode.left && mode.right <= cap.right,
+                fits: ctx.measureText(a.placeholder).width <= a.clientWidth - 6 && a.scrollHeight <= a.clientHeight};
+            const placeholderWidth = ctx.measureText(a.placeholder).width;
+            return [layout, {viewportWidth: innerWidth, font: getComputedStyle(a).font, canvasFont: ctx.font,
+                placeholderWidth, clientWidth: a.clientWidth, scrollHeight: a.scrollHeight, clientHeight: a.clientHeight,
+                widthFits: placeholderWidth <= a.clientWidth - 6, heightFits: a.scrollHeight <= a.clientHeight}];
+        }""")
+        expected = {"cap": [min(288, width - 24), 74], "size": [24, 24, 24, 24], "inside": True, "fits": True}
+        extra = f"；占位测量 {fit_details}" if layout != expected else ""
+        check(layout == expected, f"窗口 {width}：占位完整单行，右侧麦克风和执行钮不重叠 {layout}{extra}")
+        if width == 364:
+            await shot("b1_1_capsule_288x74")
+
+    fill = "button => getComputedStyle(button.querySelector('rect')).fill"
+    assert await toggle.evaluate(fill) == "rgb(23, 20, 42)"
+    await pg.press("#ask", "Tab")
+    await pg.keyboard.press("Tab")
+    assert await toggle.evaluate("b => document.activeElement === b")
+    await pg.keyboard.press("Space")
+    assert await toggle.get_attribute("aria-pressed") == "false"
+    assert await toggle.evaluate(fill) == "none"
+    assert await pg.get_attribute("#ask", "placeholder") == "先出方案…"
+    await pg.keyboard.press("Enter")
+    assert await toggle.get_attribute("aria-pressed") == "true"
+    assert await pg.get_attribute("#ask", "placeholder") == "有什么可以帮你？"
+    assert await pg.evaluate("S.open && !S.conv.plan && !__mock.calls.includes('chat')")
+    assert not errors
 
 
 async def test_chat(orb_page):
@@ -305,7 +363,7 @@ async def test_chat(orb_page):
     check(isinstance(c, list) and c[1]["type"] == "image_url", "截图以 image_url 发给模型")
     check(await pg.locator(".m.user img").count() == 1 and await pg.locator(".m.user.stage").count() == 0, "对话里显示截图（小卡换成带问题的消息）")
     check("这张图里是什么" in await pg.inner_text(".m.user:has(.x-grab-q) .x-grab-qt"), "问题写在截图小卡下面")
-    check(await pg.get_attribute("#ask", "placeholder") == "问点什么", "发出后提示恢复默认")
+    check(await pg.get_attribute("#ask", "placeholder") == "有什么可以帮你？", "发出后提示恢复默认")
     await pg.wait_for_timeout(1500)
 
     # 8 拖文件
@@ -323,11 +381,11 @@ async def test_chat(orb_page):
     check("notes.md" in await pg.inner_text("#attach"), "文件出现在附件")
     await pg.click("#attach .chip button")
     check(await pg.locator("#attach .chip").count() == 0, "移除附件")
-    check(await pg.get_attribute("#ask", "placeholder") == "问点什么", "移除文件后恢复默认提示")
-    # 所有提示都要在一行内放得下：胶囊里放了「执行 / 只规划」后输入框很窄，放不下会折行、被切掉一半
+    check(await pg.get_attribute("#ask", "placeholder") == "有什么可以帮你？", "移除文件后恢复默认提示")
+    # 胶囊右侧有两个按钮，输入提示仍要在一行内放得下。
     fits = await pg.evaluate("""(() => { const a = document.querySelector('#ask'), c = document.createElement('canvas').getContext('2d');
       c.font = getComputedStyle(a).font; const w = a.clientWidth;
-      return ['问点什么', '临时对话…', '先出方案…', '拿它做什么？', '在听…', '识别中…'].filter((t) => c.measureText(t).width > w - 6); })()""")
+      return ['有什么可以帮你？', '问点什么', '临时对话…', '先出方案…', '拿它做什么？', '在听…', '识别中…'].filter((t) => c.measureText(t).width > w - 6); })()""")
     check(fits == [], f"输入框的提示都在一行内放得下 {fits}")
 
     await pg.evaluate("__mock.fileError = {kind:'permission', message:'文件读取权限不足'}; __mock.drop({payload:{type:'drop', paths:['notes.md']}})")
