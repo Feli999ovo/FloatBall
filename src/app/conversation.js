@@ -44,6 +44,8 @@ export function Conv(id, title) {
     id,
     title: title || "新对话",
     msgs: [],
+    // 按消息对象关联原始摘要，不把本地字段带入发给模型的 msgs。
+    attachmentSummaries: new WeakMap(),
     skillSource: null, // 最近一条可存为技能的回复；排队、出错或停止不会覆盖它
     draft: "",
     attach: [], // 未发送附件 {kind: 'image' | 'file', url | name, text}
@@ -123,6 +125,18 @@ export function askTmp(on) {
   tmpOk.focus({ preventScroll: true });
 }
 
+function historyContent(c, message) {
+  const summary = c.attachmentSummaries.get(message);
+  if (summary !== undefined) return summary;
+  // 已加载的历史和纯文本原样保留；没有摘要的旧图片消息仅保留图片数量和文字。
+  const { content } = message;
+  if (typeof content === "string") return content;
+  return historyText(
+    content[0].text,
+    content.slice(1).map(() => ({ kind: "image" })),
+  );
+}
+
 export async function setTmp(c, on) {
   if (c.tmpChanging || c.tmp === on) return;
   if (on && c.busy) {
@@ -147,18 +161,7 @@ export async function setTmp(c, on) {
       c.tmp = false;
       await Promise.all(
         c.msgs.map((m, i) =>
-          saveMsg(
-            c,
-            m.role,
-            typeof m.content === "string"
-              ? m.content
-              : historyText(
-                  m.content[0].text,
-                  m.content.slice(1).map(() => ({ kind: "image" })),
-                ),
-            null,
-            i === 0 && m.role === "user" ? c.title : null,
-          ),
+          saveMsg(c, m.role, historyContent(c, m), null, i === 0 && m.role === "user" ? c.title : null),
         ),
       );
     }
