@@ -193,8 +193,8 @@ mod tests {
             let pixels = paint(96, 96, fade, eyes, arcs).unwrap();
             assert_eq!(pixels.len(), 96 * 96 * 4);
             assert_eq!(&pixels[..4], &[0; 4]);
-            assert!(pixels.chunks_exact(4).any(|px| px[3] > 240));
-            for px in pixels.chunks_exact(4) {
+            assert!(pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 240));
+            for px in pixels.as_chunks::<4>().0 {
                 assert!(px[..3].iter().all(|c| *c <= px[3]));
             }
         }
