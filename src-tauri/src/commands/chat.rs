@@ -213,21 +213,36 @@ pub fn chat(
                 _ => None,
             };
         }
-        match r {
-            Ok(_) => {
-                let _ = on_event.send(ChatEvent::Usage { prompt, completion });
-                let _ = on_event.send(ChatEvent::Cost { amount: estimate });
-                let _ = on_event.send(ChatEvent::Done);
-            }
-            Err(message) => {
-                let _ = on_event.send(ChatEvent::Error { message });
-            }
-        }
+        finish_chat(r, review, prompt, completion, estimate, |ev| {
+            let _ = on_event.send(ev);
+        });
     });
     let mut chats = state.chats.lock().unwrap();
     chats.retain(|_, h| !h.inner().is_finished());
     chats.insert(id, task);
     Ok(())
+}
+
+fn finish_chat(
+    result: Result<String, String>,
+    review: bool,
+    prompt: u64,
+    completion: u64,
+    estimate: Option<f64>,
+    mut send: impl FnMut(ChatEvent),
+) {
+    match result {
+        Ok(text) => {
+            // 审查禁委派，按非主控运行，不会流式发送正文；只补发最终答案。
+            if review && !text.is_empty() {
+                send(ChatEvent::Delta { text });
+            }
+            send(ChatEvent::Usage { prompt, completion });
+            send(ChatEvent::Cost { amount: estimate });
+            send(ChatEvent::Done);
+        }
+        Err(message) => send(ChatEvent::Error { message }),
+    }
 }
 
 /// 确认卡片上的选择
@@ -320,6 +335,64 @@ pub fn cancel_chat(state: State<'_, AppState>, id: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_sends_the_final_answer_once_before_accounting_and_done() {
+        let answer = "审查结果：\n  请检查第二行。";
+        let mut events = Vec::new();
+        finish_chat(Ok(answer.into()), true, 17, 5, Some(0.25), |ev| {
+            events.push(ev)
+        });
+        assert_eq!(
+            events,
+            [
+                ChatEvent::Delta {
+                    text: answer.into(),
+                },
+                ChatEvent::Usage {
+                    prompt: 17,
+                    completion: 5,
+                },
+                ChatEvent::Cost { amount: Some(0.25) },
+                ChatEvent::Done,
+            ]
+        );
+    }
+
+    #[test]
+    fn streamed_lead_and_empty_review_do_not_append_a_delta() {
+        for (review, answer) in [(false, "已经流式发送"), (true, "")] {
+            let mut events = Vec::new();
+            finish_chat(Ok(answer.into()), review, 13, 2, None, |ev| events.push(ev));
+            assert_eq!(
+                events,
+                [
+                    ChatEvent::Usage {
+                        prompt: 13,
+                        completion: 2,
+                    },
+                    ChatEvent::Cost { amount: None },
+                    ChatEvent::Done,
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn failed_review_or_lead_only_sends_the_error() {
+        for review in [true, false] {
+            let mut events = Vec::new();
+            finish_chat(Err("失败".into()), review, 7, 1, Some(0.5), |ev| {
+                events.push(ev)
+            });
+            assert_eq!(
+                events,
+                [ChatEvent::Error {
+                    message: "失败".into(),
+                }]
+            );
+        }
+    }
 
     #[test]
     fn permission_settings_can_only_revoke_existing_grants() {
