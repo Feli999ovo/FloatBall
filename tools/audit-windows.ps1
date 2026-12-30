@@ -50,6 +50,15 @@ public static class W {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] public struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+  static extern uint GetLongPathNameW(string path, StringBuilder buffer, uint size);
+  // D1：TEMP 可能含 8.3 短目录名。只展开自己新建的目录，不对日志里的路径做文件操作。
+  public static string LongDirectory(string path) {
+    var buffer = new StringBuilder(32768);
+    uint n = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
+    if (n == 0 || n >= buffer.Capacity) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    return buffer.ToString();
+  }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
@@ -1228,6 +1237,20 @@ function D1History {
   Start-Sleep -Milliseconds 500
   M 'restored'
 }
+function D1CheckStartupLog([string]$text, [string[]]$allowed) {
+  # applog.rs 每行立即 flush。只认完整日志行；不靠目录尾缀或相同的 GUID 猜测。
+  $logDirs = [regex]::Match($text, '(?m) 数据目录 ([^\r\n]+)\r?\n')
+  $logCfg = [regex]::Match($text, '(?m) 配置目录 ([^\r\n]+)，划词 ([^\r\n]+)\r?\n')
+  if (-not $logDirs.Success) { return '日志尚无完整数据目录行' }
+  if (-not $logCfg.Success) { return '日志尚无完整配置目录/划词行' }
+  foreach ($entry in @($logDirs, $logCfg)) {
+    $actual = $entry.Groups[1].Value
+    if ($actual.StartsWith('\\?\')) { $actual = $actual.Substring(4) }
+    if ($actual -notin $allowed) { throw "启动目录不符：$($entry.Value.Trim())；预期 $($allowed -join ' / ')" }
+  }
+  if ($logCfg.Groups[2].Value -cne 'false') { throw '本次配置未关闭划词' }
+  if ($text -match '(?m) history db: ([^\r\n]+)') { throw "程序打开历史库失败：$($Matches[1])" }
+}
 function D1Audits {
   Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
   foreach ($run in @(
@@ -1250,15 +1273,31 @@ function D1Audits {
       Start-App; MoveTo 120 700
       # 冷启动时会先出现两个 16×16 辅助窗，Start-App 的 MainRect 不能代表 Tauri 已经完成 setup。
       $db = Join-Path $data 'history.db'
-      [void](D2Wait {
-        if ($script:proc.HasExited) { throw '便携程序在初始化时退出' }
-        $h = D2Window '悬浮球'
-        if ($h -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($h)) { return }
-        if (-not (Test-Path -LiteralPath $db -PathType Leaf) -or -not (Test-Path -LiteralPath $appLog -PathType Leaf)) { return }
-        $startup = ([string](Get-Content -LiteralPath $appLog -Raw -Encoding UTF8)).Replace('\\?\', '')
-        $expected = [regex]::Escape($data)
-        if ($startup -match "(?m) 数据目录 $expected\r?$" -and $startup -match "(?m) 配置目录 ${expected}，划词 false\r?$" -and (Get-Item -LiteralPath $db).Length -gt 0) { $h }
-      } '未看到同一进程的主窗、本次便携数据目录的历史库与对应的配置/数据目录日志' 15000)
+      $longData = [Audit.W]::LongDirectory($data)
+      $gate = @{ reason = '等待程序初始化' }
+      try {
+        $main = D2Wait {
+          if ($script:proc.HasExited) { throw "便携程序提前退出，exit=$($script:proc.ExitCode)" }
+          $gate.reason = '未创建本次便携日志'
+          if (-not [IO.File]::Exists($appLog)) { return }
+          $gate.reason = '正在核对便携启动日志'
+          $gate.reason = D1CheckStartupLog (Get-Content -LiteralPath $appLog -Raw -Encoding UTF8) @($data, $longData)
+          if ($gate.reason) { return }
+          $h = D2Window '悬浮球'
+          $gate.reason = "同 PID 主窗未就绪，HWND=$h"
+          if ($h -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($h)) { return }
+          # store.rs 在 setup 中启用 WAL，不能靠等首次对话或关闭连接触发 checkpoint。
+          $file = [IO.FileInfo]::new($db); $wal = [IO.FileInfo]::new("$db-wal")
+          $gate.reason = "主窗 HWND=$h 已可见，仍未创建本次 history.db"
+          if (-not $file.Exists) { return }
+          $gate.dbBytes = $file.Length
+          $gate.walBytes = if ($wal.Exists) { $wal.Length } else { 0 }
+          $gate.reason = "主窗 HWND=$h 已可见，history.db=$($gate.dbBytes) B，WAL=$($gate.walBytes) B，未见数据页"
+          # 只有 WAL 头（32 B）和帧头（24 B）还不够。
+          if ($gate.dbBytes -gt 0 -or $gate.walBytes -gt 56) { return $h }
+        } '便携启动超时' 15000
+      } catch { throw "D1 PID=$script:appPid，目录 $longData；$($_.Exception.Message)；$($gate.reason)" }
+      Note $run.id "便携启动核实 PID=$script:appPid HWND=$main，短路径展开=$($data -ne $longData)，history.db=$($gate.dbBytes) B，WAL=$($gate.walBytes) B"
       if ($run.id.StartsWith('s31')) {
         $inputWindow = D1Input 'd1 budget'
       } else {
