@@ -704,32 +704,87 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
 function M([string]$s) { $rec.Mark($s) }
 
 # s36 只在独立调度时录一次。Windows 默认小窗 120、悬停窗 200，二者都以球心为中心。
-function GrabRect([IntPtr]$hw) {
+# 只在首轮等待时允许空结果；固定身份后绝不按同名重选窗口。先验 PID，才读标题和矩形。
+function GrabRect([IntPtr]$hw, [switch]$Probing) {
+  if ($script:proc.HasExited -or $script:proc.Id -ne $script:appPid) { throw 's36 未验：本次启动的进程不可用' }
+  $owner = [uint32]0
+  $title = New-Object Text.StringBuilder 64
   $rect = New-Object Audit.W+RECT
-  if ($script:proc.HasExited -or $hw -eq [IntPtr]::Zero -or (D2Window '悬浮球') -ne $hw -or
-      -not [Audit.W]::IsWindowVisible($hw) -or -not [Audit.W]::GetWindowRect($hw, [ref]$rect)) { throw '本次启动的球窗不可用' }
-  return $rect
+  if ($hw -ne [IntPtr]::Zero -and [Audit.W]::GetWindowThreadProcessId($hw, [ref]$owner) -and
+      $owner -eq $script:appPid -and [Audit.W]::IsWindowVisible($hw) -and
+      [Audit.W]::GetWindowTextW($hw, $title, $title.Capacity) -and $title.ToString() -ceq '悬浮球' -and
+      [Audit.W]::GetWindowRect($hw, [ref]$rect)) { return $rect }
+  if (-not $Probing) { throw "s36 未验：已确认球窗不可用 PID=$script:appPid HWND=$hw" }
+}
+# 从已核对的根窗取按钮；不能再用 D2Target 按标题找一次（可能有隐藏的同名 HWND）。
+function GrabPoint([IntPtr]$hw, [string]$name) {
+  try {
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+      $info = $el.Current
+      if ($info.ControlType -ne [System.Windows.Automation.ControlType]::Button -or $info.IsOffscreen -or -not $info.IsEnabled) { continue }
+      $r = $info.BoundingRectangle
+      if ($r.IsEmpty -or $r.Width -lt 1 -or $r.Height -lt 1) { continue }
+      $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+      if ([Audit.W]::RootAt($x, $y) -eq $hw) { return @{ x = $x; y = $y; hwnd = $hw } }
+    }
+  } catch [System.Windows.Automation.ElementNotAvailableException] { return }
+}
+function GrabAtHome($box) {
+  return ($box.Left -eq ($BX - 60) -and $box.Right -eq ($BX + 60) -and
+          $box.Top -eq ($BY - 60) -and $box.Bottom -eq ($BY + 60))
+}
+function Wait-GrabBall($timer, [string]$orbName) {
+  # 从 Start-App 起共 45s。首见可能很晚；16px 辅助窗、隐藏窗、换 HWND、临时 136px 宽及
+  # 首启提示 (602,250 380x180，6s 后再淡出 220ms) 均不算就绪。等原位小窗和 UIA 一起稳定。
+  $held = [IntPtr]::Zero; $since = 0; $last = '尚未命中本次可见球窗'
+  while ($timer.ElapsedMilliseconds -lt 45000) {
+    $hw = [Audit.W]::RootAt($BX, $BY)
+    $box = GrabRect $hw -Probing
+    $ready = $false
+    if ($box) {
+      $last = "HWND=$hw LTRB=$($box.Left),$($box.Top),$($box.Right),$($box.Bottom)"
+      if (GrabAtHome $box) {
+        # 枚举 UIA 时原窗也可能刚好被替换。仅候选期可重试，诊断不输出控件内容。
+        try {
+          $point = GrabPoint $hw $orbName
+          $ready = $point -and [Math]::Abs($point.x - $BX) -le 8 -and [Math]::Abs($point.y - $BY) -le 8
+          $last += " UIA球心=$ready"
+        } catch { $last += " UIA异常=$($_.Exception.GetType().Name)" }
+      }
+    }
+    if (-not $ready) { $held = [IntPtr]::Zero }
+    elseif ($held -ne $hw) { $held = $hw; $since = $timer.ElapsedMilliseconds }
+    elseif ($timer.ElapsedMilliseconds - $since -ge 4000 -and $timer.ElapsedMilliseconds -lt 45000) {
+      Log "s36 初始球窗稳定：PID=$script:appPid $last 耗时=$($timer.ElapsedMilliseconds)ms"
+      return $held
+    }
+    Start-Sleep -Milliseconds 150
+  }
+  Say 's36 超时，本次进程可见窗'
+  $reason = "s36 未验：45s 内未等到初始球窗稳定，PID=$script:appPid 最后观测：$last"
+  $reason | Set-Content -Encoding UTF8 (Join-Path $Out 's36-startup.txt')
+  throw $reason
 }
 function GrabAudit {
   Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
   MoveTo 120 700
-  Patch-Config; Start-App
-  $main = D2Wait { $h = D2Window '悬浮球'; if ($h -ne [IntPtr]::Zero) { $h } } '未找到球窗'
-  # 首启可能先弹截屏快捷键提示，等它自然收回，不点提示或用 Esc 干预。
-  D2Wait {
-    $box = GrabRect $main
-    if ($box.Left -eq ($BX - 60) -and $box.Right -eq ($BX + 60) -and
-        $box.Top -eq ($BY - 60) -and $box.Bottom -eq ($BY + 60)) { return $true }
-  } '未等到初始球窗归位' 12000 | Out-Null
+  Patch-Config
+  $startup = [Diagnostics.Stopwatch]::StartNew()
+  Start-App
+  $orbName = '悬浮球：点一下打开，拖动换位置，右键更多'
+  $main = Wait-GrabBall $startup $orbName
   Scene 's36_四泡展开后起拖' '四泡展开后从球心一次平移，松手看球心' 'drag' 30 300 {
-    $orbName = '悬浮球：点一下打开，拖动换位置，右键更多'
-    $orb = D2Target '悬浮球' $orbName
+    $box = GrabRect $main
+    if (-not (GrabAtHome $box)) { throw '初始球窗位置或尺寸已变化' }
+    $orb = GrabPoint $main $orbName
     if ($orb.hwnd -ne $main -or [Math]::Abs($orb.x - $BX) -gt 8 -or [Math]::Abs($orb.y - $BY) -gt 8) { throw '初始球心不符' }
     MoveTo $BX $BY; M 'onto'; Start-Sleep -Milliseconds 1500
     # 不能只看扩窗或只等定时器：四个可见、可命中的按钮须各自落在默认 77px 弧上。
     $ys = @()
     foreach ($name in '截屏提问', '发送当前窗口', '语音输入', '新对话') {
-      $p = D2Target '悬浮球' $name 1000
+      $p = D2Wait { GrabRect $main | Out-Null; GrabPoint $main $name } "四泡未展开：$name" 1000
       $dx = $p.x - $BX; $dy = $p.y - $BY
       if ($p.hwnd -ne $main -or $dx -ge 0 -or [Math]::Abs([Math]::Sqrt($dx*$dx + $dy*$dy) - 77) -gt 8 -or
           @($ys | Where-Object { [Math]::Abs($_ - $p.y) -lt 20 }).Count) { throw "四泡未展开：$name ($($p.x),$($p.y))" }
