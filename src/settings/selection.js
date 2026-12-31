@@ -4,8 +4,11 @@ import { SEL_ACT, SEL_MAX } from "./shortcuts.js";
 import { $, invoke, mutable, toast } from "./state.js";
 
 export let selRecent, selBarActs;
+let clearDrag;
 
 export function renderOrd(focusId, focusSel) {
+  // 重新加载配置或用键盘排序时，旧把手不能再改动新列表。
+  clearDrag?.();
   const ul = $("selOrd");
   ul.innerHTML = "";
   const bar = selBarActs();
@@ -68,13 +71,16 @@ export function moveOrd(i, j, focusSel) {
   savePrefs();
 }
 
-// 拖动把手排序：移动 li 本身，松手后按 DOM 顺序写回
+// 拖动只预览 DOM 顺序；仅发起拖动的指针松手后才提交。
 export function dragOrd(e, li) {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || e.isPrimary === false || clearDrag) return;
   const ul = $("selOrd");
+  const from = [...ul.children].indexOf(li);
+  if (from < 0) return;
   e.preventDefault();
   li.classList.add("drag");
   const mv = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
     const sib = [...ul.children].filter((n) => n !== li);
     const nx = sib.find((n) => {
       const r = n.getBoundingClientRect();
@@ -84,20 +90,26 @@ export function dragOrd(e, li) {
       if (li.nextSibling !== nx) ul.insertBefore(li, nx);
     } else if (ul.lastChild !== li) ul.appendChild(li);
   };
-  const up = () => {
-    removeEventListener("pointermove", mv);
-    removeEventListener("pointerup", up);
-    removeEventListener("pointercancel", up);
-    li.classList.remove("drag");
-    const ids = [...ul.children].map((n) => n.dataset.id),
-      before = mutable.selCfg.order.map((o) => o.id).join();
-    mutable.selCfg.order.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
-    renderOrd(li.dataset.id, ".x-selh");
-    if (mutable.selCfg.order.map((o) => o.id).join() !== before) savePrefs();
+  const finish = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    const to = [...ul.children].indexOf(li);
+    if (ev.type === "pointerup" && to >= 0 && to !== from) moveOrd(from, to, ".x-selh");
+    else renderOrd(li.dataset.id, ".x-selh");
   };
+  // 窗口失焦可能收不到松手事件，按取消处理，不抢焦点。
+  const blur = () => renderOrd();
+  clearDrag = () => {
+    removeEventListener("blur", blur);
+    removeEventListener("pointermove", mv);
+    removeEventListener("pointerup", finish);
+    removeEventListener("pointercancel", finish);
+    li.classList.remove("drag");
+    clearDrag = null;
+  };
+  addEventListener("blur", blur);
   addEventListener("pointermove", mv);
-  addEventListener("pointerup", up);
-  addEventListener("pointercancel", up);
+  addEventListener("pointerup", finish);
+  addEventListener("pointercancel", finish);
 }
 
 // 排除的应用：原型是标签 + 「+ 添加应用」。程序里点添加后输入应用名，候选是最近出现过划词的应用
