@@ -1262,15 +1262,15 @@ if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
 # 单独量 cpu 不需要启动或探测假模型；混录仍沿用原场景的准备流程。
 $mock = $null
 if ($Only -cne 'cpu') {
-  $mockPath = Join-Path $PSScriptRoot 'audit_mock_llm.py'
-  $mock = Start-Process -FilePath $py -ArgumentList @("`"$mockPath`"", '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
-  # Python 冷启动有时超过 2 秒：最多等 15 秒
-  $mockErr = ''
-  for ($k = 0; $k -lt 15; $k++) {
-    Start-Sleep -Seconds 1
-    try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; $mockErr = ''; Log "假模型已启动（等了 $($k + 1) 秒）"; break } catch { $mockErr = $_.Exception.Message }
-  }
-  if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
+$mockPath = Join-Path $PSScriptRoot 'audit_mock_llm.py'
+$mock = Start-Process -FilePath $py -ArgumentList @("`"$mockPath`"", '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
+# Python 冷启动有时超过 2 秒：最多等 15 秒
+$mockErr = ''
+for ($k = 0; $k -lt 15; $k++) {
+  Start-Sleep -Seconds 1
+  try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; $mockErr = ''; Log "假模型已启动（等了 $($k + 1) 秒）"; break } catch { $mockErr = $_.Exception.Message }
+}
+if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
 }
 
 $script:starts = 0
