@@ -435,13 +435,27 @@
         // 原生保存只给小球窗口发 config。设置页通过本次命令的结果更新开关。
         if (!location.pathname.endsWith("/settings.html")) changed();
         return null;
-      case "save_handoff_prefs":
+      case "save_handoff_prefs": {
         if (st.hoPrefsFail) throw st.hoPrefsFail;
-        Object.assign((st.cfg.handoff ||= { dirs: [] }), { custom: a.custom, hint: a.hint });
-        changed();
+        const h = (st.cfg.handoff ||= { dirs: [] });
+        for (const key of ["custom", "hint", "tool", "term", "save"]) {
+          if (a[key] != null) h[key] = a[key];
+        }
+        if (!location.pathname.endsWith("/settings.html")) changed();
         return null;
+      }
       case "handoff_pick":
+        if (st.hoPickFail) throw st.hoPickFail;
         return st.hoPick === undefined ? null : st.hoPick;
+      case "handoff_pick_default": {
+        if (!location.pathname.endsWith("/settings.html")) throw new Error("只能在设置窗口里操作");
+        if (st.hoPickFail) throw st.hoPickFail;
+        if (!st.hoPick) return null;
+        if (st.hoPrefsFail) throw st.hoPrefsFail;
+        const h = (st.cfg.handoff ||= {});
+        h.dirs = [st.hoPick, ...(h.dirs || []).filter((d) => d !== st.hoPick)].slice(0, 5);
+        return [...h.dirs];
+      }
       case "handoff_go": {
         if (!a.dir) throw "项目文件夹不存在";
         (st.hoGo ||= []).push(a);
