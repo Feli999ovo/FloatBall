@@ -270,6 +270,16 @@ impl Store {
         Ok(id)
     }
 
+    /// 先在事务内清理；调用方保存配置成功后再提交，否则随事务回滚。
+    pub(crate) fn stage_memory_deletion(
+        &self,
+        agent_id: &str,
+    ) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.delete_memory(agent_id, None)?;
+        Ok(tx)
+    }
+
     pub fn delete_memory(&self, agent_id: &str, id: Option<i64>) -> rusqlite::Result<()> {
         if let Some(id) = id {
             self.conn.execute(
