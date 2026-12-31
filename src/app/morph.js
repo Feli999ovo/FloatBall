@@ -183,8 +183,14 @@ function stopWobble() {
 
 /* 朝展开（open = true）或收起走。dir：往哪边长（-1 往左）。paint：每帧写完后调一次（舞台把版面告诉程序）。
    返回的 Promise 在走到头时为 true；中途被反方向的一次接手时为 false（接手的那一次负责收尾）。 */
-export function morphTo(open, dir, paint) {
+export function morphTo(open, dir, paint, prepareAt) {
   if (dir) M.dir = dir;
+  // 小窗里只压扁。换好版面只解除限幅，保留已安排的 rAF 和同一个起点。
+  // 此处可能还在松手前的文档帧，不能用 performance.now() 同步写入正进度。
+  if (open && dir && M.anim?.preparing) {
+    M.anim.preparing = false;
+    return M.anim.done;
+  }
   painter = paint || null;
   orb.classList.toggle("opening", open); // 原型 #orb.open → .x-ofade 淡出暗底和透镜（style.css .ofade）
   const target = open ? T_END : 0;
@@ -196,8 +202,14 @@ export function morphTo(open, dir, paint) {
     return Promise.resolve(true);
   }
   body.classList.add("morph");
-  return new Promise((resolve) => {
-    const a = { t0: performance.now(), T0: M.T, rate: open ? RATE_IN : RATE_OUT, resolve };
+  const done = new Promise((resolve) => {
+    const a = {
+      t0: prepareAt ?? performance.now(),
+      T0: M.T,
+      rate: open ? RATE_IN : RATE_OUT,
+      resolve,
+      preparing: prepareAt != null,
+    };
     M.anim = a;
     const finish = () => {
       cancelAnimationFrame(raf);
@@ -212,7 +224,9 @@ export function morphTo(open, dir, paint) {
     if (calm()) return finish();
     const tick = (now) => {
       if (M.anim !== a) return;
-      M.T = clamp(a.T0 + a.rate * (now - a.t0), 0, T_END);
+      const t = a.T0 + a.rate * (now - a.t0);
+      // 排队中的帧时刻可能早于本次派发；正放不倒退，反向接手也不向前跳。
+      M.T = open ? clamp(t, M.T, a.preparing ? 250 : T_END) : clamp(t, 0, M.T);
       if ((a.rate > 0 && M.T >= T_END) || (a.rate < 0 && M.T <= 0)) return finish();
       apply();
       raf = requestAnimationFrame(tick);
@@ -222,6 +236,8 @@ export function morphTo(open, dir, paint) {
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(tick);
   });
+  if (M.anim) M.anim.done = done;
+  return done;
 }
 
 export const morphing = () => !!M.anim;

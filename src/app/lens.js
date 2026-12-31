@@ -320,7 +320,7 @@ let sig = null,
   movedAt = 0,
   run = 0, // 连续几次检查都发现桌面变了（视频、动画）：检查间隔从 3 秒翻倍退到 24 秒，少让别人录屏里的小球闪
   nextAt = 0;
-export async function refreshLens(force) {
+export async function refreshLens(force, keepVisible = false) {
   if (busy || !orbCv || S.open || mutable.morphing) return;
   busy = true;
   try {
@@ -328,6 +328,8 @@ export async function refreshLens(force) {
     const [p, s, sz] = stage.host
       ? [{ x: stage.host.origin[0], y: stage.host.origin[1] }, stage.host.scale, stage.screenBall()]
       : await Promise.all([appWin.outerPosition(), appWin.scaleFactor(), appWin.outerSize()]);
+    // 启动时的停稳刷新可能还在等窗口几何，用户就已松手展开。不要再发过期的稳态请求。
+    if (gen !== stage.host?.generation || S.open || mutable.morphing) return;
     wpos = { x: p.x, y: p.y };
     scale = s || 1;
     // 用 #orb 的位置和画布的布局尺寸：小球在呼吸、漂浮，量里面那层会每次差一两个像素，指纹就对不上了
@@ -345,10 +347,12 @@ export async function refreshLens(force) {
       wy: sz.y ?? p.y,
       ww: sz.width,
       wh: sz.height,
-      knownSig: force || !orbBd ? null : sig,
+      hint: [force || !orbBd ? null : sig, keepVisible],
     });
-    if (gen !== stage.host?.generation || S.open) return;
+    if (gen !== stage.host?.generation || S.open || mutable.morphing) return;
     if (!res) {
+      // 刚收起时不为刷新而隐去录屏里的球。补不上就留到空闲时再截。
+      if (keepVisible) return;
       if (orbBd) {
         orbBd = null;
         sig = null;
@@ -379,17 +383,18 @@ let soonT = 0;
 // 停稳（settle）、收起（collapse）之后：等吸边动画停下再强制截一次
 export function lensSoon(ms = 150, force = true) {
   clearTimeout(soonT);
-  soonT = setTimeout(() => refreshLens(force), ms);
+  soonT = setTimeout(() => refreshLens(force, !force && (!S.cfg || S.cfg.platform === "windows")), ms);
 }
 
 // 胶囊的底图：展开前截胶囊将要盖住的那一条（r 是桌面上的逻辑像素，k 是缩放），和小球一样用 lens_backdrop：
-// 窗口临时不进截图，截到的是清晰的桌面，原型的胶囊就是这样透出壁纸再折射。拿不到返回空
+// Windows 展开时只用干净缓存补图，不为底图把窗口排除出录屏；补不上就用卡片底。
 // 上一次胶囊底图截的哪块（物理像素）、它的指纹：同一块、桌面没变就不再截（不用把窗口设成不进截图，别人的录屏里小球不闪），
 // 这时返回 { same: true }，接着用手上那张
 let capShot = null;
-export async function grabCapLens(r, k) {
+export async function grabCapLens(r, k, before) {
   try {
-    const ball = stage.host && stage.screenBall();
+    // 展开即将改真窗口，沿用换窗前的小球矩形，避免异步量到大窗口。
+    const ball = before || (stage.host && stage.screenBall());
     const [p, sz] = ball ? [ball, ball] : await Promise.all([appWin.outerPosition(), appWin.outerSize()]);
     const rect = [r.x, r.y, r.w, r.h].map((v) => Math.round(v * k)).join(),
       known = capShot && capShot.rect === rect && capBd ? capShot.sig : null;
@@ -402,7 +407,8 @@ export async function grabCapLens(r, k) {
       wy: p.y,
       ww: sz.width,
       wh: sz.height,
-      knownSig: known,
+      // 配置尚未返回时也保守处理；舞台同样不应为展开而排除整扇 Windows 窗口。
+      hint: [known, !!before || !S.cfg || S.cfg.platform === "windows"],
     }).catch(() => null);
     // 平常 100ms 左右；截屏提问正占着截图锁之类的情况别让展开干等
     const res = await Promise.race([shot, new Promise((ok) => setTimeout(() => ok(null), 500))]);

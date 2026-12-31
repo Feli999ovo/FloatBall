@@ -1,6 +1,6 @@
 import { msgsEl, needsSetup } from "./appearance.js";
 import { activeShare } from "./attach.js";
-import { hv, hvHide, hvTrack } from "./hover.js";
+import { hv, hvHide, hvTrack, pauseHover } from "./hover.js";
 import { calm, jellyDragStart, jellyGrab, jellyKick, jellyNow, jellyRelease, jellySample } from "./jelly.js";
 import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
 import { barWidth, morph, morphing as morphRunning, morphTo } from "./morph.js";
@@ -239,8 +239,7 @@ export async function monitorArea() {
 
 export async function winPos() {
   if (stage.host) return stage.ballPos();
-  const p = await appWin.outerPosition();
-  const s = await appWin.scaleFactor();
+  const [p, s] = await Promise.all([appWin.outerPosition(), appWin.scaleFactor()]);
   return { x: p.x / s, y: p.y / s };
 }
 
@@ -275,9 +274,9 @@ function sized(w, h) {
 }
 
 // 改窗口的大小和位置。窗口往左或往上长（缩）的时候，有一两帧画的还是旧版面，小球会闪到别处；
-// 所以这种情况先把内容藏起来，等新版面排好再显示（审计 bug 7 的空帧，根治要靠舞台窗口，见 stage.js）。
-// 藏着的时间能短就短：变大时先原地长（左上角不动、版面不变，小球不动，不用藏），只把「挪窗口 + 换版面」那一步藏起来；
-// 变小时反过来，先藏着挪回去、换版面，显示出来以后再原地缩（只裁掉右下的空白）。藏起来的 resizing 放在 finally 里去掉：
+// 所以这种情况先挡掉旧版面，等新版面排好再显示。Windows 在原位临时画球（stage/bridge.rs）。
+// Windows 改尺寸会重建 WebView 表面，第一次改尺寸前就得托住原位球。其它系统仍先原地长、最后原地缩。
+// 藏起来的 resizing 放在 finally 里去掉：
 // 窗口调用出错或迟迟不返回（等确认时收起，审计 s15b）也不会把小球一直藏着
 export async function reshape(w, h, x, y, hide, relayout) {
   if (stage.host) {
@@ -294,15 +293,20 @@ export async function reshape(w, h, x, y, hide, relayout) {
     relayout();
     return;
   }
+  // 从 380×180 的小泡到 364×426 的卡片：挪窗前保留旧宽度，免得右侧锚点被挤走 16px。
   const grow = w >= innerWidth && h >= innerHeight,
+    mixed = !grow && (w > innerWidth || h > innerHeight),
     // Windows：用窗口区域（SetWindowRgn，系统合成那一层当场生效）藏，不等网页把 opacity: 0 画出来（要两帧），藏着的时间短一大截；
     // 也不会像以前那样整块窗口没了区域、透明内容外露出一圈窗口边框（真机 s04 / s14 / s15b 收起时录到过）
     viaRegion = S.cfg?.platform === "windows",
     keep = regionTB;
+  let shrinkAfter = !grow && !mixed;
   try {
-    if (grow) {
-      await soon(appWin.setSize(new LogicalSize(w, h)));
-      await sized(w, h);
+    if (!viaRegion && (grow || mixed)) {
+      const width = Math.max(w, innerWidth),
+        height = Math.max(h, innerHeight);
+      await soon(appWin.setSize(new LogicalSize(width, height)));
+      await sized(width, height);
     }
     if (viaRegion) await regionNow(0, 1);
     else {
@@ -313,17 +317,28 @@ export async function reshape(w, h, x, y, hide, relayout) {
     const move = appWin.setPosition(new LogicalPosition(x, y));
     // 程序主线程被占住（真机 s14 → s15b：等确认时收起，窗口调用、区域、日志都迟迟不回）：窗口还没挪就不换版面 ——
     // 换了的话小球被排到还没挪动的大窗口左上角，看起来就是消失了、一直不回来。等挪动真的回来再换（窗口一直不动就一直是原来的版面，小球留在原处看得见）
-    if (!(await soon(move))) {
+    const moved = await soon(move);
+    if (!moved) {
       jslog("挪窗口 400ms 没回：等它回来再换版面");
       if (viaRegion) await regionNow(...keep);
       body.classList.remove("resizing");
       await move.catch(() => {});
-      if (viaRegion) await regionNow(0, 1);
+      // 窗口已经挪了，此时旧版面在错误位置，不再复制它。
+      if (viaRegion) await regionNow(0, 1, false);
       else {
         body.classList.add("resizing");
         await frame();
         await frame();
       }
+    }
+    if (viaRegion && (moved || !shrinkAfter)) {
+      // 已在旧锚点托住：只改一次最终尺寸，不先露着球长高再藏起来缩窄（s03）。
+      // 慢挪窗时已撤过临时层，纯缩窗仍先露新版面再缩。
+      await soon(appWin.setSize(new LogicalSize(w, h)).then(() => sized(w, h)));
+      shrinkAfter = false;
+    } else if (mixed) {
+      await soon(appWin.setSize(new LogicalSize(w, h)));
+      await sized(w, h);
     }
     relayout();
     await frame();
@@ -332,7 +347,7 @@ export async function reshape(w, h, x, y, hide, relayout) {
     body.classList.remove("resizing");
     if (viaRegion) await regionNow(...keep);
   }
-  if (!grow) {
+  if (shrinkAfter) {
     await soon(appWin.setSize(new LogicalSize(w, h)));
     await sized(w, h);
   }
@@ -486,7 +501,7 @@ async function changeStage(open, view, from) {
     lensSoon(150, false);
     if (S.redock) {
       S.redock = 0;
-      await settle();
+      await settle(false);
     }
   }
   await stage.paint();
@@ -551,8 +566,9 @@ function eyesIdle() {
    照原型 250ms 后再用 0.6s 的弹簧曲线滑到位。
    from：拖文件吞完时小球窗口还是方块（feed.js 的 handoff）—— 照小球原来的位置算，排版面时换回小球版面。 */
 let opening = null,
-  dragRestore = null;
-export async function expand(view, from) {
+  dragRestore = null,
+  pushed = null;
+export async function expand(view, from, releasedAt) {
   // 上一次展开还在取位置、换版面（这时 S.open 还没设上）：等它排好，再切到要的页面，不再排一次版面
   if (opening) {
     await opening;
@@ -563,7 +579,7 @@ export async function expand(view, from) {
     }
     return;
   }
-  const p = expandNow(view, from);
+  const p = expandNow(view, from, releasedAt);
   opening = p;
   try {
     await p;
@@ -572,17 +588,19 @@ export async function expand(view, from) {
   }
 }
 
-async function expandNow(view, from) {
+async function expandNow(view, from, releasedAt) {
   if (dragRestore) await dragRestore;
-  const t0 = performance.now();
-  // 最常见的点开（收起着、没在动、没有小泡 / 气泡、没贴边、改真窗口）：形变的头一段 —— 压扁 + 腮红 + 眯眼，只动小球本身，
+  const t0 = releasedAt ?? performance.now();
+  const peek = !stage.host && !from && !S.open ? peekBox?.take() : null;
+  // 形变的头一段 —— 压扁 + 腮红 + 眯眼，只动小球本身，
   // 和往哪边长、版面都无关 —— 在这里就开始，不等下面取窗口位置、显示器、换版面这几次程序调用（真机上约 20–35ms）；
-  // 换好版面后 morphTo(true, dir) 从当前的 T 接着走，不跳
+  // 换好版面后 morphTo(true, dir) 只校正方向，同一个时钟走到 900ms
   const early =
     !stage.host &&
     !from &&
     !S.open &&
     !mutable.morphing &&
+    !hv.showing &&
     !hv.shown &&
     !hv.hiding &&
     !peekBox &&
@@ -591,7 +609,7 @@ async function expandNow(view, from) {
     !calm();
   if (early) {
     mutable.morphing = true;
-    morphTo(true);
+    morphTo(true, undefined, undefined, t0);
     jellyKick(0.06);
   }
   if (hv.t || hv.showing || hv.shown || hv.hiding) await hvHide();
@@ -604,12 +622,17 @@ async function expandNow(view, from) {
     S.open = true;
     if (wantsCard(view, from)) showCard();
     else if (!S.card) cardLater();
+    $("#app").style.transform = "";
     body.classList.remove("collapsed");
     showView(view || "chat");
     fitNow();
     focusAsk();
     eyesIdle();
-    morphTo(true).then((ok) => ok && (mutable.morphing = false));
+    morphTo(true).then((ok) => {
+      if (!ok) return;
+      mutable.morphing = false;
+      if (!S.card) fitNow();
+    });
     jellyKick(0.06);
     return;
   }
@@ -631,7 +654,8 @@ async function expandNow(view, from) {
   if (from) from.used = true;
   let started = false;
   try {
-    S.anchor = from ? { ...from.p } : await winPos();
+    const [anchor, a] = await Promise.all([from?.p || peek?.p || winPos(), monitorArea()]);
+    S.anchor = { ...anchor };
     // 贴着边：先换算成完整露出来的位置，收起时再贴回去
     if (docked) {
       if (!orb.classList.contains("peel")) S.anchor.x -= docked * tuckShift();
@@ -639,7 +663,6 @@ async function expandNow(view, from) {
       orb.classList.remove("peel");
       setDock(0);
     }
-    const a = await monitorArea();
     const cx = S.anchor.x + mutable.SMALL / 2;
     const flipX = cx > a.x + a.w / 2;
     // 卡片放在胶囊上方（照原型）；只有贴着屏幕顶、上面放不下时才翻到下面。两边都放不下就挪窗口。
@@ -669,11 +692,16 @@ async function expandNow(view, from) {
       S0 = mutable.SMALL,
       row = flipY ? y + h - S0 : y,
       tok = (S.bdTok = {});
+    const windows = S.cfg?.platform === "windows",
+      side = Math.round(S0 * k),
+      before = windows ? { x: Math.round(anchor.x * k), y: Math.round(anchor.y * k), width: side, height: side } : null;
     const bdP = grabBackdrop({ x, y, w: BIG_W, h }, a, 900),
-      clP = grabCapLens({ x: x - S0 / 2, y: row - S0 * 0.5, w: BIG_W + S0, h: S0 * 2 }, k);
+      clP = grabCapLens({ x: x - S0 / 2, y: row - S0 * 0.5, w: BIG_W + S0, h: S0 * 2 }, k, before);
     hideCard();
-    await reshape(BIG_W, h, x, y, flipX || flipY || !!from, () => {
+    const shifted = windows && (x !== anchor.x || y !== anchor.y);
+    await reshape(BIG_W, h, x, y, shifted || flipX || flipY || !!from || !!peek, () => {
       from?.relayout();
+      peek?.relayout();
       body.classList.toggle("flip-x", flipX);
       body.classList.toggle("flip-y", flipY);
       body.classList.add("big");
@@ -682,12 +710,16 @@ async function expandNow(view, from) {
         app.style.transform = `translate(${push.x}px,${push.y}px)`;
       }
     });
+    pushed = push.x || push.y ? { anchor: S.anchor, ...push } : null;
     syncLensWin();
     void body.offsetWidth; // 让小球先在新版面里排好，形变才是从小球原来的样子开始
     S.open = true;
     if (withCard) showCard();
     else cardLater(t0);
     body.classList.add("morph");
+    // 输入区 620ms 渐显、推边 250ms 启动，都从松手计，不再叠加换窗耗时。
+    const elapsed = early ? performance.now() - t0 : 0;
+    $("#capsule").style.transitionDelay = early ? `${620 - elapsed}ms` : "";
     body.classList.remove("collapsed");
     showView(view || "chat");
     fitNow();
@@ -710,26 +742,32 @@ async function expandNow(view, from) {
       card.classList.add("glassy");
     });
     if (push.x || push.y)
-      setTimeout(() => {
-        if (!S.open) return;
-        app.style.transition = calm() ? "none" : "transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1)";
-        app.style.transform = "";
-        setTimeout(fitNow, 620);
-      }, 250);
+      setTimeout(
+        () => {
+          if (!S.open || S.bdTok !== tok) return;
+          app.style.transition = calm() ? "none" : "transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1)";
+          app.style.transform = "";
+          setTimeout(fitNow, 620);
+        },
+        Math.max(0, 250 - elapsed),
+      );
     const done = morphTo(true, flipX ? -1 : 1);
     if (!early) jellyKick(0.06);
     started = true;
-    await appWin.setFocus();
-    focusAsk();
-    eyesIdle();
     // 不等形变走完就返回：调用方（发送、填输入框）马上能用展开的版面；走完时再放开别的动画
     done.then((ok) => {
       if (!ok) return;
       mutable.morphing = false;
       if (!S.card) fitNow(); // 形变结束，只留固定 74px 胶囊的命中区域
     });
+    await appWin.setFocus().catch(() => {});
+    if (S.open) {
+      focusAsk();
+      eyesIdle();
+    }
   } finally {
     if (!started) {
+      peek?.relayout();
       if (early && morphRunning()) morphTo(false); // 先开始的那一段倒回去
       mutable.morphing = false;
     }
@@ -753,11 +791,21 @@ export async function collapse() {
   S.bdTok = null; // 还没到的底图不再用
   clearTimeout(cardT);
   const t0 = performance.now();
+  pauseHover();
+  $("#capsule").style.transitionDelay = "";
   body.classList.add("morph", "collapsed");
   if (document.activeElement === ask) ask.blur();
   const app = $("#app");
-  app.style.transition = "none";
-  app.style.transform = "";
+  // 被工作区推开过：和倒放一起回到原位，不等最后一帧跳回去。用户拖过则用新锚点。
+  const back = pushed?.anchor === S.anchor ? pushed : null;
+  app.style.transition = back && !calm() ? "transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1)" : "none";
+  app.style.transform = back ? `translate(${back.x}px,${back.y}px)` : "";
+  // 倒放时胶囊会长回整颗球，别拿终态 74px 的裁区切掉上下沿。
+  if (!S.card) {
+    const [top, bottom] = solid($("#card"), 0, true),
+      dy = back?.y || 0;
+    setRegion(Math.max(0, top + Math.min(0, dy)), Math.min(innerHeight, bottom + Math.max(0, dy)));
+  }
   const done = morphTo(false);
   jellyKick(0.07); // 原型 collapse() 里 sv += 0.07
   if (!(await done)) return; // 又展开了：展开接手
@@ -769,14 +817,21 @@ export async function collapse() {
     setRegion(0, 0); // 收起：整个小窗口都接鼠标
     const flipped = body.classList.contains("flip-x") || body.classList.contains("flip-y");
     // 展开时大窗口可能被工作区边界推开。先把球补回收起锚点，挪窗迟迟不回时也留在原位。
-    const pos = await winPos(),
-      p = S.anchor || pos,
+    const pos = await winPos();
+    app.style.transition = "none";
+    const p = S.anchor || pos,
       r = orb.getBoundingClientRect(),
       dx = p.x + PAD - (pos.x + r.left),
       dy = p.y + PAD - (pos.y + r.top);
-    if (dx || dy) app.style.transform = `translate(${dx}px,${dy}px)`;
-    await reshape(mutable.SMALL, mutable.SMALL, p.x, p.y, flipped || !!dx || !!dy, () => {
+    if (dx || dy) {
+      const t = getComputedStyle(app).transform,
+        m = t === "none" ? new DOMMatrix() : new DOMMatrix(t);
+      app.style.transform = `translate(${m.m41 + dx}px,${m.m42 + dy}px)`;
+    }
+    const shifted = S.cfg?.platform === "windows" && (pos.x !== p.x || pos.y !== p.y);
+    await reshape(mutable.SMALL, mutable.SMALL, p.x, p.y, shifted || flipped || !!dx || !!dy, () => {
       app.style.transform = "";
+      pushed = null;
       hideCard();
       body.classList.remove("flip-x", "flip-y", "big");
       app.style.transition = "";
@@ -792,7 +847,7 @@ export async function collapse() {
   lensSoon(150, false);
   if (S.redock) {
     S.redock = 0;
-    settle();
+    settle(false);
   } // 展开前贴着边：缩回后贴回去
 }
 
@@ -852,12 +907,12 @@ export function cardNeed() {
 // 要接鼠标的一段（窗口里的逻辑像素）：卡片 + 胶囊，卡片外留 12 给阴影。
 // 生成中卡片一行行往上长：多放开 80，长出来的那一行不用等这边的设置生效就能画出来（照原型每帧跟着内容长，不晚一帧）
 const LEAD = 80;
-function solid(card, h) {
+function solid(card, h, closing = false) {
   // 只有胶囊（卡片还没出来）：只收胶囊那一条。胶囊照原型 74 高、和小球同一条中线，弹簧过冲、落定晃动留 6；
   // 卡片被屏幕边推开、整块版面正反着推回去时（#app 的 transform），推回前后两处都收
   if (!S.card) {
     const r = $("#bar").getBoundingClientRect(),
-      half = (morphRunning() ? Math.max(r.height, CAP_H) : CAP_H) / 2 + 6,
+      half = (closing || morphRunning() ? Math.max(r.height, CAP_H) : CAP_H) / 2 + 6,
       mid = (r.top + r.bottom) / 2,
       t = getComputedStyle($("#app")).transform,
       dy = t && t !== "none" ? new DOMMatrix(t).m42 : 0;
@@ -886,15 +941,41 @@ function setRegion(top, bottom) {
 // 程序主线程被占住时（等确认的卡片）几个调用会攒着一起到，不排队的话「藏」可能落在「露」后面，小球就一直藏着（真机审计 s15b）
 let regionBusy = null,
   regionNext = null;
-function sendRegion(top, bottom) {
-  regionNext = [top, bottom];
+function sendRegion(top, bottom, hold = false) {
+  // 只在换窗裁到 1px 这一笔临时托住原位小球；普通命中条更新不需要。
+  let bridge = null;
+  if (hold) {
+    const r = orb.getBoundingClientRect(),
+      g = orb.querySelector(".glass").getBoundingClientRect(),
+      need = orb.querySelector(".need").getBoundingClientRect(),
+      alpha = (part) => Number(getComputedStyle(orb.querySelector(part)).opacity),
+      // 读目标眼形，不把 CSS 交叉过渡中的两种透明度画成两副完整的眼睛。
+      arc = orb.matches(".opening, .s-done, .s-sleep, .happy") || !!orb.querySelector(".face.squint"),
+      eye = !arc && !orb.matches(".s-listen, .s-think, .s-work");
+    bridge = [
+      r.left,
+      r.top,
+      r.width,
+      g.width,
+      g.height,
+      alpha(".ofade"),
+      eye ? alpha(".face") : 0,
+      arc ? alpha(".face") : 0,
+      // 角标在漂浮 / 压扁的玻璃之外，位置和显隐都按实际 DOM，不随球面缩放。
+      need.left + need.width / 2 - r.left,
+      need.top + need.height / 2 - r.top,
+      need.width,
+      alpha(".need"),
+    ];
+  }
+  regionNext = { strip: [top, bottom], bridge };
   if (!regionBusy)
     regionBusy = (async () => {
       while (regionNext) {
-        const strip = regionNext;
+        const { strip, bridge } = regionNext;
         regionNext = null;
         // 一直不回话（程序卡死）也别把后面的都堵住：最多等 3 秒
-        await soon(invoke("stage_hit", { frame: null, strip }), 3000);
+        await soon(invoke("stage_hit", { frame: null, strip, bridge }), 3000);
       }
       regionBusy = null;
     })();
@@ -902,10 +983,10 @@ function sendRegion(top, bottom) {
 }
 
 // 等程序设好区域再往下走（reshape 拿它藏 / 露窗口；藏用的 0/1 不记成「原来的区域」）
-function regionNow(top, bottom) {
+function regionNow(top, bottom, hold = top === 0 && bottom === 1) {
   region = top + "/" + bottom;
   cardRegion = S.card ? region : "";
-  return soon(sendRegion(top, bottom), 200);
+  return soon(sendRegion(top, bottom, hold), 200);
 }
 
 function glassPos(card) {
@@ -960,7 +1041,7 @@ export function focusAsk() {
     }, 30);
 }
 
-export async function settle() {
+export async function settle(forceLens = true) {
   if (dragRestore || press?.resize) return; // 临时拖动窗口的左上角不是保存位置
   dropStalePress();
   if (mutable.morphing || hv.shown) return;
@@ -1009,7 +1090,7 @@ export async function settle() {
     setTimeout(() => (mutable.morphing = false), 60);
   }
   invoke("save_position", { x, y }).catch(() => {});
-  lensSoon(); // 停稳了：截一张新位置身后的桌面
+  lensSoon(150, forceLens); // 收起后重新贴边不能覆盖刚排好的可见刷新
 }
 
 export function initWindow() {
@@ -1230,6 +1311,8 @@ export function initWindow() {
   window.addEventListener("pointerup", release);
   async function release() {
     if (!press) return;
+    // 点击以松手实际派发为准；事件 timeStamp 可能比上一帧还早，不能拿来回填形变。
+    const releasedAt = performance.now();
     const wasDrag = press.dragged,
       wasVoice = press.voice,
       own = press.own,
@@ -1253,8 +1336,11 @@ export function initWindow() {
     }
     orb.classList.remove("dragging");
     if (!wasDrag) {
-      if (!S.open) poke(); // 点开：腮红（原型 poke()；压扁由形变时间轴做）
-      toggle();
+      if (S.open) collapse();
+      else {
+        poke(); // 腮红；压扁、拉伸、弹开都从松手时刻起算
+        expand(undefined, undefined, releasedAt);
+      }
       return;
     }
     if (!own) return jellyRelease(false); // 系统拖动：照旧等窗口停下 350ms 后吸边（onMoved）

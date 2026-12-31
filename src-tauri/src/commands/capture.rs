@@ -34,7 +34,8 @@ pub async fn lens_backdrop(
     wy: i32,
     ww: u32,
     wh: u32,
-    known_sig: Option<u64>,
+    // 可选的 (known_sig, keep_visible)：只在换窗时禁止隐去窗口来补图。
+    hint: Option<(Option<u64>, bool)>,
 ) -> Option<capture::LensShot> {
     #[cfg(any(windows, target_os = "macos"))]
     {
@@ -45,7 +46,8 @@ pub async fn lens_backdrop(
             w: ww,
             h: wh,
         };
-        match lens::shot(&app, region, win, known_sig).await {
+        let (known_sig, keep) = hint.unwrap_or_default();
+        match lens::shot(&app, region, win, known_sig, keep).await {
             Ok(s) => s,
             Err(e) => {
                 log::warn!("透镜底图没截到：{e}");
@@ -55,7 +57,7 @@ pub async fn lens_backdrop(
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (app, x, y, w, h, wx, wy, ww, wh, known_sig);
+        let _ = (app, x, y, w, h, wx, wy, ww, wh, hint);
         None
     }
 }
@@ -64,7 +66,9 @@ pub async fn lens_backdrop(
 mod lens {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::LazyLock;
     use std::time::{Duration, Instant};
+    use tokio::sync::watch;
 
     /// 设成不进截图后等多久再截。Windows CI 实测（FLOATBALL_LENS_PROBE）：设完立刻截就已经排除了，
     /// 留一帧（16ms）余量；截一张 162×162 在 CI 上要 30ms 左右，所以别人的录屏里小球约消失 50ms
@@ -73,6 +77,18 @@ mod lens {
     static OFF: AtomicBool = AtomicBool::new(false);
     static CHECKS: AtomicU32 = AtomicU32::new(0);
     static PROBED: AtomicBool = AtomicBool::new(false);
+    // 先通知正在等截图锁 / 探测中的稳态请求，再去排队。换窗本身永远拿不到排除许可。
+    static HANDOFF: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::channel(()).0);
+
+    fn exclusion(keep_visible: bool, handoff: &watch::Sender<()>) -> Option<watch::Receiver<()>> {
+        if keep_visible {
+            handoff.send_replace(());
+            None
+        } else {
+            Some(handoff.subscribe())
+        }
+    }
+
     /// 指纹变了、但变化面积太小没重截的次数（日志里给出，审计看效果）
     static DROPPED: AtomicU32 = AtomicU32::new(0);
     /// 桌面变了多少才重截：窗口以外超过 2% 的像素有通道差 > 16。
@@ -153,10 +169,12 @@ mod lens {
         region: capture::Rect,
         win: capture::Rect,
         known: Option<u64>,
+        keep_visible: bool,
     ) -> Result<Option<capture::LensShot>, String> {
         if OFF.load(Ordering::Relaxed) || !capture::screen_access() {
             return Ok(None);
         }
+        let permit = exclusion(keep_visible, &HANDOFF);
         let state = app.state::<AppState>();
         let _guard = state.screen_capture.lock().await;
         let window = main_window(app).ok_or("no window")?;
@@ -187,6 +205,11 @@ mod lens {
         );
         let sig = capture::sig_outside(&plain, &masks);
         let n = CHECKS.fetch_add(1, Ordering::Relaxed);
+        // 首次真正允许排除时才探测；之前的补图命中或被打断的启动探测都不能消耗它。
+        let probe = permit.is_some()
+            && !PROBED.load(Ordering::Relaxed)
+            && std::env::var_os("FLOATBALL_LENS_PROBE").is_some();
+        let known = if probe { None } else { known };
         if known == Some(sig) {
             if n < 4 || n.is_multiple_of(50) {
                 log::info!(
@@ -236,8 +259,6 @@ mod lens {
                 }));
             }
         }
-        let probe = std::env::var_os("FLOATBALL_LENS_PROBE").is_some()
-            && !PROBED.swap(true, Ordering::Relaxed);
         // 小球周围的其它窗口（悬停菜单、气泡）也一起不进截图：透镜里只折射桌面
         let wins: Vec<_> = app
             .webview_windows()
@@ -266,6 +287,15 @@ mod lens {
                 }));
             }
         }
+        // 点开时不把整扇窗口排除出录屏。补不上就让胶囊用已有的毛玻璃底图。
+        let Some(mut permit) = permit else {
+            return Ok(None);
+        };
+        #[cfg(windows)]
+        let _exclude_bridge = stage::bridge::EXCLUSION.lock().await;
+        if permit.has_changed().unwrap_or(true) {
+            return Ok(None);
+        }
         for w in &wins {
             if let Err(e) = w.set_content_protected(true) {
                 for w in &wins {
@@ -276,19 +306,25 @@ mod lens {
         }
         let t1 = Instant::now();
         let res = if probe {
-            probe_wait(region, &plain, win_img).await
-        } else {
-            tokio::time::sleep(Duration::from_millis(WAIT_MS)).await;
+            probe_wait(region, &plain, win_img, &mut permit).await
+        } else if wait(&mut permit, Duration::from_millis(WAIT_MS)).await {
             grab(region).await
+        } else {
+            Ok(None)
         };
         for w in &wins {
             let _ = w.set_content_protected(false);
         }
+        #[cfg(windows)]
+        drop(_exclude_bridge);
         let hidden_ms = t1.elapsed().as_millis();
         let Some((rect2, img)) = res? else {
             return Ok(None);
         };
-        if rect2 != rect || img.dimensions() != plain.dimensions() {
+        if permit.has_changed().unwrap_or(true)
+            || rect2 != rect
+            || img.dimensions() != plain.dimensions()
+        {
             return Ok(None);
         }
         if capture::window_blacked_out(&img, win_img)
@@ -297,6 +333,9 @@ mod lens {
             OFF.store(true, Ordering::Relaxed);
             log::warn!("透镜底图：系统不支持让窗口不进截图（截出全黑），小球改用纯色底");
             return Ok(None);
+        }
+        if probe {
+            PROBED.store(true, Ordering::Relaxed);
         }
         let ball = capture::window_diff(&plain, &img, win_img);
         remember(sig, rect, plain, masks, &img);
@@ -318,25 +357,40 @@ mod lens {
         }))
     }
 
-    /// 探测（设了 FLOATBALL_LENS_PROBE 时第一次截图）：设成不进截图后每隔一会儿截一次，
+    // 只打断等待，不丢弃已发出的阻塞截图。沿 shot 的共同出口还原保护，再释放互斥锁。
+    async fn wait(permit: &mut watch::Receiver<()>, delay: Duration) -> bool {
+        tokio::time::timeout(delay, permit.changed()).await.is_err()
+    }
+
+    /// 探测（设了 FLOATBALL_LENS_PROBE 时第一次稳态截图）：设成不进截图后每隔一会儿截一次，
     /// 和 240ms 后那张比窗口那块的差，看要等多久才生效；日志里也给出没排除时的差
     async fn probe_wait(
         region: capture::Rect,
         plain: &image::RgbaImage,
         win: capture::Rect,
+        permit: &mut watch::Receiver<()>,
     ) -> Result<Option<(capture::Rect, image::RgbaImage)>, String> {
         let t = Instant::now();
         let mut shots = Vec::new();
         for at in [0u64, 8, 16, 33, 50, 80, 120, 240] {
             let left = Duration::from_millis(at).saturating_sub(t.elapsed());
-            tokio::time::sleep(left).await;
+            if !wait(permit, left).await {
+                return Ok(None);
+            }
             if let Some((_, img)) = grab(region).await? {
                 shots.push((t.elapsed().as_millis(), img));
             }
         }
+        if permit.has_changed().unwrap_or(true) {
+            return Ok(None);
+        }
         let Some((_, last)) = shots.pop() else {
             return Ok(None);
         };
+        let result = grab(region).await?;
+        if result.is_none() || permit.has_changed().unwrap_or(true) {
+            return Ok(None);
+        }
         let line: Vec<String> = shots
             .iter()
             .map(|(ms, img)| format!("{ms}ms 差 {:.1}", capture::window_diff(img, &last, win)))
@@ -346,7 +400,19 @@ mod lens {
             line.join("，"),
             capture::window_diff(plain, &last, win)
         );
-        grab(region).await
+        Ok(result)
+    }
+
+    #[tokio::test]
+    async fn handoff_cannot_exclude_and_interrupts_only_older_lens_requests() {
+        let (handoff, _) = watch::channel(());
+        let queued = exclusion(false, &handoff).unwrap();
+        let mut probing = exclusion(false, &handoff).unwrap();
+        assert!(exclusion(true, &handoff).is_none());
+        assert!(queued.has_changed().unwrap());
+        assert!(!wait(&mut probing, Duration::from_millis(240)).await);
+        let stable = exclusion(false, &handoff).unwrap();
+        assert!(!stable.has_changed().unwrap());
     }
 }
 
@@ -367,6 +433,8 @@ pub(crate) async fn capture_without_ball(
     check_permission()?;
     let state = app.state::<AppState>();
     let _guard = state.screen_capture.lock().await;
+    #[cfg(windows)]
+    let _exclude_bridge = stage::bridge::EXCLUSION.lock().await;
     let win = main_window(app).ok_or_else(|| AppError::new(ErrorKind::Internal, "no window"))?;
     let was_visible = win.is_visible().unwrap_or(false);
     let was_focused = win.is_focused().unwrap_or(false);
@@ -455,6 +523,7 @@ async fn grab_start_live(
     (cx, cy): (i32, i32),
 ) -> Result<(), AppError> {
     let t0 = std::time::Instant::now();
+    let _exclude_bridge = stage::bridge::EXCLUSION.lock().await;
     if ball {
         let _ = win.set_content_protected(true);
         // 换了显示属性要等 DWM 合成一帧才生效
@@ -467,6 +536,7 @@ async fn grab_start_live(
     if ball {
         let _ = win.set_content_protected(false);
     }
+    drop(_exclude_bridge);
     let shot = shot?;
     let screen = (shot.x, shot.y, shot.img.width(), shot.img.height());
     let orb = orb

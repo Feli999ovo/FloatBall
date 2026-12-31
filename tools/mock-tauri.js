@@ -676,11 +676,12 @@
         return (typeof st.backdrop === "function" ? st.backdrop(a) : st.backdrop) || null;
       // 小球透镜的底图：st.lens 是 { url, sig } 或按参数返回它的函数；没设就是拿不到（前端用原型的纯色底）
       case "lens_backdrop": {
-        (st.lensArgs ||= []).push(a);
-        const r = typeof st.lens === "function" ? st.lens(a) : st.lens;
+        const [knownSig, keepVisible] = a.hint ?? [null, false];
+        const args = { ...a, knownSig, keepVisible };
+        (st.lensArgs ||= []).push(args);
+        const r = typeof st.lens === "function" ? st.lens(args) : st.lens;
         if (!r) return null;
-        if (a.knownSig != null && a.knownSig === r.sig)
-          return { url: null, x: a.x, y: a.y, w: a.w, h: a.h, sig: r.sig };
+        if (knownSig != null && knownSig === r.sig) return { url: null, x: a.x, y: a.y, w: a.w, h: a.h, sig: r.sig };
         return { x: a.x, y: a.y, w: a.w, h: a.h, ...r };
       }
       case "show_context_menu":
@@ -840,6 +841,8 @@
         if (st.host) return false;
         // __mock.hitLag：「藏」（0/1）要过这么久才在程序里生效（主线程被占住时几个调用攒着一起到，先发的可能后落地）
         if (st.hitLag && a.strip[0] === 0 && a.strip[1] === 1) await new Promise((r) => setTimeout(r, st.hitLag));
+        st.bridge = a.bridge || null;
+        if (st.bridge) (st.bridgeLog ||= []).push([st.pos.x + a.bridge[0], st.pos.y + a.bridge[1], a.bridge[2]]);
         st.hitRegion = { top: a.strip[0], bottom: a.strip[1] };
         (st.hitRegionLog ||= []).push(st.hitRegion);
         return true;
