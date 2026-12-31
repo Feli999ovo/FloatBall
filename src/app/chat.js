@@ -252,6 +252,7 @@ export function run(
   function finish(st = "done") {
     if (conv.busy === id) {
       conv.busy = conv.stop = null;
+      el._stop = null; // 气泡会随对话保留，结束后不再持有本轮停止回调。
       convs.delete(conv);
     }
     for (const [ask, pending] of pendingCards) if (pending.conv === conv) pendingCards.delete(ask);
@@ -282,6 +283,7 @@ export function run(
     }
   }
   el._stop = () => {
+    if (conv.busy !== id) return;
     invoke("cancel_chat", { id }).catch(() => {});
     finish("stop");
     txt.classList.remove("cursor");
