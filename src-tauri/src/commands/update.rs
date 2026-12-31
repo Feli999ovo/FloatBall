@@ -45,9 +45,10 @@ pub fn save_update_prefs(
     update_check: bool,
 ) -> Result<(), String> {
     settings_only(&window)?;
-    let mut next = state.cfg.lock().unwrap().clone();
-    next.update_check = update_check;
-    commit(&app, &state, next)
+    commit(&app, &state, |next| {
+        next.update_check = update_check;
+        Ok(())
+    })
 }
 
 /// 导出诊断包：生成 zip 放进下载文件夹，在文件管理器里选中它。返回保存的路径。不上传。

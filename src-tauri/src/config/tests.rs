@@ -123,6 +123,71 @@ fn roundtrip_and_defaults() {
 }
 
 #[test]
+fn config_update_serializes_independent_writers() {
+    use std::sync::{Barrier, Mutex};
+
+    let d = tempfile::tempdir().unwrap();
+    let legacy = d.path().join("config.json.tmp");
+    fs::write(&legacy, b"untouched").unwrap();
+    let cfg = Mutex::new(Config::default());
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            for i in 1..=16 {
+                update_locked(&cfg, d.path(), |next| {
+                    assert!(cfg.try_lock().is_err());
+                    next.position = Some((i as f64, 20.0));
+                    Ok(())
+                })
+                .unwrap();
+            }
+        });
+        scope.spawn(|| {
+            start.wait();
+            for i in 1..=16 {
+                let id = update_locked(&cfg, d.path(), |next| {
+                    next.upsert(model(&format!("model-{i}"))).map(|(id, _)| id)
+                })
+                .unwrap();
+                assert_eq!(id, i);
+            }
+        });
+    });
+    let saved = cfg.into_inner().unwrap();
+    assert_eq!(saved.position, Some((16.0, 20.0)));
+    assert_eq!(saved.models.len(), 16);
+    assert_eq!(Config::load(d.path()), saved);
+    assert_eq!(fs::read(legacy).unwrap(), b"untouched");
+}
+
+#[test]
+fn config_update_discards_failed_validation_and_failed_replace() {
+    let d = tempfile::tempdir().unwrap();
+    let cfg = std::sync::Mutex::new(Config::default());
+    let path = Config::path(d.path());
+    let error = update_locked(&cfg, d.path(), |next| {
+        next.memory_ask = true;
+        next.upsert(Model::default())
+    })
+    .unwrap_err();
+    assert!(error.contains("模型名"));
+    assert!(!path.exists());
+    assert_eq!(*cfg.lock().unwrap(), Config::default());
+
+    // 目录占住目标，写临时文件能成功但改名必定失败；不能遗留临时文件或修改内存。
+    fs::create_dir(&path).unwrap();
+    let result = update_locked(&cfg, d.path(), |next| {
+        next.position = Some((10.0, 20.0));
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(path.is_dir());
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    assert_eq!(*cfg.lock().unwrap(), Config::default());
+}
+
+#[test]
 fn voice_normalizes() {
     let v = Voice {
         lang: "fr".into(),
@@ -1334,6 +1399,14 @@ fn backup_failure_blocks_save_and_preserves_original() {
     // 禁止保存（包含 clone 出来的副本），原文件不被覆盖
     assert!(report.config.save(d.path()).is_err());
     assert!(report.config.clone().save(d.path()).is_err());
+    let cfg = std::sync::Mutex::new(report.config.clone());
+    let error = update_locked(&cfg, d.path(), |next| {
+        next.memory_ask = true;
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(error.contains("已禁止保存"));
+    assert_eq!(*cfg.lock().unwrap(), report.config);
     assert_eq!(fs::read(Config::path(d.path())).unwrap(), raw);
 
     // 目录占住 config.json 路径（读不了也无法硬链接备份）：同样禁止保存

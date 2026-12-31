@@ -85,32 +85,29 @@ pub(crate) fn system_glass() -> bool {
     }
 }
 
-/// 存盘，并告诉小球窗口设置变了
-pub(crate) fn commit(app: &AppHandle, state: &AppState, next: Config) -> Result<(), String> {
-    commit_with(app, state, next, || ())
-}
-
-fn commit_with<T>(
+/// 提交的是修改操作，不接收锁外取得的整份配置快照。
+pub(crate) fn commit<T>(
     app: &AppHandle,
     state: &AppState,
-    mut next: Config,
-    after_save: impl FnOnce() -> T,
+    edit: impl FnOnce(&mut Config) -> Result<T, String>,
 ) -> Result<T, String> {
-    let mut cfg = state.cfg.lock().unwrap();
-    // 定时任务和批准只由 commands/routine.rs 在同一把锁内更新；其他设置的旧快照不能覆盖它们。
-    next.routines = cfg.routines.clone();
-    next.save(&state.cfg_dir)?;
-    let out = after_save();
-    let mcp = (cfg.mcp != next.mcp).then(|| (state.mcp.clone(), next.mcp.clone()));
-    *cfg = next;
-    drop(cfg);
-    if let Some((m, servers)) = mcp {
+    let (out, mcp) = config::update_locked(&state.cfg, &state.cfg_dir, |next| {
+        let before = next.mcp.clone();
+        let out = edit(next)?;
+        Ok((out, (before != next.mcp).then(|| next.mcp.clone())))
+    })?;
+    if let Some(servers) = mcp {
+        let m = state.mcp.clone();
         tauri::async_runtime::spawn(async move { m.sync(&servers) });
     }
+    notify_config(app);
+    Ok(out)
+}
+
+pub(crate) fn notify_config(app: &AppHandle) {
     selection::wake();
     let _ = app.emit_to("main", "config", ());
     let _ = app.emit_to("selbar", "config", ()); // 划词工具栏缓存着配置（弹出时不再现取，省一次往返）
-    Ok(out)
 }
 
 /// 新增或修改模型库里的一个模型。api_key：None 表示不改；Some("") 表示删除。返回模型的编号。
@@ -122,8 +119,8 @@ pub fn save_model(
     model: Model,
     api_key: Option<String>,
 ) -> Result<u32, String> {
-    let mut next = state.cfg.lock().unwrap().clone();
-    let (id, new) = next.upsert(model)?;
+    // 只预判钥匙串所需的编号，实际提交时在最新配置上重新校验、分配。
+    let (id, new) = state.cfg.lock().unwrap().clone().upsert(model.clone())?;
     // 新模型用的可能是以前删掉的那个编号：先把那个编号下的 Key 清掉，不能让它接着用别的模型的 Key
     if new {
         config::set_api_key(id, "")?;
@@ -131,16 +128,21 @@ pub fn save_model(
     if let Some(k) = api_key {
         config::set_api_key(id, k.trim())?;
     }
-    commit(&app, &state, next)?;
-    Ok(id)
+    commit(&app, &state, |next| {
+        if next.upsert(model)? != (id, new) {
+            return Err("模型编号已变更，请刷新后重试".into());
+        }
+        Ok(id)
+    })
 }
 
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn delete_model(app: AppHandle, state: State<'_, AppState>, id: u32) -> Result<(), String> {
-    let mut next = state.cfg.lock().unwrap().clone();
-    next.remove(id);
-    commit(&app, &state, next)?;
+    commit(&app, &state, |next| {
+        next.remove(id);
+        Ok(())
+    })?;
     config::set_api_key(id, "")
 }
 
@@ -151,12 +153,13 @@ pub fn set_default_model(
     state: State<'_, AppState>,
     id: u32,
 ) -> Result<(), String> {
-    let mut next = state.cfg.lock().unwrap().clone();
-    if !next.models.iter().any(|m| m.id == id) {
-        return Err("这个模型已经不在了".into());
-    }
-    next.default_model = id;
-    commit(&app, &state, next)
+    commit(&app, &state, |next| {
+        if !next.models.iter().any(|m| m.id == id) {
+            return Err("这个模型已经不在了".into());
+        }
+        next.default_model = id;
+        Ok(())
+    })
 }
 
 /// 查模型能力（models.dev 资料）
@@ -328,7 +331,22 @@ pub fn save_prefs(
     state: State<'_, AppState>,
     prefs: Prefs,
 ) -> Result<Option<String>, String> {
-    let mut next = state.cfg.lock().unwrap().clone();
+    let (turned_on, plan) = config::update_locked(&state.cfg, &state.cfg_dir, |next| {
+        let turned_on = apply_prefs(next, prefs);
+        Ok((turned_on, next.shortcut_plan()?))
+    })?;
+    // 存盘失败时保留原来的注册；注册和通知都在配置锁外进行。
+    let shortcuts = register_shortcuts(&app, &plan);
+    let busy = shortcuts.warning.clone();
+    *state.shortcuts.lock().unwrap() = shortcuts;
+    notify_config(&app);
+    if turned_on {
+        refresh_catalog(&app, false);
+    }
+    Ok(busy)
+}
+
+fn apply_prefs(next: &mut Config, prefs: Prefs) -> bool {
     next.shortcut = prefs.shortcut.trim().to_string();
     next.capture_shortcut = prefs.capture_shortcut.trim().to_string();
     if let Some(v) = prefs.win_shortcut {
@@ -396,18 +414,7 @@ pub fn save_prefs(
     if let Some(v) = prefs.catalog_auto {
         next.catalog_auto = v;
     }
-    let plan = next.shortcut_plan()?;
-    // 存盘失败时保留原来的注册；占用只影响实际注册，不改用户写下的快捷键。
-    let busy = commit_with(&app, &state, next, || {
-        let shortcuts = register_shortcuts(&app, &plan);
-        let busy = shortcuts.warning.clone();
-        *state.shortcuts.lock().unwrap() = shortcuts;
-        busy
-    })?;
-    if turned_on {
-        refresh_catalog(&app, false);
-    }
-    Ok(busy)
+    turned_on
 }
 
 /// 新建或修改一个 Agent，返回它的 id
@@ -610,13 +617,14 @@ pub fn save_limits(
     state: State<'_, AppState>,
     limits: config::Limits,
 ) -> Result<(), String> {
-    let mut next = state.cfg.lock().unwrap().clone();
-    next.limits = config::Limits {
-        tokens: limits.tokens,
-        steps: limits.steps.clamp(1, 500),
-        parallel: limits.parallel.clamp(1, 10),
-    };
-    commit(&app, &state, next)
+    commit(&app, &state, |next| {
+        next.limits = config::Limits {
+            tokens: limits.tokens,
+            steps: limits.steps.clamp(1, 500),
+            parallel: limits.parallel.clamp(1, 10),
+        };
+        Ok(())
+    })
 }
 
 /// 记忆偏好：只保存是否在记住前询问
@@ -627,9 +635,10 @@ pub fn save_memory_prefs(
     state: State<'_, AppState>,
     memory_ask: bool,
 ) -> Result<(), String> {
-    let mut next = state.cfg.lock().unwrap().clone();
-    next.memory_ask = memory_ask;
-    commit(&app, &state, next)
+    commit(&app, &state, |next| {
+        next.memory_ask = memory_ask;
+        Ok(())
+    })
 }
 
 /// 交给终端偏好：只保存设置，不打开终端或运行自定义命令
@@ -641,10 +650,11 @@ pub fn save_handoff_prefs(
     custom: String,
     hint: bool,
 ) -> Result<(), String> {
-    let mut next = state.cfg.lock().unwrap().clone();
-    next.handoff.custom = custom;
-    next.handoff.hint = hint;
-    commit(&app, &state, next)
+    commit(&app, &state, |next| {
+        next.handoff.custom = custom;
+        next.handoff.hint = hint;
+        Ok(())
+    })
 }
 
 /// 表单里填了 Key 就用填的；没填就用这个模型已经存的

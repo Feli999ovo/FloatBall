@@ -118,10 +118,16 @@ pub fn chat(
         memory,
         remember: Box::new(move |a: config::Allow| {
             let st = app2.state::<AppState>();
-            let mut next = st.cfg.lock().unwrap().clone();
-            if !next.always_allow.contains(&a) {
-                next.always_allow.push(a);
-                let _ = commit(&app2, &st, next);
+            let mut cfg = st.cfg.lock().unwrap();
+            if cfg.always_allow.contains(&a) {
+                return;
+            }
+            let mut next = cfg.clone();
+            next.always_allow.push(a);
+            if next.save(&st.cfg_dir).is_ok() {
+                *cfg = next;
+                drop(cfg);
+                notify_config(&app2);
                 let _ = app2.emit_to("settings", "config", ());
             }
         }),
@@ -276,17 +282,13 @@ pub async fn save_perm(
         }
         Some(_) => return Err("未知的文件夹操作".into()),
     };
-    let mut next = state.cfg.lock().unwrap().clone();
-    apply_perm(
-        &mut next,
-        always_allow,
-        pause_away,
-        permission_mode.as_deref(),
-    )?;
-    if let Some(folder) = folder {
-        next.auto_write_dir = folder;
-    }
-    commit(&app, &state, next)
+    commit(&app, &state, |next| {
+        apply_perm(next, always_allow, pause_away, permission_mode.as_deref())?;
+        if let Some(folder) = folder {
+            next.auto_write_dir = folder;
+        }
+        Ok(())
+    })
 }
 
 fn apply_perm(

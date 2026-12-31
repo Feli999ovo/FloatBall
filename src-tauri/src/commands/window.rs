@@ -3,9 +3,10 @@ use crate::*;
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn save_position(state: State<'_, AppState>, x: f64, y: f64) -> Result<(), String> {
-    let mut c = state.cfg.lock().unwrap();
-    c.position = Some((x, y));
-    c.save(&state.cfg_dir)
+    config::update_locked(&state.cfg, &state.cfg_dir, |next| {
+        next.position = Some((x, y));
+        Ok(())
+    })
 }
 
 /// 设置是一个单独的普通窗口，已经开着就把它带到前面。
