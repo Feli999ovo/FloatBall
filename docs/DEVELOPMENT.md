@@ -37,7 +37,7 @@ python3 -m pytest tools/ui_tests
 
 全量 CI 检查还包括格式、静态检查、前后端接口核对、Windows 安装卸载和打包；不要把浏览器 mock 测试当作桌面真机验证。
 
-**Windows 桌面录制和截图仅限隔离测试机**（如一次性 CI 虚拟机）。`tools/record-drag-windows.ps1`、`tools/audit-windows.ps1` 和 `tools/shoot-windows.ps1` 会按进程名强制结束 `floatball`，可能关闭非脚本启动的实例。不要在日常使用或含真实数据的电脑上运行。
+**Windows 桌面录制和截图仅限隔离测试机**（如一次性 CI 虚拟机）。`tools/record-drag-windows.ps1`、`tools/audit-windows.ps1` 和 `tools/shoot-windows.ps1` 会改变桌面状态、模拟键鼠输入或启停进程。旧版脚本或部分执行路径还可能按进程名清理，误关其他实例。禁止在日用机或含真实数据的环境中运行。
 
 ---
 
