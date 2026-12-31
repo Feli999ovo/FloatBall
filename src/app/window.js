@@ -388,7 +388,7 @@ export function stageCard(p) {
   body.classList.add("big");
   stage.setBox(BIG_W, h, x, y);
   cardBox = { x, y, h, bx, flipX };
-  $("#card").classList.remove("glassy");
+  clearCardBackdrop();
   barPosition();
   if (S.open) fitNow();
 }
@@ -401,28 +401,48 @@ function barPosition() {
   bar.style.left = `${bx - x - PAD + (flipX ? CAP_W - barWidth() : 0)}px`;
 }
 
-async function stageBackdrop(box) {
-  const { x, y, h } = box,
-    a = stage.area(),
-    k = a.mon.s,
-    side = mutable.SMALL;
-  const [bd, cl] = await Promise.all([
-    grabBackdrop({ x, y, w: BIG_W, h }, a),
-    grabCapLens({ x: x - side / 2, y: S.anchor.y - side / 2, w: BIG_W + side, h: side * 2 }, k),
-  ]);
-  if (!stage.host || !S.open || box !== cardBox) return;
-  if (cl?.same) {
-    // 胶囊身后的桌面和上次一样：接着用手上那张
-  } else if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
-  else
-    setCapBackdrop(bd, { x: Math.round(x * k), y: Math.round(y * k), w: Math.round(BIG_W * k), h: Math.round(h * k) });
-  if (bd) {
-    const card = $("#card");
+function clearCardBackdrop() {
+  $("#card").classList.remove("glass-pending", "glassy");
+}
+
+// 卡片拿到底图就用，不等胶囊的清晰透镜。只有胶囊需要在截不到时退回卡片底图。
+function applyBackdrops(bdP, clP, { x, y, h }, k, current, deadline = Infinity) {
+  const card = $("#card");
+  card.classList.add("glass-pending");
+  bdP.then((bd) => {
+    if (!current() || !card.classList.contains("glass-pending")) return;
+    card.classList.remove("glass-pending");
+    if (!S.open || !bd || performance.now() > deadline) return;
     card.style.setProperty("--bd", `url("${bd}")`);
     card.style.setProperty("--bd-size", `${BIG_W}px ${h}px`);
     card.classList.add("glassy");
     glassPos(card);
-  }
+  });
+  Promise.all([bdP, clP]).then(([bd, cl]) => {
+    if (!current() || !S.open || cl?.same) return;
+    if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
+    else
+      setCapBackdrop(bd, {
+        x: Math.round(x * k),
+        y: Math.round(y * k),
+        w: Math.round(BIG_W * k),
+        h: Math.round(h * k),
+      });
+  });
+}
+
+function stageBackdrop(box) {
+  const { x, y, h } = box,
+    a = stage.area(),
+    k = a.mon.s,
+    side = mutable.SMALL;
+  applyBackdrops(
+    grabBackdrop({ x, y, w: BIG_W, h }, a),
+    grabCapLens({ x: x - side / 2, y: S.anchor.y - side / 2, w: BIG_W + side, h: side * 2 }, k),
+    box,
+    k,
+    () => stage.host && box === cardBox,
+  );
 }
 
 async function changeStage(open, view, from) {
@@ -501,6 +521,7 @@ let cardT = 0;
 export function showCard() {
   clearTimeout(cardT);
   if (!S.open || S.card) return;
+  void $("#card").offsetWidth; // 原型 openChat：先按本次朝向排好隐藏态，再从胶囊一侧露出
   S.card = true;
   body.classList.add("card");
   fitNow();
@@ -659,11 +680,10 @@ async function expandNow(view, from) {
       ox = flipX ? x + BIG_W - PAD - OVER - ORB : x + PAD + OVER,
       oy = flipY ? y + h - PAD - ORB : y + PAD,
       push = { x: S.anchor.x + PAD - ox, y: S.anchor.y + PAD - oy };
-    const card = $("#card"),
-      app = $("#app");
-    card.classList.remove("glassy");
+    const app = $("#app");
+    clearCardBackdrop();
     // 截底图（卡片的毛玻璃底 + 胶囊透镜身后清晰的那一条，真机几十到几百毫秒）不等：以前等它，松手到形变第一帧要一百多毫秒。
-    // 先发出截图再动：截到的还是展开前的桌面。卡片的底图到之前是不透明的底，到了再淡入毛玻璃；形变走完还没到、或者这期间又收起 / 拖动了，就不用它。
+    // 先发出截图再动：截到的还是展开前的桌面。形变结束还没到、或这期间又收起 / 拖动了，就不用它。
     // 胶囊截不到（老系统、macOS 没授权）退回卡片那张（Windows），再不行就是原型的纯色底
     const k = a.mon ? a.mon.s : 1,
       S0 = mutable.SMALL,
@@ -691,24 +711,7 @@ async function expandNow(view, from) {
     body.classList.remove("collapsed");
     showView(view || "chat");
     fitNow();
-    Promise.all([bdP, clP]).then(([bd, cl]) => {
-      if (S.bdTok !== tok || !S.open) return;
-      if (cl?.same) {
-        // 胶囊身后的桌面和上次一样：接着用手上那张
-      } else if (cl) setCapBackdrop(cl.url, { x: cl.x, y: cl.y, w: cl.w, h: cl.h });
-      else
-        setCapBackdrop(bd, {
-          x: Math.round(x * k),
-          y: Math.round(y * k),
-          w: Math.round(BIG_W * k),
-          h: Math.round(h * k),
-        });
-      if (!bd || performance.now() - t0 > 900) return; // 形变走完还没到：卡片已经展开好了，底不再突然变
-      card.style.setProperty("--bd", 'url("' + bd + '")');
-      card.style.setProperty("--bd-size", BIG_W + "px " + h + "px");
-      card.style.setProperty("--bd-pos", -card.offsetLeft + "px " + -card.offsetTop + "px");
-      card.classList.add("glassy");
-    });
+    applyBackdrops(bdP, clP, { x, y, h }, k, () => S.bdTok === tok, t0 + 900);
     if (push.x || push.y)
       setTimeout(() => {
         if (!S.open) return;
@@ -752,6 +755,7 @@ export async function collapse() {
   mutable.morphing = true;
   S.open = false;
   S.bdTok = null; // 还没到的底图不再用
+  $("#card").classList.remove("glass-pending");
   clearTimeout(cardT);
   const t0 = performance.now();
   body.classList.add("morph", "collapsed");
@@ -1325,6 +1329,7 @@ export function initWindow() {
   appWin.onMoved(() => {
     if (stage.host) return;
     if (mutable.morphing || glide || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出 / 缩回、弹出小泡不算拖动
+    if (S.open) card.classList.remove("glass-pending"); // 窗口挪了，尚未返回的底图也不再用
     // 自己接管的拖动：松手时已经吸过边；拖动中和刚松手时程序挪窗口发来的 moved 不再重复处理
     if ((press && press.own) || performance.now() - (dragEndAt || -1e9) < 300) {
       if (S.open) $("#card").classList.remove("glassy");

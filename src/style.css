@@ -417,7 +417,8 @@ body:not(.collapsed) #capsule { opacity: 1; transform: none; transition: opacity
 
 /* ───────── 卡片 ───────── */
 #card { position: relative; isolation: isolate; flex: none; height: 260px; min-height: 0; display: flex; flex-direction: column; border-radius: 22px;
-  background: linear-gradient(180deg, rgba(34, 30, 58, 0.94), rgba(23, 20, 42, 0.95));
+  --card-ink: rgba(14, 12, 40, var(--tint, 0.58));
+  background: var(--card-solid, linear-gradient(180deg, rgba(34, 30, 58, 0.94), rgba(23, 20, 42, 0.95)));
   border: 1px solid var(--line); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 9px rgba(8, 6, 20, 0.3);
   /* 照原型 .x-chat：从胶囊那一侧裁切着长出来（0.38s 带过冲），收起时反着裁回去。展开后裁切框比卡片大一圈，不裁阴影和下拉菜单 */
   opacity: 0; visibility: hidden; clip-path: inset(0 0 70% 0 round 22px);
@@ -425,10 +426,13 @@ body:not(.collapsed) #capsule { opacity: 1; transform: none; transition: opacity
 /* 卡片和胶囊（不是 #bar）之间照旧 8：胶囊比小球高 / 矮多少，卡片就让开 / 靠近一半 */
 #card { margin-top: calc((var(--caph) - var(--orb)) / 2); }
 body.flip-y #card { margin: 0 0 calc((var(--caph) - var(--orb)) / 2); clip-path: inset(70% 0 0 0 round 22px); }
-/* 毛玻璃：程序在展开前截下卡片后面那块桌面、模糊后传过来（见 app.js 的 grabBackdrop），垫在一层墨色下面。拿不到时就是上面不透明的底。 */
-#card::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; opacity: 0; transition: opacity 0.3s;
-  background: linear-gradient(rgba(14, 12, 40, var(--tint, 0.58)), rgba(14, 12, 40, var(--tint, 0.58))), var(--bd, none) var(--bd-pos, 0 0) / var(--bd-size, auto) no-repeat; }
-#card.glassy::before { opacity: 1; }
+/* 只在卡片完全收走后瞬间换向。倒放期间 body.card 还在，仍按上面的曲线收起。 */
+body:not(.card) #card { transition: none; }
+/* 照原型 .x-glassy：从第一帧就隔着墨层透出桌面，只在墨层下淡入模糊图。截不到才用不透明底。 */
+#card:is(.glass-pending, .glassy) { background: none; }
+#card:is(.glass-pending, .glassy)::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--card-ink); }
+#card::before { content: ""; position: absolute; inset: 0; z-index: -2; border-radius: inherit; opacity: 0; }
+#card.glassy::before { opacity: 1; transition: opacity 0.3s; background: var(--bd, none) var(--bd-pos, 0 0) / var(--bd-size, auto) no-repeat; }
 /* 卡片照原型只在有内容时出来（body.card，见 window.js 的 showCard）：点小球只开胶囊 */
 body.card:not(.collapsed) #card { opacity: 1; visibility: visible; clip-path: inset(-16px round 38px);
   transition: clip-path 0.38s cubic-bezier(0.34, 1.45, 0.64, 1), opacity 0.18s cubic-bezier(0.23, 1, 0.32, 1), visibility 0s; }
@@ -732,8 +736,7 @@ body.collapsed #toast { display: none; }
 
 /* ───────── 外观设置（原型 lkSys / lkDock / lkCalm） ───────── */
 /* 跟随系统深浅色：系统为深色时卡片玻璃更深 */
-html.dark #card { background: linear-gradient(180deg, rgba(14, 12, 32, 0.97), rgba(8, 6, 26, 0.97)); }
-html.dark #card::before { background: linear-gradient(rgba(8, 6, 26, calc(var(--tint, 0.58) + 0.16)), rgba(8, 6, 26, calc(var(--tint, 0.58) + 0.16))), var(--bd, none) var(--bd-pos, 0 0) / var(--bd-size, auto) no-repeat; }
+html.dark #card { --card-ink: rgba(8, 6, 26, calc(var(--tint, 0.58) + 0.16)); --card-solid: linear-gradient(180deg, rgba(14, 12, 32, 0.97), rgba(8, 6, 26, 0.97)); }
 /* 减少动态效果：关掉漂浮、呼吸 */
 html.calm .float, html.calm .breath { animation: none !important; }
 /* 贴边（照原型 design-reference/index.html 第 104–121 行）：接触侧像压在玻璃上的水滴一样压平——失去 10% 宽度，
