@@ -20,6 +20,36 @@ pub async fn handoff_pick(start: String) -> Result<Option<String>, String> {
         .map_err(|e| e.to_string())?
 }
 
+fn remember_dir(dirs: &mut Vec<String>, dir: String) {
+    dirs.retain(|d| d != &dir);
+    dirs.insert(0, dir);
+    dirs.truncate(5);
+}
+
+// 设置页只请求选择。起点取自已保存的项目，只有系统选择器确认的结果能进历史。
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub async fn handoff_pick_default(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Option<Vec<String>>, String> {
+    if window.label() != "settings" {
+        return Err("只能在设置窗口里操作".into());
+    }
+    let start = {
+        let cfg = state.cfg.lock().unwrap();
+        cfg.handoff.dirs.first().cloned().unwrap_or_default()
+    };
+    let Some(dir) = handoff_pick(start).await? else {
+        return Ok(None);
+    };
+    commit(&app, &state, |next| {
+        remember_dir(&mut next.handoff.dirs, dir);
+        Ok(Some(next.handoff.dirs.clone()))
+    })
+}
+
 /// 交给终端：写好交接说明，在终端里、项目文件夹下打开工具。
 /// tool = "custom" 时运行自定义命令。返回 (说明文件, 要粘贴的那句话；能直接带上时为空)
 #[tauri::command]
@@ -81,10 +111,7 @@ pub fn handoff_go(
         h.term = term;
         h.save = save;
         h.custom = custom.trim().to_string();
-        let ds = d.display().to_string();
-        h.dirs.retain(|x| x != &ds);
-        h.dirs.insert(0, ds);
-        h.dirs.truncate(5);
+        remember_dir(&mut h.dirs, d.display().to_string());
         Ok(())
     })?;
     Ok((file.display().to_string(), paste))

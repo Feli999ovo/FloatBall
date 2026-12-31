@@ -57,10 +57,11 @@ export const commands = {
 	/**  记忆偏好：只保存是否在记住前询问 */
 	saveMemoryPrefs: (memoryAsk: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_memory_prefs", { memoryAsk }, options),
 	/**  交给终端偏好：只保存设置，不打开终端或运行自定义命令 */
-	saveHandoffPrefs: (custom: string, hint: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_handoff_prefs", { custom, hint }, options),
+	saveHandoffPrefs: (custom: string | null, hint: boolean | null, tool: string | null, term: string | null, save: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_handoff_prefs", { custom, hint, tool, term, save }, options),
 	/**  交给终端：扫描本机装了的编程 CLI 和终端（只读 PATH，不运行它们） */
 	handoffScan: (options?: InvokeOptions) => __TAURI_INVOKE<Scan>("handoff_scan", undefined, options),
 	handoffPick: (start: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("handoff_pick", { start }, options),
+	handoffPickDefault: (options?: InvokeOptions) => __TAURI_INVOKE<string[] | null>("handoff_pick_default", undefined, options),
 	/**
 	 *  交给终端：写好交接说明，在终端里、项目文件夹下打开工具。
 	 *  tool = "custom" 时运行自定义命令。返回 (说明文件, 要粘贴的那句话；能直接带上时为空)

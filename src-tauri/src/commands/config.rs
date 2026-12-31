@@ -681,12 +681,30 @@ pub fn save_memory_prefs(
 pub fn save_handoff_prefs(
     app: AppHandle,
     state: State<'_, AppState>,
-    custom: String,
-    hint: bool,
+    custom: Option<String>,
+    hint: Option<bool>,
+    tool: Option<String>,
+    term: Option<String>,
+    save: Option<bool>,
 ) -> Result<(), String> {
+    // 只合并本次编辑的字段，旧版只传 custom / hint。目录不从这里接收。
     commit(&app, &state, |next| {
-        next.handoff.custom = custom;
-        next.handoff.hint = hint;
+        let h = &mut next.handoff;
+        if let Some(custom) = custom {
+            h.custom = custom;
+        }
+        if let Some(hint) = hint {
+            h.hint = hint;
+        }
+        if let Some(tool) = tool {
+            h.tool = tool;
+        }
+        if let Some(term) = term {
+            h.term = term;
+        }
+        if let Some(save) = save {
+            h.save = save;
+        }
         Ok(())
     })
 }

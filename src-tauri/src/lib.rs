@@ -37,6 +37,7 @@ macro_rules! floatball_commands {
             commands::config::save_handoff_prefs,
             commands::handoff::handoff_scan,
             commands::handoff::handoff_pick,
+            commands::handoff::handoff_pick_default,
             commands::handoff::handoff_go,
             commands::routine::save_routine,
             commands::routine::approve_routine,

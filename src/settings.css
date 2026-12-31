@@ -501,6 +501,8 @@ body.win .x-win.x-setw{border-radius:20px;box-shadow:inset 0 0 0 1px rgba(255,25
 /* Agents 页底部：沿用预算卡和表单，不改变设置窗口大小。 */
 .x-hoset { margin-top: 12px; }
 .x-hoset .x-field { display: block; }
+.x-hoset select.x-in { padding-right: 26px; text-overflow: ellipsis; }
+#hoDefDir { flex: 1; min-width: 0; font-family: "Geist Mono", ui-monospace, monospace; }
 .x-hoset .x-lh { gap: 8px; flex-wrap: wrap; }
 .x-hoset .x-lh p { margin-right: auto; }
 #hoScanR { font: var(--type-caption); color: rgba(255,255,255,.6); }
