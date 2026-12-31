@@ -590,17 +590,124 @@ fn sweep_skill_files(data_dir: &std::path::Path, keep: &std::collections::HashSe
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn delete_agent(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     let mut cfg = state.cfg.lock().unwrap();
-    let mut next = cfg.clone();
-    next.remove_agent(&id)?;
-    with_store(&state, |s| s.delete_memory(&id, None))?;
-    next.save(&state.cfg_dir)?;
-    *cfg = next;
+    // 与 AppMemory::add 一样先锁配置再锁数据库，删除期间不能再写入这个 Agent 的记忆。
+    remove_agent_with_memory(
+        &mut cfg,
+        &state.cfg_dir,
+        state.store.lock().unwrap().as_ref(),
+        &id,
+    )?;
     drop(cfg);
     selection::wake();
     let _ = app.emit_to("main", "config", ());
     let _ = app.emit_to("selbar", "config", ()); // 划词工具栏缓存着配置（弹出时不再现取，省一次往返）
     let _ = app.emit("memory:changed", id);
     Ok(())
+}
+
+fn remove_agent_with_memory(
+    cfg: &mut Config,
+    dir: &std::path::Path,
+    store: Option<&store::Store>,
+    id: &str,
+) -> Result<(), String> {
+    let mut next = cfg.clone();
+    next.remove_agent(id)?;
+    next.ensure_save_allowed()?;
+    let tx = store
+        .ok_or("历史记录数据库打不开，未删除 Agent，请重试")?
+        .stage_memory_deletion(id)
+        .map_err(|e| format!("清理记忆失败，未删除 Agent，请重试：{e}"))?;
+    // 写盘失败时丢弃事务，原记忆仍在。
+    next.save(dir)
+        .map_err(|e| format!("保存设置失败，未删除 Agent，请重试：{e}"))?;
+    if let Err(e) = tx.commit() {
+        // SQLite 在提交时也可能失败。保留内存中的原 Agent 供重试，并补偿已落盘的设置。
+        if let Err(restore) = cfg.save(dir) {
+            return Err(format!(
+                "提交记忆清理失败（{e}），恢复原设置也失败（{restore}），请在退出前重试删除"
+            ));
+        }
+        return Err(format!("提交记忆清理失败，已恢复原设置，请重试：{e}"));
+    }
+    *cfg = next;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn agent_removal_blocked_or_failed_save_keeps_agent_and_memory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    let store = store::Store::from_conn(db).unwrap();
+    let row = store.remember("research", "原记忆").unwrap();
+    // 目录占住 config.json，读取和备份均失败，得到禁止保存的配置。
+    std::fs::create_dir(Config::path(dir)).unwrap();
+    let mut blocked = Config::load(dir);
+    let err = remove_agent_with_memory(&mut blocked, dir, Some(&store), "research").unwrap_err();
+    assert!(err.contains("禁止保存"));
+    assert!(blocked.agents.iter().any(|a| a.id == "research"));
+    assert!(Config::path(dir).is_dir());
+
+    // 用普通文件占住设置目录，让真正的 save 在事务开始后失败。
+    let file = dir.join("not-a-dir");
+    std::fs::write(&file, b"keep").unwrap();
+    let mut cfg = Config::default();
+    let err = remove_agent_with_memory(&mut cfg, &file, Some(&store), "research").unwrap_err();
+    assert!(err.contains("保存设置失败"));
+    assert_eq!(std::fs::read(&file).unwrap().as_slice(), b"keep");
+    assert_eq!(cfg, Config::default());
+    assert_eq!(store.memory("research", 1).unwrap()[0].id, row);
+}
+
+#[cfg(test)]
+#[test]
+fn agent_removal_sqlite_failures_allow_retry_and_only_remove_target_memory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut cfg = Config::default();
+    cfg.save(dir).unwrap();
+    let before = std::fs::read(Config::path(dir)).unwrap();
+    let old = cfg
+        .agents
+        .iter()
+        .find(|a| a.id == "research")
+        .unwrap()
+        .clone();
+    let store = store::Store::open(dir).unwrap();
+    let row = store.remember("research", "原记忆").unwrap();
+    let other = store.remember("lead", "主控记忆").unwrap();
+    let db = rusqlite::Connection::open(dir.join("history.db")).unwrap();
+    assert!(remove_agent_with_memory(&mut cfg, dir, Some(&store), "lead").is_err());
+    assert!(remove_agent_with_memory(&mut cfg, dir, None, "research").is_err());
+    // 分别在 DELETE 和 COMMIT 处失败，后者必须补偿已经写入的配置。
+    db.execute_batch(
+        "CREATE TRIGGER stop_delete BEFORE DELETE ON agent_memory
+         BEGIN SELECT RAISE(ABORT, 'stop'); END;
+         CREATE TABLE guard(row_id INTEGER REFERENCES agent_memory(id)
+                            DEFERRABLE INITIALLY DEFERRED);",
+    )
+    .unwrap();
+    db.execute("INSERT INTO guard VALUES (?1)", [row]).unwrap();
+    for expected in ["清理记忆失败", "提交记忆清理失败"] {
+        let err = remove_agent_with_memory(&mut cfg, dir, Some(&store), "research").unwrap_err();
+        assert!(err.starts_with(expected), "{err}");
+        assert_eq!(cfg, Config::default());
+        assert_eq!(std::fs::read(Config::path(dir)).unwrap(), before);
+        assert_eq!(store.memory("research", 1).unwrap()[0].id, row);
+        db.execute_batch("DROP TRIGGER IF EXISTS stop_delete")
+            .unwrap();
+    }
+    db.execute_batch("DROP TABLE guard").unwrap();
+    remove_agent_with_memory(&mut cfg, dir, Some(&store), "research").unwrap();
+    assert_eq!(Config::load(dir), cfg);
+    assert!(!cfg.agents.iter().any(|a| a.id == "research"));
+    assert!(store.memory("research", 1).unwrap().is_empty());
+    assert_eq!(store.memory("lead", 1).unwrap()[0].id, other);
+    // 即使从旧表单再保存，已不存在的预设 id 也不能交给新 Agent。
+    let new_id = cfg.upsert_agent(old).unwrap();
+    assert_ne!(new_id, "research");
 }
 
 #[tauri::command]
