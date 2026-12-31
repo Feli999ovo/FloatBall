@@ -686,6 +686,62 @@ function D2Click($point, [string]$mark = '') {
   if ($mark) { M $mark }
   LUp
 }
+# s35：从实际落点锁定根窗，不按标题重新枚举（可能先取到隐藏同名窗）。
+function PeekPoint([string]$name, [IntPtr]$expected, [switch]$Grab) {
+  $atOrb = $name -eq $orbName
+  $hw = if ($Grab -and -not $name) { [Audit.W]::RootAt(250, 200) } elseif ($atOrb) { [Audit.W]::RootAt($BX, $BY) } else { $expected }
+  $title = if ($Grab) { '截屏提问' } else { '悬浮球' }
+  $buf = New-Object Text.StringBuilder 64
+  $owner = [uint32]0; $box = New-Object Audit.W+RECT
+  if ($hw -eq [IntPtr]::Zero -or ($expected -ne [IntPtr]::Zero -and $hw -ne $expected) -or
+      -not [Audit.W]::GetWindowThreadProcessId($hw, [ref]$owner) -or $owner -ne $script:appPid -or
+      -not [Audit.W]::IsWindowVisible($hw) -or -not [Audit.W]::GetWindowTextW($hw, $buf, $buf.Capacity) -or
+      $buf.ToString() -cne $title -or -not [Audit.W]::GetWindowRect($hw, [ref]$box)) { throw "非本次可见$title HWND=$hw PID=$owner 期望=$expected" }
+  $where = "HWND=$hw LTRB=$($box.Left),$($box.Top),$($box.Right),$($box.Bottom)"
+  if ($atOrb -and ($box.Left -ne ($BX - 60) -or $box.Top -ne ($BY - 60) -or $box.Right -ne ($BX + 60) -or $box.Bottom -ne ($BY + 60))) { throw "小球未归位 $where" }
+  $focus = $Grab -or $name -eq '输入问题'
+  if ($focus -and [Audit.W]::GetForegroundWindow() -ne $hw) { throw "未拿到前台 $where" }
+  if ($Grab -and -not $name) { return @{ hwnd = $hw } }   # 框选前先核实遮罩，框选后再核验按钮
+  $type = if ($name -eq '输入问题') { [System.Windows.Automation.ControlType]::Edit } else { [System.Windows.Automation.ControlType]::Button }
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+  $hits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  $detail = ''
+  foreach ($el in $hits) {
+    $ui = $el.Current; $r = $ui.BoundingRectangle
+    $detail = "$($ui.ControlType.ProgrammaticName) offscreen=$($ui.IsOffscreen) enabled=$($ui.IsEnabled) focus=$($ui.HasKeyboardFocus) rect=$r"
+    if ($ui.ControlType -ne $type -or $ui.IsOffscreen -or -not $ui.IsEnabled -or $r.IsEmpty -or $r.Width -lt 1 -or $r.Height -lt 1) { continue }
+    $x = [int]($r.X + $r.Width/2); $y = [int]($r.Y + $r.Height/2)
+    if ($atOrb -and ([Math]::Abs($x - $BX) -gt 8 -or [Math]::Abs($y - $BY) -gt 8)) { continue }
+    if ([Audit.W]::RootAt($x, $y) -ne $hw -or ($focus -and -not $ui.HasKeyboardFocus)) { continue }
+    return @{ hwnd = $hw; x = $x; y = $y }
+  }
+  throw "UIA 同名=$($hits.Count)，未命中可见可用控件（要求焦点=$focus）$where $detail"
+}
+
+function Wait-PeekPoint([string]$name, [int]$ms, [IntPtr]$expected = [IntPtr]::Zero, [switch]$Grab, [switch]$Stable) {
+  # 初始 45s 包含 Start-App。首启提示扩窗、换柄、UIA 失效都重新计时。
+  $limit = if ($Stable) { $ms } else { $clock.ElapsedMilliseconds + $ms }
+  $held = [IntPtr]::Zero; $last = '尚未就绪'
+  do {
+    if ($script:proc.HasExited -or $script:proc.Id -ne $script:appPid) { throw 's35 未验：本次进程已不可用' }
+    try {
+      $pt = PeekPoint $name $expected -Grab:$Grab
+      if (-not $Stable) { return $pt }
+      $now = $clock.ElapsedMilliseconds
+      if ($held -ne $pt.hwnd -or $now - $previous -gt 750) { $held = $pt.hwnd; $since = $now }   # UIA 长阻塞不算连续稳定
+      $previous = $now
+      $last = "HWND=$held 球心=$($pt.x),$($pt.y) 稳定=$($now - $since)ms"
+      if ($now -lt $limit -and $now - $since -ge 4000) { Log "s35 PID=$script:appPid $last"; return $pt }
+    } catch { $held = [IntPtr]::Zero; $last = $_.Exception.Message }
+    if ($clock.ElapsedMilliseconds + 150 -ge $limit) { break }
+    Start-Sleep -Milliseconds 150
+  } while ($clock.ElapsedMilliseconds -lt $limit)
+  Say 's35 未验，本次可见窗口'
+  if (-not $name) { $name = '截屏提问遮罩' }
+  throw "s35 未验：$name PID=$script:appPid 启动后 $($clock.ElapsedMilliseconds)ms，$last"
+}
+
 # chat.js 只在后台完成时 showPeek：先收起，再等本轮 slow 的 20 字摘要，不能把首启提示或悬停泡当回答。
 function PeekAudit {
   Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
@@ -693,34 +749,39 @@ function PeekAudit {
   MoveTo 120 700
   Patch-Config
   if ($LASTEXITCODE) { throw 's35 未验：假模型配置失败' }
+  $orbName = '悬浮球：点一下打开，拖动换位置，右键更多'
+  $clock = [Diagnostics.Stopwatch]::StartNew()
   Start-App
-  $small = { $p = Ball; $p -and $p[0] -eq $BX -and $p[1] -eq $BY }
-  D2Wait $small 's35 未验：未等到初始小球归位' 12000 | Out-Null
+  $main = (Wait-PeekPoint $orbName 45000 -Stable).hwnd
   Scene 's35_回复泡截屏提问' 'slow 后台完成 → 回复泡可见 → Alt+S → 框选 → 问问它' 'full' 30 3800 {
-    Click $BX $BY; Start-Sleep -Milliseconds 1400
-    [void](D2Target '悬浮球' '输入问题')
+    [void](Wait-PeekPoint $orbName 0 $main)
+    M "home:$main"; Click $BX $BY; Start-Sleep -Milliseconds 1400
+    $inputPoint = Wait-PeekPoint '输入问题' 5000 $main
+    M "input:$($inputPoint.x),$($inputPoint.y)"
     TypeText 'slow please'; Start-Sleep -Milliseconds 300; M 'sent'; Key 0x0D
     MoveTo 300 300; Start-Sleep -Milliseconds 2100; M 'fold'; TypeText '% '
-    D2Wait $small '未验：未见卡片收回原球位' 2500 | Out-Null
+    [void](Wait-PeekPoint $orbName 2500 $main)
     M 'collapsed'
     $reply = '好的，我慢慢说：这是一段用来观察「思考」…'
-    [void](D2Target '悬浮球' $reply 9000)
+    [void](Wait-PeekPoint $reply 9000 $main)
     M 'peek'; Start-Sleep -Milliseconds 500
-    $bubble = D2Target '悬浮球' $reply 500
+    $bubble = Wait-PeekPoint $reply 500 $main
     $box = New-Object Audit.W+RECT
     if (-not [Audit.W]::GetWindowRect($bubble.hwnd, [ref]$box) -or $box.Right -ne ($BX + 60) -or $box.Bottom -ne ($BY + 60) -or
         $box.Right - $box.Left -ne 380 -or $box.Bottom - $box.Top -ne 180 -or $bubble.x -ge $BX -or $bubble.y -ge $BY) {
-      throw '未验：未确认回复泡仍在球左上方的扩窗内'
+      throw "未验：回复泡坐标=$($bubble.x),$($bubble.y) 与球左上扩窗不符 HWND=$main LTRB=$($box.Left),$($box.Top),$($box.Right),$($box.Bottom)"
     }
     $sinceKey = [Diagnostics.Stopwatch]::StartNew()
     M "reply:$reply ($($bubble.x),$($bubble.y))"; M 'key'; TypeText '%s'; Start-Sleep -Milliseconds 1500
     MoveTo 250 200; Start-Sleep -Milliseconds 150
-    if ([Audit.W]::RootAt(250, 200) -ne (D2Window '截屏提问')) { throw '未验：选区未就绪' }
+    $overlay = (Wait-PeekPoint '' 0 -Grab).hwnd
+    M "overlay:$overlay"
     M 'down'; LDown
     try { Glide 250 200 650 480 450; Start-Sleep -Milliseconds 80 } finally { LUp; M 'up' }
-    [void](D2Target '截屏提问' '问问它' 2000)
+    [void](Wait-PeekPoint '问问它' 2000 $overlay -Grab)
     # 两侧按 Alt+S 对齐，尽量消除拖框调度耗时对后段飞行对拍的影响。
     Start-Sleep -Milliseconds ([Math]::Max(500L, 4000 - $sinceKey.ElapsedMilliseconds))
+    [void](Wait-PeekPoint '问问它' 0 $overlay -Grab)
     if ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -ne '问问它') { throw '未验：框选后未聚焦问问它' }
     M 'ask'; Key 0x0D
   }
@@ -975,7 +1036,10 @@ if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
 
 $script:starts = 0
 if ($Only -ceq 's35') {
-  try { PeekAudit } finally {
+  try { PeekAudit } catch {
+    $_.Exception.Message | Set-Content -Encoding UTF8 (Join-Path $Out 's35-startup.txt')
+    throw
+  } finally {
     $rec.Stop(); Stop-D2App
     if (-not $mock.HasExited) { Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue }
   }
