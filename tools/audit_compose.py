@@ -40,6 +40,9 @@ KEYS = {
     "s22": [("dbl", t) for t in (0, 300, 700, 1200, 1700)],
     "s23": [("open", t) for t in (0, 300, 800, 1500, 2400)],
     "s24": [("enter", t) for t in (0, 300, 800, 1500, 2300)],
+    "s35": [("sent", 900), ("fold", 0), ("peek", 300)]
+           + [("key", t) for t in (-200, 0, 120, 220, 400, 1000)] + [("down", 250), ("up", 600)]
+           + [("ask", t) for t in (0, 150, 300, 450, 620, 800, 1000, 1300, 2100, 3300)],
     # 两次按住时各看一帧指针，松手起对齐 120ms 过渡，再看停稳的玻璃和收起结果。
     "s29": [("moreDown", 50)] + [("moreOpen", t) for t in (0, 45, 85, 120, 350)]
            + [("againDown", 50)] + [("moreClose", t) for t in (0, 45, 85, 120, 350)],
@@ -61,6 +64,13 @@ def load(d):
     if not d or not os.path.isfile(os.path.join(d, "frames.tsv")):
         return None
     rows = [l.split("\t") for l in open(os.path.join(d, "frames.tsv")).read().split("\n") if l.strip()]
+    if os.path.basename(d) == PEEK and os.path.isfile(os.path.join(d, "cdp_ms.json")):
+        with open(os.path.join(d, "cdp_ms.json")) as f:
+            stamps = json.load(f)
+        if not isinstance(stamps, list) or len(stamps) != len(rows) or not all(isinstance(t, int) for t in stamps):
+            raise ValueError("原型实帧时标缺失")
+        for row, stamp in zip(rows, stamps):
+            row[1] = stamp
     marks = {}
     for l in open(os.path.join(d, "marks.tsv"), encoding="utf-8-sig").read().split("\n"):
         if "\t" in l:
@@ -96,6 +106,37 @@ def check_d2(side, key, platform):
     return side, ""
 
 
+PEEK = "s35_回复泡截屏提问"
+
+
+def peek_gap(root, proto):
+    """只核实前置、动作及帧覆盖，飞行落点仍须人工看并排帧。"""
+    try:
+        path = os.path.join(root, PEEK)
+        side = load(path)
+        with open(os.path.join(path, "meta.json"), encoding="utf-8-sig") as f:
+            meta = json.load(f)
+        if (not side or not side["ts"] or not isinstance(meta, dict) or meta.get("error", True)
+                or meta.get("id") != PEEK or meta.get("region") != [0, 0, 1024, 768]
+                or (proto and (not meta.get("screencast_frames") or not os.path.isfile(os.path.join(path, "cdp_ms.json"))))):
+            return "缺帧或录制失败，见 meta.json"
+        m, ts = side["marks"], side["ts"]
+        reply, = [t for s, t in m.items() if s.startswith("reply:") and s[6:].strip()]
+        if not (ts[0] <= m["sent"] < m["fold"] <= m["collapsed"] <= m["peek"] <= reply - 450
+                and reply <= m["key"] < m["down"] < m["up"] < m["ask"]):
+            return "回复泡或截屏动作顺序不符"
+        if (meta.get("frames") != len(ts) or ts != sorted(ts)
+                or not all(os.path.isfile(fpath(path, i)) for i in range(len(ts)))):
+            return "帧序列不完整"
+        for mark, off in KEYS["s35"]:
+            t = m[mark] + off
+            if not ts[0] <= t <= ts[-1] or t - ts[bisect.bisect_right(ts, t) - 1] > 200:
+                return f"{mark}{off:+d}ms 缺少实帧"
+        return ""
+    except (OSError, ValueError, IndexError, KeyError):
+        return "缺少本轮回复泡、截屏动作或有效录帧"
+
+
 def frame_at(side, ms):
     """时刻 ms（相对录制开始）那一刻的帧：时间戳 ≤ ms 的最后一帧"""
     ts = side["ts"]; i = max(0, bisect.bisect_right(ts, ms) - 1)
@@ -128,10 +169,20 @@ def main():
     pdir, wdir, out = sys.argv[1], sys.argv[2], sys.argv[3]
     fp = sys.argv[4] if len(sys.argv) > 4 else None
     os.makedirs(out, exist_ok=True)
+    peek_only = os.environ.get("AUDIT_ONLY") == "s35"
+    if peek_only:
+        gaps = [f"{name}：{gap}" for name, gap in (("原型", peek_gap(pdir, True)), ("Windows", peek_gap(wdir, False))) if gap]
+        if gaps:
+            msg = "未验 · " + "；".join(gaps)
+            print(PEEK, msg)
+            placeholder(1500, 90, msg, font(fp, 20)).save(os.path.join(out, f"cmp_{PEEK}.png"))
+            return
     F, Fs = font(fp, 20), font(fp, 15)
     ids = sorted({os.path.basename(p) for p in glob.glob(os.path.join(pdir, "s*")) + glob.glob(os.path.join(wdir, "s*")) if os.path.isfile(os.path.join(p, "frames.tsv"))})
     only = [o for o in os.environ.get("AUDIT_ONLY", "").split(",") if o]
     for sid in ids:
+        if sid.startswith("s35_") and (not peek_only or sid != PEEK):
+            continue
         key = sid.split("_")[0]
         if only and key not in only:
             continue
@@ -163,6 +214,8 @@ def main():
         title = sid.replace("_", " · ", 1)
         if key == "s29":
             title += "   原型三项（钉住、临时对话、交给终端）｜Windows 四项（另有存为技能） · 标题原位二次点击"
+        if key == "s35":
+            title += "   Windows 收起后假模型答完｜原型答完再收起 · 回复泡可见时 Alt+S → 框选 → 回车问问它 · 飞行落点待目测"
         d.text((10, 6), title, font=F, fill=(255, 241, 220))
         for row, (name, side, sk) in enumerate([("原型", P, "proto"), ("Windows", Wn, "win")]):
             y = 34 + row * (ch + lab)
@@ -190,7 +243,7 @@ def main():
         if os.environ.get("AUDIT_NOVIDEO"):
             print("ok", sid); continue
         # 并排动画：以第一个关键帧的动作为零点，前 300ms 到两边都结束
-        mk0 = keys[0][0]
+        mk0 = "key" if key == "s35" else keys[0][0]   # 回答耗时不同，按 Alt+S 对齐并保留按键前的回复泡
         t0p = at(P, mk0, -300) if P else 0; t0w = at(Wn, mk0, -300) if Wn else 0
         dur = max((P["ts"][-1] - t0p) if P else 0, (Wn["ts"][-1] - t0w) if Wn else 0)
         tmp = tempfile.mkdtemp()

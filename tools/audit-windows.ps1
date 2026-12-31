@@ -405,6 +405,20 @@ function Log([string]$m) { Write-Host "$([DateTimeOffset]::Now.ToUnixTimeMillise
 function Note([string]$id, [string]$m) { Log "备注 $id：$m"; $script:notes += [pscustomobject]@{ id = $id; note = $m } }
 function Want([string]$id) { if (-not $Only) { return $true }; return ($Only.Split(',') | Where-Object { $id.StartsWith($_) }).Count -gt 0 }
 
+# s35 只在空白托管机单录，壁纸设置失败不能继续对拍。
+if ($Only -ceq 's35') {
+  $w = (Resolve-Path (Join-Path $Root 'design-reference/wallpaper.jpg')).Path
+  if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $SW -ne 1024 -or $SH -ne 768 -or
+      [Diagnostics.Process]::GetProcessesByName('floatball').Length -or -not $Wallpaper -or (Resolve-Path -LiteralPath $Wallpaper).Path -ne $w) {
+    throw 's35 未验：需要无既有实例的 1024×768 GitHub 托管审计机和原型壁纸'
+  }
+  Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
+  Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
+  if (-not [Audit.W]::SystemParametersInfoW(0x0014, 0, $w, 3)) { throw 's35 未验：原型壁纸设置失败' }
+  Start-Sleep -Seconds 2
+  $Wallpaper = $null   # 不重复设置
+}
+
 # ── 鼠标、键盘（真实输入：mouse_event / keybd_event 走系统输入队列，和真人操作一样） ──
 function MoveTo([int]$x, [int]$y) {
   [void][Audit.W]::SetCursorPos($x, $y)
@@ -672,6 +686,46 @@ function D2Click($point, [string]$mark = '') {
   if ($mark) { M $mark }
   LUp
 }
+# chat.js 只在后台完成时 showPeek：先收起，再等本轮 slow 的 20 字摘要，不能把首启提示或悬停泡当回答。
+function PeekAudit {
+  Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
+  if ($mockErr -or $mock.HasExited) { throw 's35 未验：本机假模型未就绪' }
+  MoveTo 120 700
+  Patch-Config
+  if ($LASTEXITCODE) { throw 's35 未验：假模型配置失败' }
+  Start-App
+  $small = { $p = Ball; $p -and $p[0] -eq $BX -and $p[1] -eq $BY }
+  D2Wait $small 's35 未验：未等到初始小球归位' 12000 | Out-Null
+  Scene 's35_回复泡截屏提问' 'slow 后台完成 → 回复泡可见 → Alt+S → 框选 → 问问它' 'full' 30 3800 {
+    Click $BX $BY; Start-Sleep -Milliseconds 1400
+    [void](D2Target '悬浮球' '输入问题')
+    TypeText 'slow please'; Start-Sleep -Milliseconds 300; M 'sent'; Key 0x0D
+    MoveTo 300 300; Start-Sleep -Milliseconds 2100; M 'fold'; TypeText '% '
+    D2Wait $small '未验：未见卡片收回原球位' 2500 | Out-Null
+    M 'collapsed'
+    $reply = '好的，我慢慢说：这是一段用来观察「思考」…'
+    [void](D2Target '悬浮球' $reply 9000)
+    M 'peek'; Start-Sleep -Milliseconds 500
+    $bubble = D2Target '悬浮球' $reply 500
+    $box = New-Object Audit.W+RECT
+    if (-not [Audit.W]::GetWindowRect($bubble.hwnd, [ref]$box) -or $box.Right -ne ($BX + 60) -or $box.Bottom -ne ($BY + 60) -or
+        $box.Right - $box.Left -ne 380 -or $box.Bottom - $box.Top -ne 180 -or $bubble.x -ge $BX -or $bubble.y -ge $BY) {
+      throw '未验：未确认回复泡仍在球左上方的扩窗内'
+    }
+    $sinceKey = [Diagnostics.Stopwatch]::StartNew()
+    M "reply:$reply ($($bubble.x),$($bubble.y))"; M 'key'; TypeText '%s'; Start-Sleep -Milliseconds 1500
+    MoveTo 250 200; Start-Sleep -Milliseconds 150
+    if ([Audit.W]::RootAt(250, 200) -ne (D2Window '截屏提问')) { throw '未验：选区未就绪' }
+    M 'down'; LDown
+    try { Glide 250 200 650 480 450; Start-Sleep -Milliseconds 80 } finally { LUp; M 'up' }
+    [void](D2Target '截屏提问' '问问它' 2000)
+    # 两侧按 Alt+S 对齐，尽量消除拖框调度耗时对后段飞行对拍的影响。
+    Start-Sleep -Milliseconds ([Math]::Max(500L, 4000 - $sinceKey.ElapsedMilliseconds))
+    if ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -ne '问问它') { throw '未验：框选后未聚焦问问它' }
+    M 'ask'; Key 0x0D
+  }
+}
+
 function D2Menu { RClick $BX $BY; Start-Sleep -Milliseconds 500 }
 function D2SettingsSkill([int]$ms = 5000) {
   D2Click (D2Target '悬浮球设置' 'Agents' $ms)
@@ -920,6 +974,15 @@ for ($k = 0; $k -lt 15; $k++) {
 if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
 
 $script:starts = 0
+if ($Only -ceq 's35') {
+  try { PeekAudit } finally {
+    $rec.Stop(); Stop-D2App
+    if (-not $mock.HasExited) { Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue }
+  }
+  $ml = Join-Path $Root 'audit_mock_llm.log'
+  if (Test-Path $ml) { Copy-Item $ml $Out }
+  return   # 不进入旧场景或通用截图；compare 用 frames.tsv 合成并排视频
+}
 # 小球透镜底图：第一次截图时探测「窗口不进截图」要等多久才生效，写进 floatball.log（见 commands/capture.rs lens::probe_wait）
 $env:FLOATBALL_LENS_PROBE = '1'
 # 专门调度补录时，旧前缀的动作和未加 Want 的旧截图也不执行；混录时旧行为原样保留。

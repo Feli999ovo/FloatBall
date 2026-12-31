@@ -177,6 +177,48 @@ async def s23(r): r.mark("open"); await r.js_click("#setBtn")
 async def s24(r): await r.click(BX, BY, "right"); await r.sleep(900); r.mark("enter"); await r.js_click("#menu [data-act=skills]")
 
 
+async def s35(r):
+    if not await r.page.evaluate("""() => {
+        const wall = document.querySelector('#wall');
+        return location.protocol === 'http:' && wall.naturalWidth > 0 &&
+            wall.currentSrc === new URL('wallpaper.jpg', location.href).href;
+    }"""):
+        raise RuntimeError("未验：HTTP 原型壁纸未加载")
+    await ask(r, "slow please"); r.mark("sent")
+    await r.move(300, 300); await r.sleep(2100)
+    # 原型在 closeChat 时显示最后一条回答；.x-mm 只在原型流完后出现，不模拟后台完成。
+    await r.page.locator("#chat.on #msgs .x-ma + .x-mm").wait_for(timeout=4000)
+    r.mark("fold"); await r.key("Alt+Space")
+    await r.page.wait_for_function("!document.querySelector('#orb.open, #chat.on')", timeout=2000)
+    r.mark("collapsed")
+    await r.sleep(850)
+    reply = await r.page.evaluate("""() => {
+        const peek = document.querySelector('#peekb.on:not(.x-act):not(.x-wrap)');
+        const text = document.querySelector('#msgs .x-ma').textContent.replace(/\\s+/g, ' ').trim();
+        const box = peek?.getBoundingClientRect();
+        return text && !document.querySelector('#orb.open, #chat.on') && box?.width && box.height &&
+            getComputedStyle(peek).opacity === '1' && peek.textContent === (text.length > 20 ? text.slice(0,20) + '…' : text)
+            ? peek.textContent : null;
+    }""")
+    if not reply:
+        raise RuntimeError("未验：收起后未见本轮回复泡")
+    r.mark("peek"); await r.sleep(500)
+    if not await r.page.locator("#peekb.on").filter(has_text=reply).is_visible():
+        raise RuntimeError("未验：快捷键前回复泡已消失")
+    clock = time.monotonic()
+    r.mark(f"reply:{reply}"); r.mark("key"); await r.key("Alt+s")
+    # 只继续原型原有的首次权限说明，不借用普通截屏入口。
+    await r.page.locator(".x-grab-gate .x-pri:focus").wait_for(timeout=2000)
+    r.mark("gate"); await r.key("Enter")
+    await asyncio.sleep(max(0, clock + 1.5 - time.monotonic()))
+    await r.move(250, 200); await r.sleep(150); r.mark("down"); await r.page.mouse.down()
+    await r.glide(250, 200, 650, 480, 450); await r.sleep(80); await r.page.mouse.up(); r.mark("up")
+    await asyncio.sleep(max(.5, clock + 4 - time.monotonic()))
+    if not await r.page.locator(".x-grab-bar [data-g=ask]:focus").is_visible():
+        raise RuntimeError("未验：框选后未聚焦问问它")
+    r.mark("ask"); await r.key("Enter")
+
+
 async def s29(r):
     # 原型自行流完预设短回复再量按钮（没有 Windows 假模型的 2 秒首字等待）。
     # 保留原型三项 pin/tmp/ho；不注入菜单，也不让 locator 自动重定位或重试点击。
@@ -277,6 +319,8 @@ SCENES = [
 async def main():
     out = sys.argv[1]; only = [s for s in (sys.argv[2] if len(sys.argv) > 2 else "").split(",") if s]
     os.makedirs(out, exist_ok=True)
+    if sys.argv[2:] == ["s35"]:   # 只接受独立调度，不跟随全量、前缀或混录
+        SCENES.append(("s35_回复泡截屏提问", "full", 3800, s35, False))
     # 用本地 http 服务打开原型：file:// 下壁纸画进 canvas 会污染画布，折射读不到像素，玻璃退回纯色深蓝，和 J 看的托管版不一样
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from local_http import serve
@@ -358,6 +402,7 @@ def save(run, d, sid, reg, err):
     os.makedirs(d, exist_ok=True)
     t0 = run.marks[0][0]; t1 = run.marks[-1][0]
     fr = sorted(run.frames, key=lambda f: f[0])
+    cdp_ms = []
     x, y, w, h = reg
     rows, i, j, cache = [], 0, -1, {}
     k = 0
@@ -371,10 +416,15 @@ def save(run, d, sid, reg, err):
         im = cache[src]
         if im.size != (VW, VH): im = im.resize((VW, VH))
         im.crop((x, y, x + w, y + h)).save(os.path.join(d, f"f_{k:04d}.jpg"), quality=92)
+        if sid.startswith("s35_"):
+            cdp_ms.append(round((fr[src][0] - t0) * 1000))
         rows.append(f"{k}\t{round((t - t0) * 1000)}\t0\t0")
         k += 1; t += 1 / 30
     open(os.path.join(d, "frames.tsv"), "w").write("\n".join(rows) + "\n")
     open(os.path.join(d, "marks.tsv"), "w", encoding="utf-8").write("".join(f"{round((tm - t0) * 1000)}\t{s}\n" for tm, s in run.marks))
+    if cdp_ms:  # 回复泡对拍按实际 CDP 帧时标，重复采样不能补证
+        with open(os.path.join(d, "cdp_ms.json"), "w") as f:
+            json.dump(cdp_ms, f)
     real = [f[0] for f in fr if t0 <= f[0] <= t1]
     json.dump({"id": sid, "region": list(reg), "frames": k, "ms": round((t1 - t0) * 1000), "screencast_frames": len(real),
                "screencast_fps": round(len(real) / max(t1 - t0, 1e-3), 1), "error": err}, open(os.path.join(d, "meta.json"), "w"), ensure_ascii=False)
