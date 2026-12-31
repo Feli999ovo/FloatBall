@@ -349,7 +349,8 @@ function hasActivity(c) {
 }
 
 function unchangedPreview(c, rows) {
-  if (c.dom.childNodes.length || msgsEl.childNodes.length !== rows.length || c.msgs.length !== rows.length) return false;
+  if (c.dom.childNodes.length || msgsEl.childNodes.length !== rows.length || c.msgs.length !== rows.length)
+    return false;
   for (const pre of msgsEl.querySelectorAll("pre")) if (pre.scrollLeft || pre.scrollTop) return false;
   return rows.every((r, i) => r.role === c.msgs[i].role && r.content === c.msgs[i].content);
 }
