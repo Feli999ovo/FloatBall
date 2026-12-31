@@ -10,6 +10,25 @@ param(
   [string]$Wallpaper
 )
 $ErrorActionPreference = 'Stop'
+$Exe = (Get-Item -LiteralPath $Exe).FullName
+$instanceNames = @('floatball', [IO.Path]::GetFileNameWithoutExtension($Exe)) | Sort-Object -Unique
+
+# 名称只用于拒绝冲突，绝不接管已有实例。查询失败也中止，不能当作没有实例。
+function Assert-NoOtherFloatBall([Diagnostics.Process]$current = $null) {
+  foreach ($name in $instanceNames) {
+    $instances = [Diagnostics.Process]::GetProcessesByName($name)
+    try {
+      foreach ($instance in $instances) {
+        if ($null -eq $current -or $instance.Id -ne $current.Id) { throw "检测到已有 FloatBall 实例（PID $($instance.Id)），拒绝录制；请先自行退出该实例。" }
+      }
+    } finally {
+      foreach ($instance in $instances) { $instance.Dispose() }
+    }
+  }
+  if ($null -ne $current -and $current.HasExited) { throw '本次启动的 FloatBall 已退出，拒绝继续录制' }
+}
+# 在创建输出、改壁纸、最小化窗口等操作之前就拒绝已有实例。
+Assert-NoOtherFloatBall
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 # C# 里只用 Win32 调用（GDI 截屏、光标），不引用 System.Drawing：PowerShell 7 各版本里它的引用集不一样，编译容易失败。
 # 帧先以 BGRA 字节存在内存里，录完再由 PowerShell 存成 png。拖动和截屏在同一个循环里按时间交替做，不开线程。
@@ -85,15 +104,26 @@ public static class DragRec {
     return best;
   }
 
-  static void Down() { mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+  // 按下前再核实实际命中的顶层窗口（子窗口可能属于 WebView2），避免窗口消失或被遮挡时点到别的实例。
+  static bool TryDown(uint pid) {
+    POINT point; uint owner;
+    if (!GetCursorPos(out point)) return false;
+    IntPtr root = GetAncestor(WindowFromPoint(point), 2); // GA_ROOT
+    if (GetWindowThreadProcessId(root, out owner) == 0 || owner != pid) return false;
+    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+    return true;
+  }
   static void Up() { mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); }
 
   // 从 (x0,y0) 按下，n 步匀速挪 (dx,dy)，每步 stepMs 毫秒，停 holdMs 后松开
-  public static void Drag(int x0, int y0, int dx, int dy, int n, int stepMs, int holdMs) {
+  public static void Drag(int x0, int y0, int dx, int dy, int n, int stepMs, int holdMs, uint pid) {
     timeBeginPeriod(1);
     try {
       SetCursorPos(x0, y0); Sleep(60);
-      Down(); Sleep(80);
+      if (!TryDown(pid)) throw new InvalidOperationException("光标下不是本次启动的 FloatBall，拒绝按下鼠标");
+      Sleep(80);
       var sw = Stopwatch.StartNew();
       for (int i = 1; i <= n; i++) {
         SetCursorPos(x0 + dx * i / n, y0 + dy * i / n);
@@ -144,6 +174,7 @@ public static class DragRec {
     Frames = new byte[max][];
     Meta = new string[max];
     IntPtr hwnd = MainWindowOf(pid);
+    if (hwnd == IntPtr.Zero) throw new InvalidOperationException("本次启动的 FloatBall 窗口已消失，拒绝录制");
     IntPtr scr = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(scr), bmp = CreateCompatibleBitmap(scr, w, h);
     IntPtr old = SelectObject(mem, bmp);
     var bi = new BITMAPINFOHEADER();
@@ -151,14 +182,17 @@ public static class DragRec {
     timeBeginPeriod(1);
     int k = 0, n = plan.Length / 4;
     planEv = -1;
-    bool down = false;
+    bool down = false, blocked = false;
     var sw = Stopwatch.StartNew();
     var mouse = new System.Threading.Thread(() => {
       for (int e = 0; e < n; e++) {
         while (sw.ElapsedMilliseconds < plan[e * 4]) Sleep(1);
         int a = plan[e * 4 + 1];
         SetCursorPos(plan[e * 4 + 2], plan[e * 4 + 3]);
-        if (a == 1) { Down(); down = true; }
+        if (a == 1) {
+          if (!TryDown(pid)) { blocked = true; return; }
+          down = true;
+        }
         else if (a == 2) { Up(); down = false; }
         planEv = e;
       }
@@ -198,6 +232,7 @@ public static class DragRec {
       }
       mouse.Join();
       if (down) Up();
+      if (blocked) throw new InvalidOperationException("光标下不是本次启动的 FloatBall，拒绝按下鼠标");
     } finally {
       recOn = false;
       watch.Join();
@@ -214,12 +249,14 @@ $Out = (Resolve-Path $Out).Path
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 Write-Host "屏幕 $($screen.Width)x$($screen.Height)"
 
-function WinRect {
-  $h = [DragRec]::MainWindowOf([uint32]$script:appPid)
-  if ($h -eq [IntPtr]::Zero) { return $null }
-  $r = New-Object DragRec+RECT
-  [void][DragRec]::GetWindowRect($h, [ref]$r)
-  return $r
+function WinRect([switch]$Required) {
+  if (-not $owned.HasExited) {
+    $h = [DragRec]::MainWindowOf([uint32]$owned.Id)
+    $r = New-Object DragRec+RECT
+    if ($h -ne [IntPtr]::Zero -and [DragRec]::GetWindowRect($h, [ref]$r)) { return $r }
+  }
+  if ($Required) { throw '本次启动的 FloatBall 窗口已消失，拒绝继续录制' }
+  return $null
 }
 function Shot([string]$name) {
   $bmp = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
@@ -235,7 +272,6 @@ if ($Wallpaper) {
   Write-Host "壁纸：$w 设置结果 $([DragRec]::SystemParametersInfoW(0x0014, 0, $w, 3))"
   Start-Sleep -Seconds 2
 }
-Get-Process -Name floatball -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 # 云端构建机（Windows Server）默认关着「显示动画」，网页会当成「减少动态效果」，小球按设计不拉伸不晃。
 # 录之前打开它（只改这台构建机），录的才是普通用户看到的样子
 $anim0 = [DragRec]::ClientAnim()
@@ -249,10 +285,18 @@ function CloseDialogs {
 }
 CloseDialogs
 
+Assert-NoOtherFloatBall
+$owned = $null
+$launchUtc = [DateTime]::UtcNow
 $p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError (Join-Path $Out 'floatball-stderr.txt') -RedirectStandardOutput (Join-Path $Out 'floatball-stdout.txt')
-$script:appPid = $p.Id
-
 try {
+  # 持有启动对象的进程句柄直到清理完成；身份核实失败时只释放句柄，不按 PID 找替身。
+  if ($p -isnot [Diagnostics.Process] -or $p.HasExited -or $p.SafeHandle.IsInvalid -or
+      $p.StartTime.ToUniversalTime() -lt $launchUtc -or $p.MainModule.FileName -ne $Exe) {
+    throw '无法确认本次启动的 FloatBall 进程身份，拒绝录制和终止进程'
+  }
+  $owned = $p
+  Assert-NoOtherFloatBall $owned
   $r = $null
   for ($i = 0; $i -lt 40 -and -not $r; $i++) { Start-Sleep -Milliseconds 500; $r = WinRect }
   if (-not $r) { Shot '00_没有窗口'; throw '等了 20 秒，悬浮球的窗口没有出现' }
@@ -263,18 +307,19 @@ try {
     if ($r -and ($r.Right - $r.Left) -eq ($r.Bottom - $r.Top) -and ($r.Right - $r.Left) -lt 200) { break }
     Start-Sleep -Milliseconds 500
   }
-  $r = WinRect
+  $r = WinRect -Required
   Write-Host "启动后窗口 x=$($r.Left) y=$($r.Top) 宽=$($r.Right - $r.Left) 高=$($r.Bottom - $r.Top)"
 
   # 先慢慢把小球拖到屏幕中间偏左（离开贴边位置），停稳后把光标挪开，免得弹出悬停菜单
   $cx = [int](($r.Left + $r.Right) / 2); $cy = [int](($r.Top + $r.Bottom) / 2)
   $tx = [int]($screen.Width * 0.3); $ty = [int]($screen.Height * 0.45)
-  [DragRec]::Drag($cx, $cy, $tx - $cx, $ty - $cy, 60, 16, 200)
+  Assert-NoOtherFloatBall $owned
+  [DragRec]::Drag($cx, $cy, $tx - $cx, $ty - $cy, 60, 16, 200, [uint32]$owned.Id)
   # 松手后停一下再挪开光标：程序的拖动线程每 8ms 看一次主键，松手后马上把光标瞬移走，窗口会跟着光标的新位置挪最后一步
   Start-Sleep -Milliseconds 300
   [void][DragRec]::SetCursorPos(20, 20)
   Start-Sleep -Milliseconds 1800
-  $r = WinRect
+  $r = WinRect -Required
   $ww = $r.Right - $r.Left; $wh = $r.Bottom - $r.Top
   Write-Host "挪到中间后窗口 x=$($r.Left) y=$($r.Top) 宽=$ww 高=$wh"
   CloseDialogs
@@ -285,7 +330,8 @@ try {
   $dist = 400
   $rx = $r.Left - 80; $ry = $r.Top - 70
   $rw = $ww + $dist + 160; $rh = $wh + 140
-  $n = [DragRec]::Record($rx, $ry, $rw, $rh, 60, 2200, [uint32]$p.Id, $cx, $cy, $dist, 0, 20, 13, 200)
+  Assert-NoOtherFloatBall $owned
+  $n = [DragRec]::Record($rx, $ry, $rw, $rh, 60, 2200, [uint32]$owned.Id, $cx, $cy, $dist, 0, 20, 13, 200)
   Write-Host "录了 $n 帧（区域 x=$rx y=$ry 宽=$rw 高=$rh）"
   for ($i = 0; $i -lt $n; $i++) {
     $bmp = New-Object System.Drawing.Bitmap $rw, $rh, ([System.Drawing.Imaging.PixelFormat]::Format32bppRgb)
@@ -304,7 +350,7 @@ try {
   $lag = @($mv | ForEach-Object { [int]$_[2] - [int]$_[4] })
   Write-Host "拖动中录到 $($mv.Count) 帧；光标 − 窗口左边：$($lag -join ' ')"
   Start-Sleep -Milliseconds 800
-  $r = WinRect
+  $r = WinRect -Required
   Write-Host "松手后窗口 x=$($r.Left) y=$($r.Top) 宽=$($r.Right - $r.Left) 高=$($r.Bottom - $r.Top)"
   Shot '99_录制后'
 
@@ -323,7 +369,8 @@ try {
   $plan.AddRange([int[]](2050, 0, ($SW - 360), ($gy - 160))) # 350ms 后移开（悬停菜单要 470ms 才弹）
   $dy0 = [Math]::Max(0, $gy - 110)
   $dw = 320; $dh = 220; $dx0 = $SW - $dw
-  $n2 = [DragRec]::RecordPlan($dx0, $dy0, $dw, $dh, 60, 3200, [uint32]$p.Id, $plan.ToArray())
+  Assert-NoOtherFloatBall $owned
+  $n2 = [DragRec]::RecordPlan($dx0, $dy0, $dw, $dh, 60, 3200, [uint32]$owned.Id, $plan.ToArray())
   $dock = Join-Path $Out 'dock'
   New-Item -ItemType Directory -Force $dock | Out-Null
   Write-Host "贴边段录了 $n2 帧（区域 x=$dx0 y=$dy0 宽=$dw 高=$dh）"
@@ -349,8 +396,11 @@ try {
     Write-Host "已拼成 drag.mp4 / drag.gif"
   } else { Write-Host "没有 ffmpeg：只留 png 帧" }
 } finally {
-  if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-  Get-Process -Name floatball -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  try {
+    if ($null -ne $owned -and -not $owned.HasExited) { $owned.Kill() }
+  } finally {
+    if ($null -ne $p) { $p.Dispose() }
+  }
 }
 $logs = Get-ChildItem (Split-Path (Resolve-Path $Exe)), $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
 foreach ($f in $logs) { Get-Content $f.FullName -Tail 120 | ForEach-Object { Write-Host "LOG $_" } }
