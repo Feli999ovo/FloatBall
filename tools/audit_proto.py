@@ -402,7 +402,6 @@ def save(run, d, sid, reg, err):
     os.makedirs(d, exist_ok=True)
     t0 = run.marks[0][0]; t1 = run.marks[-1][0]
     fr = sorted(run.frames, key=lambda f: f[0])
-    cdp_ms = []
     x, y, w, h = reg
     rows, i, j, cache = [], 0, -1, {}
     k = 0
@@ -417,14 +416,15 @@ def save(run, d, sid, reg, err):
         if im.size != (VW, VH): im = im.resize((VW, VH))
         im.crop((x, y, x + w, y + h)).save(os.path.join(d, f"f_{k:04d}.jpg"), quality=92)
         if sid.startswith("s35_"):
-            cdp_ms.append(round((fr[src][0] - t0) * 1000))
+            if k == 0: run.cdp_ms = []
+            run.cdp_ms.append(round((fr[src][0] - t0) * 1000))
         rows.append(f"{k}\t{round((t - t0) * 1000)}\t0\t0")
         k += 1; t += 1 / 30
     open(os.path.join(d, "frames.tsv"), "w").write("\n".join(rows) + "\n")
     open(os.path.join(d, "marks.tsv"), "w", encoding="utf-8").write("".join(f"{round((tm - t0) * 1000)}\t{s}\n" for tm, s in run.marks))
-    if cdp_ms:  # 回复泡对拍按实际 CDP 帧时标，重复采样不能补证
+    if k and sid.startswith("s35_"):  # 回复泡对拍按实际 CDP 帧时标，重复采样不能补证
         with open(os.path.join(d, "cdp_ms.json"), "w") as f:
-            json.dump(cdp_ms, f)
+            json.dump(run.cdp_ms, f)
     real = [f[0] for f in fr if t0 <= f[0] <= t1]
     json.dump({"id": sid, "region": list(reg), "frames": k, "ms": round((t1 - t0) * 1000), "screencast_frames": len(real),
                "screencast_fps": round(len(real) / max(t1 - t0, 1e-3), 1), "error": err}, open(os.path.join(d, "meta.json"), "w"), ensure_ascii=False)

@@ -37,7 +37,7 @@ test("回复泡缩回小球后才能交给 grab_start 取中心", async ({ mock 
   const el = { style: {}, classList: { add: noop, remove: noop }, addEventListener: noop };
   globalThis.devicePixelRatio = 1;
   globalThis.addEventListener = noop;
-  globalThis.document = { body: el, documentElement: el, querySelector: () => el };
+  globalThis.document = { body: el, documentElement: el, querySelector: () => el, addEventListener: noop };
   globalThis.window = {
     addEventListener: noop,
     __TAURI__: {
