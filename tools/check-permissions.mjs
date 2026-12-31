@@ -31,7 +31,10 @@ function node() {
   return { dataset: {}, style: { setProperty() {} }, setAttribute() {}, appendChild() {}, addEventListener() {} };
 }
 globalThis.window = {
-  __TAURI__: { core: { invoke: () => assert.fail("展示权限说明不能调用后端") }, window: { getCurrentWindow: () => ({}) } },
+  __TAURI__: {
+    core: { invoke: () => assert.fail("展示权限说明不能调用后端") },
+    window: { getCurrentWindow: () => ({ onFocusChanged: async () => () => {} }) },
+  },
   addEventListener() {},
 };
 globalThis.document = { createElement: node, getElementById: (id) => (nodes[id] ??= node()) };
