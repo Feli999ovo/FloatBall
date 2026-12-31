@@ -942,7 +942,7 @@ function setRegion(top, bottom) {
 let regionBusy = null,
   regionNext = null;
 function sendRegion(top, bottom, hold = false) {
-  // 只在换窗裁到 1px 这一笔临时托住原位小球；普通命中条更新不需要。
+  // 换窗时临时托住原位小球；普通命中条更新不需要。
   let bridge = null;
   if (hold) {
     const r = orb.getBoundingClientRect(),
@@ -987,6 +987,11 @@ function regionNow(top, bottom, hold = top === 0 && bottom === 1) {
   region = top + "/" + bottom;
   cardRegion = S.card ? region : "";
   return soon(sendRegion(top, bottom, hold), 200);
+}
+
+// 拖文件时不能像 reshape 那样裁到 1px。仍走同一条队列，保证撤层不会早于托球。
+export function feedBridge(hold) {
+  return regionNow(0, 0, hold);
 }
 
 function glassPos(card) {

@@ -399,6 +399,12 @@ pub async fn stage_hit(
             let [top, bottom] = strip.ok_or("missing strip")?;
             let s = w.scale_factor().map_err(|e| e.to_string())?;
             let p = w.inner_position().map_err(|e| e.to_string())?;
+            // 喂文件：整窗命中 + 托球。网页自己藏旧版面；裁到 1px 会让 OLE 丢失拖放目标。
+            // 换完版面照常发不带 bridge 的整窗区域，走下面的 present。
+            #[cfg(windows)]
+            if let (true, Some(ball)) = (top == 0.0 && bottom == 0.0, bridge) {
+                return Ok((bridge::hold(&w, ball, s, p), None));
+            }
             let size = w.inner_size().map_err(|e| e.to_string())?;
             // 不限制（bottom <= top）时也设一块盖住整个窗口的大矩形，不把区域去掉：Windows 11 上 SetWindowRgn(NULL)
             // 会让 DWM 给这个透明窗口画回一圈边框（真机审计 s03 展开、s04 收起时录到过）；有区域的窗口它不画
