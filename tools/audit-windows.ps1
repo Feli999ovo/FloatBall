@@ -245,8 +245,10 @@ public static class W {
   [DllImport("gdi32.dll")] static extern bool PtInRegion(IntPtr region, int x, int y);
   [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
   [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
-  static readonly string[] roles = { "main", "skills", "settings" };
-  static readonly string[] titles = { "悬浮球", "技能库", "悬浮球设置" };
+  static readonly string[] defaultRoles = { "main", "skills", "settings" };
+  static readonly string[] defaultTitles = { "悬浮球", "技能库", "悬浮球设置" };
+  static readonly string[] peekRoles = { "main", "overlay" };
+  static readonly string[] peekTitles = { "悬浮球", "截屏提问" };
   const string Unknown = "unknown";
   const int WhiteX = 800, WhiteY = 23;
   static string Hex(long n) { return "0x" + n.ToString("X"); }
@@ -256,6 +258,7 @@ public static class W {
   static readonly int RectSize = Marshal.SizeOf(typeof(RECT));
   static readonly uint InfoSize = (uint)Marshal.SizeOf(typeof(WINDOWINFO));
   public const string WindowHeader = "frame\tms\tprobe_ms\trole\thwnd\tpid\tvisible\tforeground\tstyle\tex_style\twindow_ltrb_screen\tclient_ltrb_screen\tdwm_ltrb_screen\tregion_kind\tregion_ltrb_local\twindow_contains_800_23\tclient_contains_800_23\tdwm_contains_800_23\tregion_contains_800_23\tdisplay_affinity";
+  public const string PeekWindowHeader = WindowHeader + "\tphase\tcopy_ok";
   static string[] WindowFields(IntPtr h, uint expectedPid, IntPtr foreground) {
     var f = new string[16];
     for (int i = 0; i < f.Length; i++) f[i] = Unknown;
@@ -290,8 +293,12 @@ public static class W {
     return f;
   }
   // 先按启动 PID 过滤，才读目标标题及窗口数据；前台只比较句柄，不采集其它窗口的信息。
-  public static string WindowFrame(uint pid, int frame, long ms, long probeMs) {
-    var matches = new List<IntPtr>[] { new List<IntPtr>(), new List<IntPtr>(), new List<IntPtr>() };
+  public static string WindowFrame(uint pid, int frame, long ms, long probeMs, string phase = null, bool? copyOk = null) {
+    var roles = phase == null ? defaultRoles : peekRoles;
+    var titles = phase == null ? defaultTitles : peekTitles;
+    string suffix = phase == null ? "" : "\t" + phase + "\t" + (copyOk.HasValue ? Bit(copyOk.Value) : Unknown);
+    var matches = new List<IntPtr>[roles.Length];
+    for (int i = 0; i < matches.Length; i++) matches[i] = new List<IntPtr>();
     IntPtr foreground = IntPtr.Zero;
     if (pid != 0) {
       foreground = GetForegroundWindow();
@@ -309,7 +316,7 @@ public static class W {
     var rows = new StringBuilder();
     for (int i = 0; i < roles.Length; i++) {
       if (matches[i].Count == 0) matches[i].Add(IntPtr.Zero);
-      foreach (IntPtr h in matches[i]) rows.AppendFormat("{0}\t{1}\t{2}\t{3}\t{4}\n", frame, ms, probeMs, roles[i], string.Join("\t", WindowFields(h, pid, foreground)));
+      foreach (IntPtr h in matches[i]) rows.AppendFormat("{0}\t{1}\t{2}\t{3}\t{4}{5}\n", frame, ms, probeMs, roles[i], string.Join("\t", WindowFields(h, pid, foreground)), suffix);
     }
     return rows.ToString();
   }
@@ -325,6 +332,7 @@ public class Rec {
   public List<int[]> Cur = new List<int[]>();
   public List<string> Marks = new List<string>();
   bool watchWindows;
+  public bool WatchPeek;
   uint watchPid;
   readonly StringBuilder windowRows = new StringBuilder();
   public void Start(int x, int y, int w, int h, int fps, bool sampleWindows, uint pid) {
@@ -343,7 +351,11 @@ public class Rec {
       var ci = new W.CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(W.CURSORINFO));
       long t = Sw.ElapsedMilliseconds;
       using (var g = Graphics.FromImage(b)) {
-        try { g.CopyFromScreen(X, Y, 0, 0, new Size(Wd, Ht)); } catch (Exception) { }
+        // s35 的 ms 仍取 frames.tsv 原值；probe_ms 是各次枚举起点，不是桌面合成时刻。
+        if (WatchPeek) windowRows.Append(W.WindowFrame(watchPid, F.Count, t, Sw.ElapsedMilliseconds, "pre"));
+        bool copied = false;
+        try { g.CopyFromScreen(X, Y, 0, 0, new Size(Wd, Ht)); copied = true; } catch (Exception) { }
+        if (WatchPeek) windowRows.Append(W.WindowFrame(watchPid, F.Count, t, Sw.ElapsedMilliseconds, "post", copied));
         if (W.GetCursorInfo(ref ci) && ci.flags == 1) { IntPtr hdc = g.GetHdc(); W.DrawIcon(hdc, ci.pt.X - X, ci.pt.Y - Y, ci.hCursor); g.ReleaseHdc(hdc); }
       }
       if (watchWindows) windowRows.Append(W.WindowFrame(watchPid, F.Count, t, Sw.ElapsedMilliseconds));
@@ -367,7 +379,7 @@ public class Rec {
     }
     File.WriteAllText(Path.Combine(dir, "frames.tsv"), sb.ToString());
     File.WriteAllText(Path.Combine(dir, "marks.tsv"), string.Join("\n", Marks.ToArray()) + "\n", new UTF8Encoding(false));
-    if (watchWindows) File.WriteAllText(Path.Combine(dir, "windows.tsv"), W.WindowHeader + "\n" + windowRows.ToString());
+    if (watchWindows || WatchPeek) File.WriteAllText(Path.Combine(dir, "windows.tsv"), (WatchPeek ? W.PeekWindowHeader : W.WindowHeader) + "\n" + windowRows.ToString());
     int n = F.Count;
     foreach (var b in F) b.Dispose();
     F.Clear();
@@ -615,6 +627,7 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
   if (-not (Want $id)) { return }
   Log "场景 $id $title 开始"
   $dlg = [Audit.W]::CloseDialogs(); if ($dlg) { Log "关掉了提示框：$dlg"; Start-Sleep -Milliseconds 300 }
+  $rec.WatchPeek = ($Only -ceq 's35' -and $id -ceq 's35_回复泡截屏提问')
   $r = $REG[$region]
   $watchWindows = $id -match '^s(26|28)_'
   $rec.Start($r[0], $r[1], $r[2], $r[3], $fps, $watchWindows, [uint32]$script:appPid)
