@@ -65,6 +65,7 @@ public static class DragRec {
   [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
   [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
   [DllImport("kernel32.dll")] static extern void Sleep(uint ms);
+  [DllImport("kernel32.dll")] public static extern void GetSystemTimeAsFileTime(out long time);
   [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] static extern bool SpiGet(uint action, uint param, ref int value, uint flags);
   [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] static extern bool SpiSet(uint action, uint param, IntPtr value, uint flags);
   // 「在 Windows 中显示动画」（SPI_GETCLIENTAREAANIMATION）：关着时 WebView2 报 prefers-reduced-motion: reduce，小球不拉伸不晃
@@ -287,12 +288,14 @@ CloseDialogs
 
 Assert-NoOtherFloatBall
 $owned = $null
-$launchUtc = [DateTime]::UtcNow
+# 用 Windows 系统时钟刻度作下界：同一刻度内的进程创建时间可能早于高精度 UtcNow。
+[long]$launchFileTime = 0
+[DragRec]::GetSystemTimeAsFileTime([ref]$launchFileTime)
 $p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError (Join-Path $Out 'floatball-stderr.txt') -RedirectStandardOutput (Join-Path $Out 'floatball-stdout.txt')
 try {
   # 持有启动对象的进程句柄直到清理完成；身份核实失败时只释放句柄，不按 PID 找替身。
   if ($p -isnot [Diagnostics.Process] -or $p.HasExited -or $p.SafeHandle.IsInvalid -or
-      $p.StartTime.ToUniversalTime() -lt $launchUtc -or $p.MainModule.FileName -ne $Exe) {
+      $p.StartTime.ToFileTimeUtc() -lt $launchFileTime -or $p.MainModule.FileName -ne $Exe) {
     throw '无法确认本次启动的 FloatBall 进程身份，拒绝录制和终止进程'
   }
   $owned = $p
