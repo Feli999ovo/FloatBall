@@ -9,12 +9,19 @@ import { expand, fitNow, focusAsk, monitorArea, reshape, winPos } from "./window
 
 export let PEEK_W, PEEK_H, peekTimer, peekBox, peekFull, peekGo, moreDd, moreBtn;
 
+let showing = null;
+
 // 点小泡时要回到的对话（后台任务的提示）
 export async function showPeek(text, err, go) {
   const t = String(text).replace(/\s+/g, " ").trim();
   if (!t || S.open || mutable.morphing || peekBox || hv.shown) return;
   peekFull = err && t.length > 20 ? t : "";
   peekGo = go || null;
+  showing = growPeek(t);
+  return showing;
+}
+
+async function growPeek(t) {
   mutable.morphing = true;
   try {
     const p = await winPos(),
@@ -49,15 +56,23 @@ export async function showPeek(text, err, go) {
     el.classList.add("on");
   } finally {
     mutable.morphing = false;
+    showing = null;
   }
   clearTimeout(peekTimer);
   peekTimer = setTimeout(hidePeek, 6000);
 }
 
 export async function hidePeek() {
+  // 窗口可能已经变大但还没定位完；等本次扩窗结束，再收起它。
+  if (showing) await showing;
   clearTimeout(peekTimer);
-  const box = peekBox;
-  if (!box) return;
+  if (!peekBox) return;
+  // 自动收起与快捷键可能重叠：复用正在进行的缩窗，不能让第二次收起因 morphing 提前返回。
+  if (!peekBox.hiding) peekBox.hiding = shrinkPeek(peekBox);
+  return peekBox.hiding;
+}
+
+async function shrinkPeek(box) {
   $("#peek").classList.remove("on");
   await new Promise((r) => setTimeout(r, 220));
   if (S.open || mutable.morphing) {

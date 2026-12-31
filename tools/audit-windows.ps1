@@ -245,8 +245,10 @@ public static class W {
   [DllImport("gdi32.dll")] static extern bool PtInRegion(IntPtr region, int x, int y);
   [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
   [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
-  static readonly string[] roles = { "main", "skills", "settings" };
-  static readonly string[] titles = { "悬浮球", "技能库", "悬浮球设置" };
+  static readonly string[] defaultRoles = { "main", "skills", "settings" };
+  static readonly string[] defaultTitles = { "悬浮球", "技能库", "悬浮球设置" };
+  static readonly string[] peekRoles = { "main", "overlay" };
+  static readonly string[] peekTitles = { "悬浮球", "截屏提问" };
   const string Unknown = "unknown";
   const int WhiteX = 800, WhiteY = 23;
   static string Hex(long n) { return "0x" + n.ToString("X"); }
@@ -256,6 +258,7 @@ public static class W {
   static readonly int RectSize = Marshal.SizeOf(typeof(RECT));
   static readonly uint InfoSize = (uint)Marshal.SizeOf(typeof(WINDOWINFO));
   public const string WindowHeader = "frame\tms\tprobe_ms\trole\thwnd\tpid\tvisible\tforeground\tstyle\tex_style\twindow_ltrb_screen\tclient_ltrb_screen\tdwm_ltrb_screen\tregion_kind\tregion_ltrb_local\twindow_contains_800_23\tclient_contains_800_23\tdwm_contains_800_23\tregion_contains_800_23\tdisplay_affinity";
+  public const string PeekWindowHeader = WindowHeader + "\tphase\tcopy_ok";
   static string[] WindowFields(IntPtr h, uint expectedPid, IntPtr foreground) {
     var f = new string[16];
     for (int i = 0; i < f.Length; i++) f[i] = Unknown;
@@ -290,8 +293,12 @@ public static class W {
     return f;
   }
   // 先按启动 PID 过滤，才读目标标题及窗口数据；前台只比较句柄，不采集其它窗口的信息。
-  public static string WindowFrame(uint pid, int frame, long ms, long probeMs) {
-    var matches = new List<IntPtr>[] { new List<IntPtr>(), new List<IntPtr>(), new List<IntPtr>() };
+  public static string WindowFrame(uint pid, int frame, long ms, long probeMs, string phase = null, bool? copyOk = null) {
+    var roles = phase == null ? defaultRoles : peekRoles;
+    var titles = phase == null ? defaultTitles : peekTitles;
+    string suffix = phase == null ? "" : "\t" + phase + "\t" + (copyOk.HasValue ? Bit(copyOk.Value) : Unknown);
+    var matches = new List<IntPtr>[roles.Length];
+    for (int i = 0; i < matches.Length; i++) matches[i] = new List<IntPtr>();
     IntPtr foreground = IntPtr.Zero;
     if (pid != 0) {
       foreground = GetForegroundWindow();
@@ -309,7 +316,7 @@ public static class W {
     var rows = new StringBuilder();
     for (int i = 0; i < roles.Length; i++) {
       if (matches[i].Count == 0) matches[i].Add(IntPtr.Zero);
-      foreach (IntPtr h in matches[i]) rows.AppendFormat("{0}\t{1}\t{2}\t{3}\t{4}\n", frame, ms, probeMs, roles[i], string.Join("\t", WindowFields(h, pid, foreground)));
+      foreach (IntPtr h in matches[i]) rows.AppendFormat("{0}\t{1}\t{2}\t{3}\t{4}{5}\n", frame, ms, probeMs, roles[i], string.Join("\t", WindowFields(h, pid, foreground)), suffix);
     }
     return rows.ToString();
   }
@@ -325,6 +332,7 @@ public class Rec {
   public List<int[]> Cur = new List<int[]>();
   public List<string> Marks = new List<string>();
   bool watchWindows;
+  public bool WatchPeek;
   uint watchPid;
   readonly StringBuilder windowRows = new StringBuilder();
   public void Start(int x, int y, int w, int h, int fps, bool sampleWindows, uint pid) {
@@ -343,7 +351,11 @@ public class Rec {
       var ci = new W.CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(W.CURSORINFO));
       long t = Sw.ElapsedMilliseconds;
       using (var g = Graphics.FromImage(b)) {
-        try { g.CopyFromScreen(X, Y, 0, 0, new Size(Wd, Ht)); } catch (Exception) { }
+        // s35 的 ms 仍取 frames.tsv 原值；probe_ms 是各次枚举起点，不是桌面合成时刻。
+        if (WatchPeek) windowRows.Append(W.WindowFrame(watchPid, F.Count, t, Sw.ElapsedMilliseconds, "pre"));
+        bool copied = false;
+        try { g.CopyFromScreen(X, Y, 0, 0, new Size(Wd, Ht)); copied = true; } catch (Exception) { }
+        if (WatchPeek) windowRows.Append(W.WindowFrame(watchPid, F.Count, t, Sw.ElapsedMilliseconds, "post", copied));
         if (W.GetCursorInfo(ref ci) && ci.flags == 1) { IntPtr hdc = g.GetHdc(); W.DrawIcon(hdc, ci.pt.X - X, ci.pt.Y - Y, ci.hCursor); g.ReleaseHdc(hdc); }
       }
       if (watchWindows) windowRows.Append(W.WindowFrame(watchPid, F.Count, t, Sw.ElapsedMilliseconds));
@@ -367,7 +379,7 @@ public class Rec {
     }
     File.WriteAllText(Path.Combine(dir, "frames.tsv"), sb.ToString());
     File.WriteAllText(Path.Combine(dir, "marks.tsv"), string.Join("\n", Marks.ToArray()) + "\n", new UTF8Encoding(false));
-    if (watchWindows) File.WriteAllText(Path.Combine(dir, "windows.tsv"), W.WindowHeader + "\n" + windowRows.ToString());
+    if (watchWindows || WatchPeek) File.WriteAllText(Path.Combine(dir, "windows.tsv"), (WatchPeek ? W.PeekWindowHeader : W.WindowHeader) + "\n" + windowRows.ToString());
     int n = F.Count;
     foreach (var b in F) b.Dispose();
     F.Clear();
@@ -404,6 +416,20 @@ $REG = @{
 function Log([string]$m) { Write-Host "$([DateTimeOffset]::Now.ToUnixTimeMilliseconds()) $m" }
 function Note([string]$id, [string]$m) { Log "备注 $id：$m"; $script:notes += [pscustomobject]@{ id = $id; note = $m } }
 function Want([string]$id) { if (-not $Only) { return $true }; return ($Only.Split(',') | Where-Object { $id.StartsWith($_) }).Count -gt 0 }
+
+# s35 只在空白托管机单录，壁纸设置失败不能继续对拍。
+if ($Only -ceq 's35') {
+  $w = (Resolve-Path (Join-Path $Root 'design-reference/wallpaper.jpg')).Path
+  if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $SW -ne 1024 -or $SH -ne 768 -or
+      [Diagnostics.Process]::GetProcessesByName('floatball').Length -or -not $Wallpaper -or (Resolve-Path -LiteralPath $Wallpaper).Path -ne $w) {
+    throw 's35 未验：需要无既有实例的 1024×768 GitHub 托管审计机和原型壁纸'
+  }
+  Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
+  Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
+  if (-not [Audit.W]::SystemParametersInfoW(0x0014, 0, $w, 3)) { throw 's35 未验：原型壁纸设置失败' }
+  Start-Sleep -Seconds 2
+  $Wallpaper = $null   # 不重复设置
+}
 
 # ── 鼠标、键盘（真实输入：mouse_event / keybd_event 走系统输入队列，和真人操作一样） ──
 function MoveTo([int]$x, [int]$y) {
@@ -601,6 +627,7 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
   if (-not (Want $id)) { return }
   Log "场景 $id $title 开始"
   $dlg = [Audit.W]::CloseDialogs(); if ($dlg) { Log "关掉了提示框：$dlg"; Start-Sleep -Milliseconds 300 }
+  $rec.WatchPeek = ($Only -ceq 's35' -and $id -ceq 's35_回复泡截屏提问')
   $r = $REG[$region]
   $watchWindows = $id -match '^s(26|28)_'
   $rec.Start($r[0], $r[1], $r[2], $r[3], $fps, $watchWindows, [uint32]$script:appPid)
@@ -672,6 +699,107 @@ function D2Click($point, [string]$mark = '') {
   if ($mark) { M $mark }
   LUp
 }
+# s35：从实际落点锁定根窗，不按标题重新枚举（可能先取到隐藏同名窗）。
+function PeekPoint([string]$name, [IntPtr]$expected, [switch]$Grab) {
+  $atOrb = $name -eq $orbName
+  $hw = if ($Grab -and -not $name) { [Audit.W]::RootAt(250, 200) } elseif ($atOrb) { [Audit.W]::RootAt($BX, $BY) } else { $expected }
+  $title = if ($Grab) { '截屏提问' } else { '悬浮球' }
+  $buf = New-Object Text.StringBuilder 64
+  $owner = [uint32]0; $box = New-Object Audit.W+RECT
+  if ($hw -eq [IntPtr]::Zero -or ($expected -ne [IntPtr]::Zero -and $hw -ne $expected) -or
+      -not [Audit.W]::GetWindowThreadProcessId($hw, [ref]$owner) -or $owner -ne $script:appPid -or
+      -not [Audit.W]::IsWindowVisible($hw) -or -not [Audit.W]::GetWindowTextW($hw, $buf, $buf.Capacity) -or
+      $buf.ToString() -cne $title -or -not [Audit.W]::GetWindowRect($hw, [ref]$box)) { throw "非本次可见$title HWND=$hw PID=$owner 期望=$expected" }
+  $where = "HWND=$hw LTRB=$($box.Left),$($box.Top),$($box.Right),$($box.Bottom)"
+  if ($atOrb -and ($box.Left -ne ($BX - 60) -or $box.Top -ne ($BY - 60) -or $box.Right -ne ($BX + 60) -or $box.Bottom -ne ($BY + 60))) { throw "小球未归位 $where" }
+  $focus = $Grab -or $name -eq '输入问题'
+  if ($focus -and [Audit.W]::GetForegroundWindow() -ne $hw) { throw "未拿到前台 $where" }
+  if ($Grab -and -not $name) { return @{ hwnd = $hw } }   # 框选前先核实遮罩，框选后再核验按钮
+  $type = if ($name -eq '输入问题') { [System.Windows.Automation.ControlType]::Edit } else { [System.Windows.Automation.ControlType]::Button }
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+  $hits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  $detail = ''
+  foreach ($el in $hits) {
+    $ui = $el.Current; $r = $ui.BoundingRectangle
+    $detail = "$($ui.ControlType.ProgrammaticName) offscreen=$($ui.IsOffscreen) enabled=$($ui.IsEnabled) focus=$($ui.HasKeyboardFocus) rect=$r"
+    if ($ui.ControlType -ne $type -or $ui.IsOffscreen -or -not $ui.IsEnabled -or $r.IsEmpty -or $r.Width -lt 1 -or $r.Height -lt 1) { continue }
+    $x = [int]($r.X + $r.Width/2); $y = [int]($r.Y + $r.Height/2)
+    if ($atOrb -and ([Math]::Abs($x - $BX) -gt 8 -or [Math]::Abs($y - $BY) -gt 8)) { continue }
+    if ([Audit.W]::RootAt($x, $y) -ne $hw -or ($focus -and -not $ui.HasKeyboardFocus)) { continue }
+    return @{ hwnd = $hw; x = $x; y = $y }
+  }
+  throw "UIA 同名=$($hits.Count)，未命中可见可用控件（要求焦点=$focus）$where $detail"
+}
+
+function Wait-PeekPoint([string]$name, [int]$ms, [IntPtr]$expected = [IntPtr]::Zero, [switch]$Grab, [switch]$Stable) {
+  # 初始 45s 包含 Start-App。首启提示扩窗、换柄、UIA 失效都重新计时。
+  $limit = if ($Stable) { $ms } else { $clock.ElapsedMilliseconds + $ms }
+  $held = [IntPtr]::Zero; $last = '尚未就绪'
+  do {
+    if ($script:proc.HasExited -or $script:proc.Id -ne $script:appPid) { throw 's35 未验：本次进程已不可用' }
+    try {
+      $pt = PeekPoint $name $expected -Grab:$Grab
+      if (-not $Stable) { return $pt }
+      $now = $clock.ElapsedMilliseconds
+      if ($held -ne $pt.hwnd -or $now - $previous -gt 750) { $held = $pt.hwnd; $since = $now }   # UIA 长阻塞不算连续稳定
+      $previous = $now
+      $last = "HWND=$held 球心=$($pt.x),$($pt.y) 稳定=$($now - $since)ms"
+      if ($now -lt $limit -and $now - $since -ge 4000) { Log "s35 PID=$script:appPid $last"; return $pt }
+    } catch { $held = [IntPtr]::Zero; $last = $_.Exception.Message }
+    if ($clock.ElapsedMilliseconds + 150 -ge $limit) { break }
+    Start-Sleep -Milliseconds 150
+  } while ($clock.ElapsedMilliseconds -lt $limit)
+  Say 's35 未验，本次可见窗口'
+  if (-not $name) { $name = '截屏提问遮罩' }
+  throw "s35 未验：$name PID=$script:appPid 启动后 $($clock.ElapsedMilliseconds)ms，$last"
+}
+
+# chat.js 只在后台完成时 showPeek：先收起，再等本轮 slow 的 20 字摘要，不能把首启提示或悬停泡当回答。
+function PeekAudit {
+  Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
+  if ($mockErr -or $mock.HasExited) { throw 's35 未验：本机假模型未就绪' }
+  MoveTo 120 700
+  Patch-Config
+  if ($LASTEXITCODE) { throw 's35 未验：假模型配置失败' }
+  $orbName = '悬浮球：点一下打开，拖动换位置，右键更多'
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  Start-App
+  $main = (Wait-PeekPoint $orbName 45000 -Stable).hwnd
+  Scene 's35_回复泡截屏提问' 'slow 后台完成 → 回复泡可见 → Alt+S → 框选 → 问问它' 'full' 30 3800 {
+    [void](Wait-PeekPoint $orbName 0 $main)
+    M "home:$main"; Click $BX $BY; Start-Sleep -Milliseconds 1400
+    $inputPoint = Wait-PeekPoint '输入问题' 5000 $main
+    M "input:$($inputPoint.x),$($inputPoint.y)"
+    TypeText 'slow please'; Start-Sleep -Milliseconds 300; M 'sent'; Key 0x0D
+    MoveTo 300 300; Start-Sleep -Milliseconds 2100; M 'fold'; TypeText '% '
+    [void](Wait-PeekPoint $orbName 2500 $main)
+    M 'collapsed'
+    $reply = '好的，我慢慢说：这是一段用来观察「思考」…'
+    [void](Wait-PeekPoint $reply 9000 $main)
+    M 'peek'; Start-Sleep -Milliseconds 500
+    $bubble = Wait-PeekPoint $reply 500 $main
+    $box = New-Object Audit.W+RECT
+    if (-not [Audit.W]::GetWindowRect($bubble.hwnd, [ref]$box) -or $box.Right -ne ($BX + 60) -or $box.Bottom -ne ($BY + 60) -or
+        $box.Right - $box.Left -ne 380 -or $box.Bottom - $box.Top -ne 180 -or $bubble.x -ge $BX -or $bubble.y -ge $BY) {
+      throw "未验：回复泡坐标=$($bubble.x),$($bubble.y) 与球左上扩窗不符 HWND=$main LTRB=$($box.Left),$($box.Top),$($box.Right),$($box.Bottom)"
+    }
+    $sinceKey = [Diagnostics.Stopwatch]::StartNew()
+    M "reply:$reply ($($bubble.x),$($bubble.y))"; M 'key'; TypeText '%s'; Start-Sleep -Milliseconds 1500
+    MoveTo 250 200; Start-Sleep -Milliseconds 150
+    $overlay = (Wait-PeekPoint '' 0 -Grab).hwnd
+    M "overlay:$overlay"
+    M 'down'; LDown
+    try { Glide 250 200 650 480 450; Start-Sleep -Milliseconds 80 } finally { LUp; M 'up' }
+    [void](Wait-PeekPoint '问问它' 2000 $overlay -Grab)
+    # 两侧按 Alt+S 对齐，尽量消除拖框调度耗时对后段飞行对拍的影响。
+    Start-Sleep -Milliseconds ([Math]::Max(500L, 4000 - $sinceKey.ElapsedMilliseconds))
+    [void](Wait-PeekPoint '问问它' 0 $overlay -Grab)
+    if ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name -ne '问问它') { throw '未验：框选后未聚焦问问它' }
+    M 'ask'; Key 0x0D
+  }
+}
+
 function D2Menu { RClick $BX $BY; Start-Sleep -Milliseconds 500 }
 function D2SettingsSkill([int]$ms = 5000) {
   D2Click (D2Target '悬浮球设置' 'Agents' $ms)
@@ -920,6 +1048,18 @@ for ($k = 0; $k -lt 15; $k++) {
 if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
 
 $script:starts = 0
+if ($Only -ceq 's35') {
+  try { PeekAudit } catch {
+    $_.Exception.Message | Set-Content -Encoding UTF8 (Join-Path $Out 's35-startup.txt')
+    throw
+  } finally {
+    $rec.Stop(); Stop-D2App
+    if (-not $mock.HasExited) { Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue }
+  }
+  $ml = Join-Path $Root 'audit_mock_llm.log'
+  if (Test-Path $ml) { Copy-Item $ml $Out }
+  return   # 不进入旧场景或通用截图；compare 用 frames.tsv 合成并排视频
+}
 # 小球透镜底图：第一次截图时探测「窗口不进截图」要等多久才生效，写进 floatball.log（见 commands/capture.rs lens::probe_wait）
 $env:FLOATBALL_LENS_PROBE = '1'
 # 专门调度补录时，旧前缀的动作和未加 Want 的旧截图也不执行；混录时旧行为原样保留。
