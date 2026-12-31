@@ -2,6 +2,17 @@ import { mk } from "./agent-form.js";
 import { radio, savePrefs, sw } from "./appearance.js";
 import { $, mutable } from "./state.js";
 
+function serviceNote(model, id, count) {
+  if (!model) {
+    if (id === 0) return "还没有添加模型，请先在「模型」里添加支持语音识别的模型。";
+    return count ? "原模型已失效，请重新选择。" : "原模型已失效，请先在「模型」里添加模型，再回来重新选择。";
+  }
+  const which = id === 0 ? "默认模型" : "所选模型";
+  if (!model.no_key && !model.has_key) return `${which}还没填 API Key，请在「模型」里补上，或改选其他模型。`;
+  const access = model.no_key ? "接口地址，无需 API Key" : "接口地址和 API Key";
+  return `用${which}的${access}。DeepSeek 等没有语音识别的服务商用不了。`;
+}
+
 export function renderVoice() {
   const a = document.activeElement && document.activeElement.id;
   $("vcLang").value = mutable.vcCfg.lang;
@@ -17,10 +28,18 @@ export function renderVoice() {
         : "这个系统没有自带语音识别，请改用模型服务商。";
   document.querySelector(".x-vcsvc").hidden = !prov;
   $("vcSvcNote").hidden = !prov;
+  renderVoiceModel();
+  if (a !== "vcStt") $("vcStt").value = mutable.vcCfg.stt;
+  $("vcTts").setAttribute("aria-checked", !!mutable.vcCfg.tts);
+  $("vcAltK").textContent = mutable.cfg.platform === "macos" ? "⌥" : "Alt";
+}
+
+function renderVoiceModel() {
   const sel = $("vcModel"),
     ms = mutable.cfg.models || [];
   sel.innerHTML = "";
-  const def = ms.find((m) => m.id === mutable.cfg.default_model);
+  // 与 vcNotReady 和 Rust transcription_model 一致：只有「默认模型」可以回退到第一项。
+  const def = ms.find((m) => m.id === mutable.cfg.default_model) || ms[0];
   const o0 = mk("option", "", "默认模型" + (def ? `（${def.name || def.model}）` : ""));
   o0.value = "0";
   sel.appendChild(o0);
@@ -30,7 +49,8 @@ export function renderVoice() {
     sel.appendChild(o);
   });
   const id = mutable.vcCfg.model ?? 0;
-  const missing = id !== 0 && !ms.some((m) => m.id === id);
+  const model = id === 0 ? def : ms.find((m) => m.id === id);
+  const missing = id !== 0 && !model;
   if (missing) {
     const option = mk("option", "", "原模型已失效，请重新选择");
     option.value = "";
@@ -39,12 +59,7 @@ export function renderVoice() {
   }
   sel.value = missing ? "" : String(id);
   sel.disabled = !ms.length;
-  if (a !== "vcStt") $("vcStt").value = mutable.vcCfg.stt;
-  $("vcTts").setAttribute("aria-checked", !!mutable.vcCfg.tts);
-  $("vcAltK").textContent = mutable.cfg.platform === "macos" ? "⌥" : "Alt";
-  $("vcSvcNote").textContent = ms.length
-    ? "用这个模型的接口地址和 Key，调用它的语音识别接口。DeepSeek 等没有语音识别的服务商用不了。"
-    : "先在「模型」里添加一个模型，语音识别用它的接口地址和 Key。";
+  $("vcSvcNote").textContent = serviceNote(model, id, ms.length);
 }
 
 export function initVoice() {
@@ -94,6 +109,7 @@ export function initVoice() {
   $("vcModel").addEventListener("change", (e) => {
     if (e.target.value === "") return;
     mutable.vcCfg.model = +e.target.value;
+    renderVoiceModel();
     savePrefs();
   });
   $("vcStt").addEventListener("change", (e) => {
