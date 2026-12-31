@@ -1329,14 +1329,15 @@ export function initWindow() {
   appWin.onMoved(() => {
     if (stage.host) return;
     if (mutable.morphing || glide || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出 / 缩回、弹出小泡不算拖动
+    if (S.open) card.classList.remove("glass-pending"); // 窗口挪了，尚未返回的底图也不再用
     // 自己接管的拖动：松手时已经吸过边；拖动中和刚松手时程序挪窗口发来的 moved 不再重复处理
     if ((press && press.own) || performance.now() - (dragEndAt || -1e9) < 300) {
-      if (S.open) clearCardBackdrop();
+      if (S.open) $("#card").classList.remove("glassy");
       return;
     }
     dropStalePress(); // 系统拖动的松手事件被吞了：窗口在动就说明按下已经交给系统，不再留着
     orb.classList.remove("dragging");
-    if (S.open) clearCardBackdrop(); // 窗口挪了，底图对不上了
+    if (S.open) $("#card").classList.remove("glassy"); // 窗口挪了，底图对不上了
     clearTimeout(moveTimer);
     moveTimer = setTimeout(settle, 350);
   });
