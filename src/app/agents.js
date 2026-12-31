@@ -6,14 +6,18 @@ export let agOpen, memoryCounts, memoryRefresh;
 
 export async function loadMemoryCounts() {
   const request = ++memoryRefresh;
+  memoryCounts = undefined;
+  syncMemory();
   try {
     const counts = await invoke("agent_memory_counts");
     if (request !== memoryRefresh) return;
     memoryCounts = counts;
-    agSync();
   } catch (e) {
+    if (request !== memoryRefresh) return;
+    memoryCounts = null;
     console.warn("无法读取记忆条数", e);
   }
+  syncMemory();
 }
 
 export function agRow() {
@@ -32,8 +36,8 @@ export function agRow() {
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         agOpen = agOpen === a.id ? null : a.id;
-        agSync();
         if (agOpen) loadMemoryCounts();
+        agSync();
       });
       w.children[1].appendChild(b);
     });
@@ -56,8 +60,8 @@ export function agSync() {
   pop.hidden = !b;
   if (!b) return;
   pop.innerHTML =
-    '<b></b><p></p><p class="x-agm"><span></span><button type="button" class="x-agx">更换</button></p><p></p>';
-  const [nm, p1, pm, p3] = pop.children;
+    '<b></b><p></p><p class="x-agm"><span></span><button type="button" class="x-agx">更换</button></p><p class="memory-count"></p><p></p>';
+  const [nm, p1, pm, , p3] = pop.children;
   nm.textContent = a.name;
   p1.textContent = a.role || "还没写职责";
   pm.firstChild.textContent = "模型 · " + agentModelName(a);
@@ -68,10 +72,21 @@ export function agSync() {
     invoke("open_settings", { agent: a.id }).catch(toastErr);
   });
   p3.textContent = S.agBusy[a.id] != null ? `忙碌 · ${S.agBusy[a.id]}` : "空闲";
-  const memory = document.createElement("p");
-  memory.className = "memory-count";
-  memory.textContent = `独立记忆 · ${memoryCounts[a.id] ?? 0} 条`;
-  pop.appendChild(memory);
+  syncMemory();
+}
+
+// 只更新当前弹卡，异步回包不重建「更换」按钮。只有成功的分组查询缺少该 Agent 才表示 0 条。
+function syncMemory() {
+  const b = $('#tasks .x-ag[aria-expanded="true"]');
+  if (!b || b.dataset.ag !== agOpen) return;
+  const pop = b.closest(".x-ags").querySelector(".x-agp");
+  const memory = pop.querySelector(".memory-count");
+  if (memoryCounts === undefined) memory.textContent = "独立记忆 · 读取中…";
+  else if (memoryCounts === null) memory.textContent = "独立记忆 · 读取失败";
+  else {
+    const count = Object.hasOwn(memoryCounts, agOpen) ? memoryCounts[agOpen] : 0;
+    memory.textContent = `独立记忆 · ${count} 条`;
+  }
   // 靠右的 Agent 弹卡往左让，不被卡片右边挤窄
   pop.style.left = Math.max(4, Math.min(b.offsetLeft, pop.parentElement.clientWidth - pop.offsetWidth - 4)) + "px";
 }
@@ -89,7 +104,7 @@ export function stop() {
 export function initAgents() {
   // ───────── 任务页顶上的 Agents 头像条 + 弹卡（照搬原型 agRow / pop） ─────────
   agOpen = null;
-  memoryCounts = {};
+  memoryCounts = undefined;
   memoryRefresh = 0;
   listen("memory:changed", loadMemoryCounts);
   document.addEventListener("pointerdown", (e) => {
