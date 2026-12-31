@@ -1,7 +1,7 @@
 import { needOn } from "./agents.js";
 import { msgsEl, needsSetup } from "./appearance.js";
 import { ASK_HISTORY_STOP_EVENT, canWriteAskHistory } from "./ask-history-guard.js";
-import { renderAttach, syncShare } from "./attach.js";
+import { renderAttach, sharingConvs, syncShare } from "./attach.js";
 import { clearFavoritesCache, dropFavoritesForConv, syncFavRows } from "./favorites.js";
 import { autosize } from "./input.js";
 import { moreBtn, moreDd } from "./peek.js";
@@ -318,8 +318,70 @@ export async function setTmp(c, on) {
   }
 }
 
+// 只观察刚从纯文本历史画出的气泡。复制反馈、重试按钮、排队卡等本地变化都不能靠 msgs 还原。
+// 只有当前预览需要比对快照；离屏只记公共绘制函数和历史前缀长度，不留节点或回执。
+const parked = new WeakMap();
+let preview = null;
+
+function stopPreview() {
+  preview?.observer.disconnect();
+  preview = null;
+}
+
+function checkPreview(records) {
+  // updateEmpty 会反复写容器自身的 hidden，不是气泡变化。
+  if (records.some((r) => r.target !== msgsEl || r.type !== "attributes")) stopPreview();
+}
+
+function watchPreview(c, render) {
+  const observer = new MutationObserver(checkPreview);
+  if (!observer.takeRecords) return;
+  const rows = c.msgs.map(({ role, content }) => ({ role, content }));
+  preview = { render, observer, rows, history: c.history };
+  observer.observe(msgsEl, { subtree: true, childList: true, characterData: true, attributes: true });
+}
+
+function hasActivity(c) {
+  if (c.busy || c.stop || c.task || c.queue.length || convs.has(c) || S.sending) return true;
+  if (c.draft || c.attach.length || sharingConvs.has(c)) return true;
+  for (const pending of pendingCards.values()) if (pending.conv === c) return true;
+  return S.tasks.some((task) => task.conv === c);
+}
+
+function unchangedPreview(c, rows) {
+  if (c.dom.childNodes.length || msgsEl.childNodes.length !== rows.length || c.msgs.length !== rows.length) return false;
+  for (const pre of msgsEl.querySelectorAll("pre")) if (pre.scrollLeft || pre.scrollTop) return false;
+  return rows.every((r, i) => r.role === c.msgs[i].role && r.content === c.msgs[i].content);
+}
+
+function parkPreview(c) {
+  if (!preview) return false;
+  checkPreview(preview.observer.takeRecords()); // 同一事件里先改气泡、再切走，回调可能还没运行
+  if (!preview) return false;
+  const { render, rows, history } = preview;
+  stopPreview();
+  if (c.tmp || c.tmpChanging || c.detached || c.historyEpoch || c.history !== history || liveById.get(c.id) !== c)
+    return false;
+  if (hasActivity(c) || !unchangedPreview(c, rows)) return false;
+  parked.set(c, { render, count: rows.length });
+  return true;
+}
+
+function restorePreview(c) {
+  const saved = parked.get(c);
+  if (!saved) return null;
+  parked.delete(c);
+  // 截图等可在切走后向原会话追加。只补画原来的前缀，保留后台气泡的顺序、事件和最新技能来源。
+  const tail = [...c.dom.childNodes];
+  const source = c.skillSource;
+  saved.render(c, c.msgs.slice(0, saved.count));
+  c.skillSource = source;
+  if (tail.length) c.dom.append(...tail);
+  return !tail.length && c.msgs.length === saved.count ? saved.render : null;
+}
+
 // 把当前对话的气泡收起来，换上 c 的
-export function showConv(c) {
+export function showConv(c, render = null) {
   mutable.openingHistory = null;
   const o = S.conv;
   if (o === c) return;
@@ -332,8 +394,9 @@ export function showConv(c) {
     if (!msgsEl.querySelector(".m.user.stage")) o.title = $("#title").textContent;
     o.draft = ask.value;
     msgsEl.querySelector(".m.user.stage")?.remove(); // 截图待发卡由附件重新渲染，不是已发送消息
-    o.dom.append(...msgsEl.childNodes);
+    if (!parkPreview(o)) o.dom.append(...msgsEl.childNodes);
   }
+  render ??= restorePreview(c);
   S.conv = c;
   S.convId = c.id;
   S.msgs = c.msgs;
@@ -353,6 +416,7 @@ export function showConv(c) {
   syncFavRows();
   scrollEnd();
   mutable.syncSlash?.();
+  if (render) watchPreview(c, render);
 }
 
 export function newChat() {
@@ -508,9 +572,22 @@ export function initConversation() {
   });
   // 在后台做完、还没看的对话：球角上的数字（照原型），点开那条对话就清掉
   unseen = new Set();
-  msgsEl.addEventListener("scroll", () => {
-    stick = msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 24;
-  });
+  // 剪贴板写入有异步间隙，技能草稿还会把焦点交回原按钮。
+  msgsEl.addEventListener(
+    "click",
+    (e) => {
+      if (preview && e.target.closest("button")) stopPreview();
+    },
+    true,
+  );
+  msgsEl.addEventListener(
+    "scroll",
+    (e) => {
+      if (e.target !== msgsEl) return stopPreview(); // 代码块独立滚动的位置不是消息文本的一部分
+      stick = msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 24;
+    },
+    true,
+  );
   new ResizeObserver(keepEnd).observe(msgsEl);
   new MutationObserver(keepEnd).observe(msgsEl, {
     childList: true,
