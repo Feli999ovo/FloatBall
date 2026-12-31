@@ -53,6 +53,48 @@ async def test_config_notice_peek_and_expand(b, base_url):
         await ctx.close()
 
 
+async def test_default_shortcut_and_mic_stay_quiet_on_first_open_and_escape(b, base_url):
+    ctx, pg, errs = await _open_orb_with_notice(
+        b, base_url, {
+            "shortcut_notice": True, "platform": "windows", "capture_shortcut": "Alt+S",
+            # s03 展开的是胶囊，不是尚未配置模型时的引导卡片。
+            "models": [{"id": 1, "model": "mock", "no_key": True}], "default_model": 1,
+        },
+    )
+    try:
+        await pg.wait_for_function("S.cfg?.shortcut_notice && !morphing")
+        await pg.click("#orb")
+        await pg.wait_for_function("S.open && !S.card && !morphing")
+        mic = pg.locator("#vcMic")
+        # s04：展开后静止的指针可能落在麦克风上，WebView 的原生 title 会一直显示到收起。
+        check(await mic.get_attribute("title") is None, "麦克风不触发原生提示")
+        check(await mic.get_attribute("aria-label") == "语音输入：听写到输入框", "保留听写按钮的无障碍名称")
+        await pg.keyboard.press("Escape")
+        await pg.wait_for_function("!S.open && !morphing")
+        check(await mic.get_attribute("title") is None, "Esc 收起后不恢复原生提示")
+        # peek 和 toast 隐藏后仍保留文本，能捕获 s03 短暂冒泡或展开后补弹的提示。
+        check(not await pg.text_content("#peek") and not await pg.text_content("#toast"), "默认截屏键首次启动静默")
+        check(await pg.evaluate("S.cfg.capture_shortcut") == "Alt+S", "静默启动不改默认绑定")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()
+
+
+async def test_shortcut_conflict_still_notifies_with_default_capture_key(b, base_url):
+    ctx, pg, errs = await _open_orb_with_notice(
+        b, base_url, {
+            "shortcut_notice": True, "platform": "windows", "capture_shortcut": "Alt+S",
+            "shortcut_warning": "Alt+S 被别的程序占用了",
+        },
+    )
+    try:
+        await pg.wait_for_selector("#peek.on", timeout=3000)
+        check(await pg.inner_text("#peek") == "截屏默认 Alt+S，原设置不变", "注册冲突时仍说明默认键，不宣称绑定成功")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()
+
+
 async def test_shortcut_notice_does_not_repeat_when_opening(b, base_url):
     ctx, pg, errs = await _open_orb_with_notice(
         b, base_url, {"shortcut_notice": True, "platform": "macos", "shortcut": "Alt+S", "capture_shortcut": ""},
