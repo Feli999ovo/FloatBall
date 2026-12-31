@@ -952,6 +952,18 @@ function sendRegion(top, bottom, hold = false) {
       // 读目标眼形，不把 CSS 交叉过渡中的两种透明度画成两副完整的眼睛。
       arc = orb.matches(".opening, .s-done, .s-sleep, .happy") || !!orb.querySelector(".face.squint"),
       eye = !arc && !orb.matches(".s-listen, .s-think, .s-work");
+    let eyes = eye ? alpha(".face") : 0,
+      arcs = arc ? alpha(".face") : 0;
+    if (!arc && orb.matches(".s-think")) {
+      // 眼和弧互斥；两项都正时传 [脸的透明度, 思考圈相位]。第一颗主点无延迟，直接读 CSS 时钟。
+      const main = orb
+        .querySelector(".orbit b:not([class])")
+        ?.getAnimations?.()
+        .find((a) => a.animationName === "orbit-m");
+      eyes = alpha(".face");
+      // 刚开始（或动画还没就绪）用 1 圈表示 0，不能误画成眼睛。
+      if (eyes) arcs = main?.effect?.getComputedTiming().progress || 1;
+    }
     bridge = [
       r.left,
       r.top,
@@ -959,8 +971,8 @@ function sendRegion(top, bottom, hold = false) {
       g.width,
       g.height,
       alpha(".ofade"),
-      eye ? alpha(".face") : 0,
-      arc ? alpha(".face") : 0,
+      eyes,
+      arcs,
       // 角标在漂浮 / 压扁的玻璃之外，位置和显隐都按实际 DOM，不随球面缩放。
       need.left + need.width / 2 - r.left,
       need.top + need.height / 2 - r.top,
