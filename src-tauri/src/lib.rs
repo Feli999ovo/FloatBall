@@ -329,15 +329,32 @@ fn small_side(orb_size: u32) -> f64 {
     orb_size as f64 + 24.0
 }
 
-/// Windows 给普通顶层窗口的最小跟踪宽度约 136px，tauri.conf.json 里 120×120 的初始尺寸建窗口时会被抬成 136×120，
-/// 小球右边多出 16px 透明却挡点击的条。显示之后再按小球大小设一次尺寸（这时不再受最小跟踪尺寸限制），
-/// 并显式设一个最小尺寸，免得之后被系统再抬高。
-fn fit_small<R: Runtime>(w: &WebviewWindow<R>, orb_size: u32) {
+#[test]
+fn main_starts_hidden_for_pre_show_sizing() {
+    let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let main = conf["app"]["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["label"] == "main")
+        .unwrap();
+    assert_eq!(main["visible"], false);
+    assert_eq!(small_side(56), 80.0);
+    assert_eq!(small_side(72), 96.0);
+    assert_eq!(small_side(96), 120.0);
+}
+
+fn set_small_size<R: Runtime>(w: &WebviewWindow<R>, orb_size: u32) {
     let s = small_side(orb_size);
     // 最小尺寸取设置里能选的最小的球（56），换小球时窗口还能缩
     let m = small_side(56);
     let _ = w.set_min_size(Some(tauri::LogicalSize::new(m, m)));
     let _ = w.set_size(tauri::LogicalSize::new(s, s));
+}
+
+fn fit_small<R: Runtime>(w: &WebviewWindow<R>, orb_size: u32) {
+    set_small_size(w, orb_size);
+    let s = small_side(orb_size);
     match (w.outer_size(), w.scale_factor()) {
         (Ok(z), Ok(k)) => log::info!(
             "启动窗口 {:.0}×{:.0}（应为 {s:.0}×{s:.0}）",
@@ -526,8 +543,13 @@ pub fn run() {
                         let _ = w.set_position(p);
                     }
                     if !ball_hide::hidden() {
+                        // Windows 建窗时可能把 120×120 抬到 136×120。定位后、首次可见前
+                        // 先解除最小宽度限制并按实际球径缩回，避免右侧透明条挡点击。
+                        #[cfg(windows)]
+                        set_small_size(&w, cfg.orb_size);
                         w.show()?;
                     }
+                    // 显示后仍兜底；隐藏启动时也要为之后的唤起设好尺寸。
                     fit_small(&w, cfg.orb_size);
                 }
                 // Windows：拖文件到小球上要自己挂 OLE 拖放（见 filedrop.rs）
