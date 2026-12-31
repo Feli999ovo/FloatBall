@@ -22,6 +22,8 @@ async def test_global_cursor_drives_eyes(orb_page_72):
     pg, shot, errs = orb_page_72
     await pg.wait_for_timeout(300)
     # 还没设置模型时启动会好奇 4 秒：好奇时照原型的老算法，眼睛朝指针偏 6px（96 球）×0.75 × min(距离 / 160, 1)，球朝指针歪 min(距离 / 30, 8)°
+    await pg.mouse.move(48, 48)
+    await pg.mouse.move(2, 2)  # 移出不能取消真正的首次配置提醒
     await cursor(pg, 48 + 150, 48)
     g = await settle(pg)
     check("s-curious" in g["cls"] and abs(g["face"][0] - 4.5 * 150 / 160) < 0.05, f"好奇时眼睛偏得更多 {g}")
@@ -83,6 +85,62 @@ async def test_global_cursor_drives_eyes(orb_page_72):
     check(abs(g["face"][0]) < 0.05, f"减少动态效果时眼睛不跟 {g}")
     await pg.evaluate("document.documentElement.classList.remove('calm')")
     check(not errs, f"没有前端报错 {errs}")
+
+
+async def upright_eyes(pg):
+    # 姿势看双眼各自的 transform；眨眼走独立的 scale，跟随走整张脸的 translate。
+    pose = await pg.evaluate("""() => ({
+        cls: orb.className, lean: parseFloat(getComputedStyle(orb.querySelector('.breath')).rotate),
+        eyes: [...orb.querySelectorAll('.eye')].map(e => {
+            const cs = getComputedStyle(e);
+            return [cs.transform, +cs.opacity];
+        })
+    })""")
+    assert 's-idle' in pose['cls'] and 's-curious' not in pose['cls'], pose
+    assert pose['eyes'] == [['none', 1], ['none', 1]] and pose['lean'] == 0, pose
+
+
+async def test_hover_keeps_eyes_upright(orb_page):
+    """s17：真实进球、停留 300ms、悬停入口弹出，均不触发好奇。"""
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await to(pg, 'idle')  # 结束测试页未配置启动时的好奇提醒
+    await pg.mouse.move(2, 2)
+    await pg.mouse.move(60, 60)
+    await pg.wait_for_timeout(300)
+    await upright_eyes(pg)
+    await pg.wait_for_function("hv.shown && document.querySelector('#hvq.on .x-hvb')", timeout=3000)
+    await upright_eyes(pg)
+    assert not errs, errs
+
+
+async def test_drag_keeps_eyes_upright_and_resumes_follow(orb_page):
+    """s05：真实按下、越过阈值、持续拖动、松手，跟随回中再恢复，不把姿势和位移混为一谈。"""
+    pg, _, errs = orb_page
+    await enable_model(pg)
+    await to(pg, 'idle')
+    await pg.evaluate('__mock.pos = {x: 700, y: 400}')
+    await pg.mouse.move(60, 60)
+    await pg.mouse.down()
+    await upright_eyes(pg)
+    await pg.mouse.move(68, 60)
+    await pg.wait_for_function("orb.classList.contains('dragging') && !__mock.cursorWatch.on")
+    await upright_eyes(pg)
+    await pg.mouse.move(40, 60, steps=12)  # 扩窗留边期间和还原后都在球内，松手不产生额外进出
+    await upright_eyes(pg)
+    g = await settle(pg)
+    await upright_eyes(pg)
+    # 原型 index.html:2685–2695：drag.moved 时 eA = 0；松手后 96px 球内 dx = -30，
+    # prox = 30 / 60，眼睛偏 -2.5 × prox，高光反向偏 4 × prox。
+    assert 'dragging' in g['cls'] and all(abs(v) < 0.05 for v in g['face']), g
+    await pg.mouse.up()
+    await pg.wait_for_function("__mock.dragEnded && __mock.cursorWatch.on && innerWidth === 120 && !morphing")
+    await upright_eyes(pg)
+    await pg.mouse.move(30, 60)
+    g = await settle(pg)
+    await upright_eyes(pg)
+    assert abs(g['face'][0] + 1.25) < 0.05 and abs(g['hl'][0] - 2) < 0.05, g
+    assert not errs, errs
 
 
 async def test_idle_sleep_and_first_real_move(orb_page):
