@@ -169,6 +169,49 @@ async def s07(r):
     bx, by = await ball(r)
     await r.move(VW - 200, by); await r.sleep(300); r.mark("onto"); await r.glide(VW - 200, by, VW - 12, by, 300)
     await r.sleep(1500); r.mark("leave"); await r.glide(VW - 12, by, VW - 220, by, 300)
+
+
+# 与 Windows GrabAudit 同步，单独 only=s36，不依赖前一个场景的球位。
+async def s36(r):
+    if not await r.page.evaluate("""() => {
+        const wall = document.querySelector('#wall');
+        return location.protocol === 'http:' && wall.naturalWidth > 0 &&
+            wall.currentSrc === new URL('wallpaper.jpg', location.href).href;
+    }"""):
+        raise RuntimeError("未加载 HTTP 原型壁纸")
+    await r.move(BX, BY); r.mark("onto"); await r.sleep(1500)
+    points = await r.page.evaluate("""([x, y]) => {
+        const orb = document.querySelector('#orb'), box = orb.getBoundingClientRect();
+        if (!orb.contains(document.elementFromPoint(x, y)) ||
+            Math.hypot(box.x + box.width/2 - x, box.y + box.height/2 - y) > 8) return [];
+        return [...document.querySelectorAll('#hvq.on[aria-hidden=false] button.x-hvb')].map(b => {
+            const a = b.getBoundingClientRect(), cx = a.x + a.width/2, cy = a.y + a.height/2;
+            if (b.disabled || getComputedStyle(b).opacity !== '1' || !b.contains(document.elementFromPoint(cx, cy)) ||
+                cx >= x || Math.abs(Math.hypot(cx - x, cy - y) - 77) > 8) return null;
+            return [b.getAttribute('aria-label'), Math.round(cx), Math.round(cy)];
+        });
+    }""", [BX, BY])
+    if ([p[0] for p in points if p] != ["截屏提问", "发送当前窗口", "语音输入", "新对话"]
+            or len(points) != 4 or len({p[2] for p in points}) != 4):
+        raise RuntimeError(f"球心未命中或四泡未展开：{points}")
+    for name, x, y in points:
+        r.mark(f"bubble:{name},{x},{y}")
+    r.mark("ready"); await r.sleep(120)
+    clock = time.monotonic()
+    try:
+        r.mark("down"); await r.page.mouse.down()
+        for i in range(1, 17):
+            await asyncio.sleep(max(0, clock + .060 + (i - 1) * .025 - time.monotonic()))
+            if i == 1: r.mark("move")
+            if i == 16: r.mark("last")
+            await r.move(BX - 14*i, BY + 2*i)
+    finally:
+        r.mark("release"); await r.page.mouse.up()
+    await r.sleep(900)
+    x, y = await ball(r)
+    r.mark(f"final:{round(x)},{round(y)}")
+
+
 async def s08(r): r.mark("rclick"); await r.click(BX, BY, "right")
 async def s09(r):
     await r.move(BX, BY); await r.sleep(150); r.mark("down"); await r.page.mouse.down(); await r.sleep(2500); r.mark("up"); await r.page.mouse.up()
@@ -291,6 +334,7 @@ SCENES = [
     ("s01_待机呼吸", "orb", 3000, s01, False), ("s02_悬停眼睛跟随", "orb", 1200, s02, False),
     ("s03_点击展开", "wide", 1800, s03, False), ("s04_收起倒放", "wide", 1400, s04, True),
     ("s05_拖动拉伸落定", "drag", 1500, s05, False), ("s06_贴边吸附", "drag", 1500, s06, True), ("s07_悬停剥离", "orb", 1300, s07, True),
+    ("s36_四泡展开后起拖", "drag", 300, s36, False),
     ("s08_右键菜单", "wide", 1600, s08, False), ("s09_长按说话", "wide", 1500, s09, False), ("s10_拖文件吞一口", "full", 2500, s10, False),
     ("s11_睡眠与唤醒", "orb", 1500, s11, False), ("s12_对话卡片回答", "wide", 3500, s12, False), ("s13_思考到完成", "orb", 2000, s13, False),
     ("s15_等确认_卡片", "wide", 3000, s15, False), ("s15b_等确认_小球", "orb", 3000, s15b, True),
@@ -367,6 +411,8 @@ async def record(out, only, url):
             elif (only and not any(sid.startswith(o) for o in only)) or (prep and not only):
                 continue
             if not cont or page is None:
+                if act is s36 and only != ["s36"]:
+                    continue   # 不跟随默认全录、前缀或混录
                 if page is not None:
                     await page.context.close()
                 ctx = await b.new_context(viewport={"width": VW, "height": VH}, device_scale_factor=1)
@@ -458,6 +504,8 @@ def save(run, d, sid, reg, err):
     """按 30 帧/秒重采样：每个时间点取那一刻最新的 screencast 帧，裁出区域。"""
     os.makedirs(d, exist_ok=True)
     t0 = run.marks[0][0]; t1 = run.marks[-1][0]
+    # s36 的 frames.tsv 仍为 30fps 采样点，另存逐张实际 CDP 帧时标供并排复核。
+    extra = {"source_ms": []} if sid.startswith("s36_") else {}
     fr = sorted(run.frames, key=lambda f: f[0])
     x, y, w, h = reg
     rows, i, j, cache = [], 0, -1, {}
@@ -469,6 +517,8 @@ def save(run, d, sid, reg, err):
         if src is None: break
         if src not in cache:
             cache = {src: Image.open(io.BytesIO(base64.b64decode(fr[src][1]))).convert("RGB")}
+        if extra:
+            extra["source_ms"].append(round((fr[src][0] - t0) * 1000))
         im = cache[src]
         if im.size != (VW, VH): im = im.resize((VW, VH))
         im.crop((x, y, x + w, y + h)).save(os.path.join(d, f"f_{k:04d}.jpg"), quality=92)
@@ -477,7 +527,7 @@ def save(run, d, sid, reg, err):
     open(os.path.join(d, "frames.tsv"), "w").write("\n".join(rows) + "\n")
     open(os.path.join(d, "marks.tsv"), "w", encoding="utf-8").write("".join(f"{round((tm - t0) * 1000)}\t{s}\n" for tm, s in run.marks))
     real = [f[0] for f in fr if t0 <= f[0] <= t1]
-    json.dump({"id": sid, "region": list(reg), "frames": k, "ms": round((t1 - t0) * 1000), "screencast_frames": len(real),
+    json.dump({"id": sid, "region": list(reg), "frames": k, "ms": round((t1 - t0) * 1000), "screencast_frames": len(real), **extra,
                "screencast_fps": round(len(real) / max(t1 - t0, 1e-3), 1), "error": err}, open(os.path.join(d, "meta.json"), "w"), ensure_ascii=False)
     return k
 

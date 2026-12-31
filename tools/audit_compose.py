@@ -51,6 +51,7 @@ KEYS = {
     "s04": [("esc", t) for t in (0, 100, 200, 300, 450, 650, 1000)],
     "s05": [("down", 120), ("down", 250), ("fling", 0), ("fling", 150), ("release", 0), ("release", 120), ("release", 250), ("release", 450), ("release", 900)],
     "s06": [("release", t) for t in (-250, 0, 100, 200, 350, 600, 1200)],
+    "s36": [("down", t) for t in (-100, 0, 120, 200, 300, 400)] + [("release", t) for t in (0, 100, 350, 900)],
     "s07": [("onto", 0), ("onto", 200), ("onto", 400), ("onto", 1000), ("leave", 200), ("leave", 500), ("leave", 1200)],
     "s08": [("rclick", t) for t in (0, 150, 300, 600, 1400)],
     "s09": [("down", 300), ("down", 800), ("down", 1600), ("down", 2400), ("up", 300), ("up", 1300)],
@@ -102,7 +103,16 @@ def load(d):
         if "\t" in l:
             t, s = l.split("\t", 1)
             marks.setdefault(s.strip(), int(t))
-    return {"dir": d, "ts": [int(r[1]) for r in rows], "marks": marks}
+    ts = [int(r[1]) for r in rows]
+    if os.path.basename(d).startswith("s36_"):
+        with open(os.path.join(d, "meta.json"), encoding="utf-8-sig") as f:
+            meta = json.load(f)
+        if isinstance(meta, dict) and "screencast_frames" in meta:
+            source = meta.get("source_ms")
+            if not isinstance(source, list) or len(source) != len(ts) or not all(isinstance(t, int) for t in source):
+                raise ValueError("缺少 CDP 帧时标")
+            ts = source
+    return {"dir": d, "ts": ts, "marks": marks}
 
 
 def check_d2(side, key, platform):
@@ -160,11 +170,55 @@ def placeholder(w, h, text, f):
     d.text((12, h // 2 - 12), text, font=f, fill=(230, 225, 215)); return im
 
 
+def grab_evidence(path, proto):
+    """只查动作和帧覆盖；球是否跟手、松开后是否跳回仍由人看并排帧。"""
+    try:
+        side = load(path)
+        with open(os.path.join(path, "meta.json"), encoding="utf-8-sig") as f:
+            meta = json.load(f)
+        if not side or not side["ts"] or not isinstance(meta, dict) or meta.get("error", True):
+            return "未验：录制缺失或动作失败，见 meta.json"
+        ts, m = side["ts"], side["marks"]
+        if (meta.get("id") != os.path.basename(path) or meta.get("region") != [544, 210, 480, 320]
+                or meta.get("frames") != len(ts) or ts != sorted(ts)
+                or not all(os.path.isfile(fpath(path, i)) for i in range(len(ts)))):
+            return "未验：裁框或录帧不完整"
+        if proto and not meta.get("screencast_frames"):
+            return "未验：缺少原型实帧"
+        if not proto and not os.path.isfile(os.path.join(path, "windows.tsv")):
+            return "未验：缺少主窗轨迹"
+        bubbles = [m[k] for k in m if k.startswith("bubble:")]
+        final, = [k for k in m if k.startswith("final:")]
+        x, y = map(int, final[6:].split(","))
+        if (len(bubbles) != 4 or not (m["onto"] + 1450 <= min(bubbles) <= max(bubbles) <= m["ready"] <= m["down"]
+                < m["move"] < m["down"] + 200 < m["last"] <= m["release"] <= m[final] - 850)
+                or m["last"] - m["move"] <= 200 or m[final] > ts[-1]):
+            return "未验：四泡、跨 200ms 平移或松手后球心证据不足"
+        for mark, offset in KEYS["s36"]:
+            t = m[mark] + offset
+            if not ts[0] <= t <= ts[-1] or t - ts[bisect.bisect_right(ts, t) - 1] > 90:
+                return f"未验：{mark}{offset:+d}ms 缺少实帧"
+        return f"球心 ({x},{y})（松手后 {m[final] - m['release']}ms）"
+    except (OSError, ValueError, IndexError, KeyError):
+        return "未验：缺少四泡、拖动、球心标记或有效录帧"
+
+
 def main():
     pdir, wdir, out = sys.argv[1], sys.argv[2], sys.argv[3]
     fp = sys.argv[4] if len(sys.argv) > 4 else None
     os.makedirs(out, exist_ok=True)
     F, Fs = font(fp, 20), font(fp, 15)
+    grab = "s36_四泡展开后起拖"
+    summary = ""
+    grab_only = os.environ.get("AUDIT_ONLY") == "s36"
+    if grab_only:
+        proto = grab_evidence(os.path.join(pdir, grab), True)
+        win = grab_evidence(os.path.join(wdir, grab), False)
+        summary = f"原型：{proto}    Windows：{win}"
+        if "未验" in summary:
+            print(grab, summary)
+            placeholder(1500, 90, summary, F).save(os.path.join(out, f"cmp_{grab}.png"))
+            return
     ids = sorted({os.path.basename(p) for p in glob.glob(os.path.join(pdir, "s*")) + glob.glob(os.path.join(wdir, "s*")) if os.path.isfile(os.path.join(p, "frames.tsv"))})
     raw_only = [o.strip() for o in os.environ.get("AUDIT_ONLY", "").split(",") if o.strip()]
     only = normalize_only(raw_only)
@@ -173,6 +227,8 @@ def main():
     ids = s33_ids(ids, raw_only)
     for sid in ids:
         key = sid.split("_")[0]
+        if key == "s36" and (not grab_only or sid != grab):
+            continue
         if only and key not in only:
             continue
         P, Wn = load(os.path.join(pdir, sid)), load(os.path.join(wdir, sid))
@@ -239,6 +295,8 @@ def main():
         sheet = Image.new("RGB", (78 + cols * (cw + pad), 34 + 2 * (ch + lab)), (24, 22, 34))
         d = ImageDraw.Draw(sheet)
         title = sid.replace("_", " · ", 1)
+        if key == "s36":
+            title += "    " + summary
         if key == "s29":
             title += "   原型三项（钉住、临时对话、交给终端）｜Windows 四项（另有存为技能） · 标题原位二次点击"
         d.text((10, 6), title, font=F, fill=(255, 241, 220))
@@ -254,8 +312,10 @@ def main():
                 if key == "s29" and mk not in side["marks"]:
                     sheet.paste(placeholder(cw, ch, f"缺少动作：{mk}", Fs), (x, y))
                     continue
-                im, _ = frame_at(side, at(side, mk, off))
+                im, actual = frame_at(side, at(side, mk, off))
                 sheet.paste(im.resize((cw, ch), Image.Resampling.LANCZOS), (x, y))
+                if key == "s36":
+                    d.text((x + 2, y + ch + 20), f"实帧距按下 {actual - side['marks']['down']:+d}ms", font=Fs, fill=(255, 241, 220))
                 miss = "" if mk in side["marks"] else "?"
                 d.text((x + 2, y + ch + 2), f"{mk}{'+' if off >= 0 else ''}{off}ms{miss}", font=Fs, fill=(200, 196, 210))
                 if key == "s29" and mk in ("moreDown", "againDown"):
@@ -272,6 +332,8 @@ def main():
         t0p = at(P, mk0, -300) if P else 0; t0w = at(Wn, mk0, -300) if Wn else 0
         dur = max((P["ts"][-1] - t0p) if P else 0, (Wn["ts"][-1] - t0w) if Wn else 0)
         tmp = tempfile.mkdtemp()
+        if key == "s36" and P and Wn:
+            dur = min(P["ts"][-1] - t0p, Wn["ts"][-1] - t0w)
         n = 0
         for i in range(0, max(1, dur), 50):
             fr = Image.new("RGB", (w * 2 + 10, h + 30), (24, 22, 34)); dd = ImageDraw.Draw(fr)

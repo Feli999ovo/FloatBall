@@ -685,7 +685,7 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
   Log "场景 $id $title 开始"
   $dlg = [Audit.W]::CloseDialogs(); if ($dlg) { Log "关掉了提示框：$dlg"; Start-Sleep -Milliseconds 300 }
   $r = $REG[$region]
-  $watchWindows = $id -match '^s(26|28)_'
+  $watchWindows = $id -match '^s(26|28|36)_'   # s36 同时留每帧主窗矩形，不能拿光标轨迹冒充球轨迹
   $rec.Start($r[0], $r[1], $r[2], $r[3], $fps, $watchWindows, [uint32]$script:appPid)
   Start-Sleep -Milliseconds 300
   $rec.Mark('start')
@@ -702,6 +702,64 @@ function Scene([string]$id, [string]$title, [string]$region, [int]$fps, [int]$ta
   Log ("场景 {0} 录了 {1} 帧 / {2} 毫秒（{3:n1} 帧/秒）" -f $id, $n, $dur, ($n * 1000.0 / [Math]::Max(1, $dur)))
 }
 function M([string]$s) { $rec.Mark($s) }
+
+# s36 只在独立调度时录一次。Windows 默认小窗 120、悬停窗 200，二者都以球心为中心。
+function GrabRect([IntPtr]$hw) {
+  $rect = New-Object Audit.W+RECT
+  if ($script:proc.HasExited -or $hw -eq [IntPtr]::Zero -or (D2Window '悬浮球') -ne $hw -or
+      -not [Audit.W]::IsWindowVisible($hw) -or -not [Audit.W]::GetWindowRect($hw, [ref]$rect)) { throw '本次启动的球窗不可用' }
+  return $rect
+}
+function GrabAudit {
+  Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
+  MoveTo 120 700
+  Patch-Config; Start-App
+  $main = D2Wait { $h = D2Window '悬浮球'; if ($h -ne [IntPtr]::Zero) { $h } } '未找到球窗'
+  # 首启可能先弹截屏快捷键提示，等它自然收回，不点提示或用 Esc 干预。
+  D2Wait {
+    $box = GrabRect $main
+    if ($box.Left -eq ($BX - 60) -and $box.Right -eq ($BX + 60) -and
+        $box.Top -eq ($BY - 60) -and $box.Bottom -eq ($BY + 60)) { return $true }
+  } '未等到初始球窗归位' 12000 | Out-Null
+  Scene 's36_四泡展开后起拖' '四泡展开后从球心一次平移，松手看球心' 'drag' 30 300 {
+    $orbName = '悬浮球：点一下打开，拖动换位置，右键更多'
+    $orb = D2Target '悬浮球' $orbName
+    if ($orb.hwnd -ne $main -or [Math]::Abs($orb.x - $BX) -gt 8 -or [Math]::Abs($orb.y - $BY) -gt 8) { throw '初始球心不符' }
+    MoveTo $BX $BY; M 'onto'; Start-Sleep -Milliseconds 1500
+    # 不能只看扩窗或只等定时器：四个可见、可命中的按钮须各自落在默认 77px 弧上。
+    $ys = @()
+    foreach ($name in '截屏提问', '发送当前窗口', '语音输入', '新对话') {
+      $p = D2Target '悬浮球' $name 1000
+      $dx = $p.x - $BX; $dy = $p.y - $BY
+      if ($p.hwnd -ne $main -or $dx -ge 0 -or [Math]::Abs([Math]::Sqrt($dx*$dx + $dy*$dy) - 77) -gt 8 -or
+          @($ys | Where-Object { [Math]::Abs($_ - $p.y) -lt 20 }).Count) { throw "四泡未展开：$name ($($p.x),$($p.y))" }
+      $ys += $p.y
+      M "bubble:$name,$($p.x),$($p.y)"
+    }
+    M 'ready'; Start-Sleep -Milliseconds 120   # 按下前留一帧已核实的四泡
+    $box = GrabRect $main
+    $cursor = [System.Windows.Forms.Cursor]::Position
+    if ($box.Left -ne ($BX - 100) -or $box.Right -ne ($BX + 100) -or $box.Top -ne ($BY - 100) -or $box.Bottom -ne ($BY + 100) -or
+        $cursor.X -ne $BX -or $cursor.Y -ne $BY -or [Audit.W]::RootAt($BX, $BY) -ne $main) { throw '按下前球窗或落点变化' }
+    # 与原型共用按下后的目标时刻，避免逐步累加调度耗时。末步后直接松手，不再甩动。
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+      M 'down'; LDown
+      for ($i = 1; $i -le 16; $i++) {
+        $wait = 60 + ($i - 1) * 25 - $clock.ElapsedMilliseconds
+        if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+        if ($i -eq 1) { M 'move' }
+        if ($i -eq 16) { M 'last' }
+        MoveTo ($BX - 14*$i) ($BY + 2*$i)
+      }
+    } finally { M 'release'; LUp }
+    Start-Sleep -Milliseconds 900
+    $box = GrabRect $main
+    $size = $box.Right - $box.Left
+    if ($size -notin 120, 200 -or $box.Bottom - $box.Top -ne $size) { throw '松手后不能由主窗确定球心，见 windows.tsv' }
+    M "final:$($box.Left + $size/2),$($box.Top + $size/2)"
+  }
+}
 
 # ── D2 技能库补录：用真控件定位，只用鼠标和键盘激活 ──
 function D2Window([string]$title) { [Audit.W]::NamedWindow([uint32]$script:appPid, $title) }
@@ -968,7 +1026,16 @@ function D2Audits {
 }
 
 # ── 准备：壁纸（填充，和原型的 cover 一样）、最小化别的窗口、假模型、要删的测试文件 ──
-if ($Wallpaper) {
+if ($Only -ceq 's36') {
+  if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $SW -ne 1024 -or $SH -ne 768 -or
+      [Diagnostics.Process]::GetProcessesByName('floatball').Length) { throw 's36 仅限无既有实例的 1024×768 GitHub 托管审计机' }
+  $w = (Resolve-Path (Join-Path $Root 'design-reference/wallpaper.jpg')).Path
+  if (-not $Wallpaper -or (Resolve-Path -LiteralPath $Wallpaper).Path -ne $w) { throw 's36 需要原型壁纸' }
+  Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
+  Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
+  if (-not [Audit.W]::SystemParametersInfoW(0x0014, 0, $w, 3)) { throw 's36 未能设置原型壁纸' }
+  Start-Sleep -Seconds 2
+} elseif ($Wallpaper) {
   $w = (Resolve-Path $Wallpaper).Path
   Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
   Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
@@ -988,6 +1055,13 @@ Log ("视觉效果（改之后）：" + (@((Spi '窗口内动画' 0x1042), (Spi 
 $dlg = [Audit.W]::CloseDialogs(); if ($dlg) { Log "关掉了提示框：$dlg" }
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep -Seconds 1
+if ($Only -ceq 's36') {
+  # 不进旧场景、通用截图和假模型流程；只清理本次启动。并排视频由 compare 用真实帧时标生成。
+  $py = (Get-Command python).Source
+  $script:starts = 0
+  try { GrabAudit } finally { $rec.Stop(); Stop-D2App }
+  return
+}
 $work = Join-Path $env:TEMP 'fb-audit'; New-Item -ItemType Directory -Force $work | Out-Null
 $delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '审计：重复的文件，假模型会要求删除它'
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
