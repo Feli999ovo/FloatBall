@@ -25,7 +25,9 @@ export function renderPerm() {
   const stored = mutable.cfg.permission_mode;
   const mode = stored === "read_only" || stored === "auto" ? stored : "ask";
   radio("permMode", mode);
-  for (const li of $("permRules").children) li.hidden = li.dataset.mode !== mode;
+  for (const part of $("permRules").querySelectorAll("[data-mode]")) {
+    part.hidden = !part.dataset.mode.split(" ").includes(mode);
+  }
   $("permFolder").hidden = mode !== "auto";
   const dir = mutable.cfg.auto_write_dir;
   $("permFolderPath").textContent = dir ? `可写范围：${dir}` : "未选择可写文件夹，写入仍会询问。";
