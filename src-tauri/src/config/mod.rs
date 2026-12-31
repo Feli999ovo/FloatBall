@@ -386,12 +386,17 @@ impl Config {
         }
     }
 
-    pub fn save(&self, dir: &Path) -> Result<(), String> {
+    pub(crate) fn ensure_save_allowed(&self) -> Result<(), String> {
         if let Some(reason) = &self.save_blocked {
             let prefix = "原设置文件读不出来且备份失败";
             let suffix = "已禁止保存以免覆盖原文件";
             return Err(format!("{prefix}（{reason}），{suffix}"));
         }
+        Ok(())
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<(), String> {
+        self.ensure_save_allowed()?;
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let mut saved = self.clone();
         saved.version = CONFIG_VERSION;

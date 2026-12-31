@@ -7,9 +7,12 @@
 #[cfg_attr(test, allow(dead_code))]
 pub(super) const KEYRING_SERVICE: &str = "com.floatball.desktop";
 
+/// 保存前取快照时，只有确定不存在才可以按空槽处理。
+pub(super) use imp::try_get;
+
 /// 读一条；没有、读不到、空字符串都算没有
 pub(super) fn get(user: &str) -> Option<String> {
-    imp::get(user).filter(|s| !s.is_empty())
+    try_get(user).ok().flatten().filter(|s| !s.is_empty())
 }
 
 /// 写一条；value 为空表示删除（本来就没有也算成功）
@@ -29,8 +32,12 @@ mod imp {
         keyring::Entry::new(KEYRING_SERVICE, user).map_err(|e| e.to_string())
     }
 
-    pub fn get(user: &str) -> Option<String> {
-        entry(user).ok()?.get_password().ok()
+    pub fn try_get(user: &str) -> Result<Option<String>, String> {
+        match entry(user)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err("读取系统钥匙串失败".into()),
+        }
     }
 
     pub fn set(user: &str, value: &str) -> Result<(), String> {
@@ -49,8 +56,8 @@ mod imp {
 
 #[cfg(test)]
 mod imp {
-    pub fn get(user: &str) -> Option<String> {
-        super::fake::all().get(user).cloned()
+    pub fn try_get(user: &str) -> Result<Option<String>, String> {
+        Ok(super::fake::all().get(user).cloned())
     }
 
     /// 替身里以 fail: 开头的值写不进去，用来测撤回

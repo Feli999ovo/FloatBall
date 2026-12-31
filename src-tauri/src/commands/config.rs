@@ -135,20 +135,58 @@ async fn store_model(
     api_key: Option<&str>,
 ) -> Result<u32, String> {
     let _turn = MODEL_WRITES.acquire().await.unwrap();
+    store_model_with_keys(
+        cfg,
+        dir,
+        model,
+        api_key,
+        config::try_get_api_key,
+        config::set_api_key,
+    )
+}
+
+fn store_model_with_keys(
+    cfg: &Mutex<Config>,
+    dir: &std::path::Path,
+    model: Model,
+    api_key: Option<&str>,
+    read: impl FnOnce(u32) -> Result<Option<String>, String>,
+    mut write: impl FnMut(u32, &str) -> Result<(), String>,
+) -> Result<u32, String> {
     // 只预判钥匙串所需的编号，实际提交时在最新配置上重新校验、分配。
-    let (id, new) = cfg.lock().unwrap().clone().upsert(model.clone())?;
-    // 新模型用的可能是以前删掉的那个编号：先把那个编号下的 Key 清掉，不能让它接着用别的模型的 Key
-    if new {
-        config::set_api_key(id, "")?;
+    let (id, new) = {
+        let mut preview = cfg.lock().unwrap().clone();
+        let plan = preview.upsert(model.clone())?;
+        preview.ensure_save_allowed()?;
+        plan
+    };
+    let save = || {
+        config::update_locked(cfg, dir, |next| {
+            if next.upsert(model)? != (id, new) {
+                return Err("模型编号已变更，请刷新后重试".into());
+            }
+            Ok(id)
+        })
+    };
+
+    // 新编号可能复用旧槽：有新值就直接覆盖，没有才清除，避免先删后写失败。
+    let Some(key) = api_key.map(str::trim).or(new.then_some("")) else {
+        return save();
+    };
+    let previous = match read(id) {
+        Ok(None) => String::new(),
+        Ok(Some(value)) if !value.is_empty() => value,
+        // 空串在写入接口中表示删除，无法原样恢复，也不能当作不存在。
+        _ => return Err("无法读取原模型密钥，未更改设置".into()),
+    };
+    if previous == key {
+        return save();
     }
-    if let Some(k) = api_key {
-        config::set_api_key(id, k.trim())?;
-    }
-    config::update_locked(cfg, dir, |next| {
-        if next.upsert(model)? != (id, new) {
-            return Err("模型编号已变更，请刷新后重试".into());
-        }
-        Ok(id)
+    write(id, key).map_err(|_| "更新系统钥匙串失败，未保存设置")?;
+    // update_locked 返回后已释放配置锁，模型队列仍在，原编号不会被抢先复用。
+    save().map_err(|error| match write(id, &previous) {
+        Ok(()) => error,
+        Err(_) => "保存设置失败，恢复原模型密钥也失败，请检查系统钥匙串后重试".into(),
     })
 }
 
@@ -789,4 +827,155 @@ async fn model_writes_queue_creation_deletion_and_id_reuse() {
     assert_eq!(saved.models.last().unwrap().model, "reuse");
     config::set_api_key(slot, "").unwrap();
     config::set_api_key(slot + 1, "").unwrap();
+}
+
+#[cfg(test)]
+mod model_save_tests {
+    use super::*;
+
+    fn model(id: u32) -> Model {
+        Model {
+            id,
+            model: "edited".into(),
+            ..Model::default()
+        }
+    }
+
+    #[test]
+    fn failed_save_restores_replaced_deleted_absent_and_reused_slots() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        // 挡住最后的 rename，让配置在写钥匙串后才保存失败。
+        std::fs::create_dir(Config::path(dir)).unwrap();
+        for (id, old, requested, expected) in [
+            (1, "before", Some(" after "), "after"),
+            (1, "before", Some(" "), ""),
+            (1, "", Some("after"), "after"),
+            (0, "stale", None, ""),
+            (0, "stale", Some("after"), "after"),
+        ] {
+            let mut initial = Config::default();
+            if id != 0 {
+                let mut original = model(0);
+                original.model = "original".into();
+                initial.upsert(original).unwrap();
+            }
+            let cfg = Mutex::new(initial.clone());
+            let mut calls = 0;
+            let result = store_model_with_keys(
+                &cfg,
+                dir,
+                model(id),
+                requested,
+                |slot| {
+                    assert!(cfg.try_lock().is_ok());
+                    assert_eq!(slot, 1);
+                    Ok((!old.is_empty()).then(|| old.into()))
+                },
+                |slot, value| {
+                    assert!(cfg.try_lock().is_ok());
+                    assert_eq!(slot, 1);
+                    assert!(value == if calls == 0 { expected } else { old });
+                    calls += 1;
+                    Ok(())
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(calls, 2);
+            assert_eq!(*cfg.lock().unwrap(), initial);
+            assert!(Config::path(dir).is_dir());
+        }
+    }
+
+    #[test]
+    fn model_validation_and_unchanged_keys_skip_external_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        fn no_read(_: u32) -> Result<Option<String>, String> {
+            panic!("不应读取钥匙串")
+        }
+        fn no_write(_: u32, _: &str) -> Result<(), String> {
+            panic!("不应修改钥匙串")
+        }
+        let cfg = Mutex::new(Config::default());
+        let invalid = Model::default();
+        let result = store_model_with_keys(&cfg, dir, invalid, Some("x"), no_read, no_write);
+        assert!(result.is_err());
+        cfg.lock().unwrap().upsert(model(0)).unwrap();
+        let mut writes = 0;
+        store_model_with_keys(
+            &cfg,
+            dir,
+            model(1),
+            Some(" same "),
+            |_| Ok(None),
+            |_, value| {
+                assert!(value == "same");
+                writes += 1;
+                cfg.try_lock().unwrap().memory_ask = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(writes, 1);
+        assert!(Config::load(dir).memory_ask);
+        let mut renamed = model(1);
+        renamed.name = "renamed".into();
+        store_model_with_keys(&cfg, dir, renamed, None, no_read, no_write).unwrap();
+        assert_eq!(Config::load(dir).models[0].name, "renamed");
+        for (old, key) in [(Some("same".into()), " same "), (None, "")] {
+            store_model_with_keys(&cfg, dir, model(1), Some(key), |_| Ok(old), no_write).unwrap();
+        }
+        assert!(Config::load(dir).models[0].name.is_empty());
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(Config::path(&blocked)).unwrap();
+        let cfg = Mutex::new(Config::load(&blocked));
+        let result = store_model_with_keys(&cfg, &blocked, model(0), None, no_read, no_write);
+        assert!(result.unwrap_err().contains("禁止保存"));
+    }
+
+    #[test]
+    fn model_key_failures_are_reported_without_backend_details() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let cfg = Mutex::new(Config::default());
+        for snapshot in [Err("private".into()), Ok(Some(String::new()))] {
+            let err = store_model_with_keys(
+                &cfg,
+                dir,
+                model(0),
+                None,
+                |_| snapshot,
+                |_, _| panic!("无法备份时不应修改钥匙串"),
+            )
+            .unwrap_err();
+            assert!(err.contains("无法读取") && !err.contains("private"));
+        }
+        let run = |fail_at| {
+            let mut calls = 0;
+            let err = store_model_with_keys(
+                &cfg,
+                dir,
+                model(0),
+                Some("after"),
+                |_| Ok(Some("before".into())),
+                |_, _| {
+                    calls += 1;
+                    if calls == fail_at {
+                        return Err("private".into());
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls, fail_at);
+            assert!(!err.contains("private") && !err.contains("before") && !err.contains("after"));
+            assert_eq!(*cfg.lock().unwrap(), Config::default());
+            err
+        };
+        assert!(run(1).contains("更新系统钥匙串失败"));
+        assert!(!Config::path(dir).exists());
+        std::fs::create_dir(Config::path(dir)).unwrap();
+        assert!(run(2).contains("恢复原模型密钥也失败"));
+    }
 }

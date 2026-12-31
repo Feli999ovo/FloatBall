@@ -151,6 +151,10 @@ pub fn get_api_key(id: u32) -> Option<String> {
     secret::get(&key_user(id))
 }
 
+pub(crate) fn try_get_api_key(id: u32) -> Result<Option<String>, String> {
+    secret::try_get(&key_user(id))
+}
+
 /// key 为空表示删除
 pub fn set_api_key(id: u32, key: &str) -> Result<(), String> {
     secret::set(&key_user(id), key)
