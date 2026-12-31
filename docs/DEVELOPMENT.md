@@ -37,6 +37,8 @@ python3 -m pytest tools/ui_tests
 
 全量 CI 检查还包括格式、静态检查、前后端接口核对、Windows 安装卸载和打包；不要把浏览器 mock 测试当作桌面真机验证。
 
+**Windows 桌面录制和截图仅限隔离测试机**（如一次性 CI 虚拟机）。`tools/record-drag-windows.ps1`、`tools/audit-windows.ps1` 和 `tools/shoot-windows.ps1` 会按进程名强制结束 `floatball`，可能关闭非脚本启动的实例。不要在日常使用或含真实数据的电脑上运行。
+
 ---
 
 ## 工程结构
@@ -116,7 +118,8 @@ MCP 服务器上的工具不进 `REGISTRY`：`agent/tools/mcp.rs` 的 `McpTool` 
 - 系统材质（Windows Mica / macOS Liquid Glass）尚未实现。Windows 使用窗口后方的桌面模糊底图。
 - 小球窗口是 96×96 的方块，透明角也会拦截鼠标点击。
 - macOS 尚未在真机上完整验证；高分屏和多显示器也尚未验证。
-- PDF 与图片附件、自动更新、安装包签名和设置导入导出尚未实现。
+- PDF 与图片附件、Apple 公证与 Windows 代码签名、设置导入导出尚未实现。
+- 源码已实现自动检查更新，用户确认后才下载、验签并安装。构建制品和 Release 草稿不代表[更新源](decisions/updater.md)已发布；`v0.2.0` 不含更新器，需手动升级。
 
 ## 划词与剪贴板
 
