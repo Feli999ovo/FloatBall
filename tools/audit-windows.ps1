@@ -399,6 +399,7 @@ $rec = New-Object Audit.Rec
 $script:appPid = 0
 $script:notes = @()   # 每个场景的备注（没做成、退回的办法……），写进 summary.json
 $script:cpu = @()     # CPU 占用（-Only 里有 cpu 时量），写进 cpu.json
+$script:cpuEvidence = $Only.Split(',') -ccontains 'cpu'   # 额外证据只给显式 cpu，不含默认全录或前缀匹配
 
 # 小球中心（和原型 1024×768 视口里一致）；窗口左上角 = 中心 − 60（小球 96 + 两边各 12 留白）
 $BX = 922; $BY = 370
@@ -449,11 +450,13 @@ function Click([int]$x, [int]$y) {
 function Key([byte]$vk) { [Audit.W]::keybd_event($vk, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40; [Audit.W]::keybd_event($vk, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }
 function Esc { Key 0x1B }
 function TypeText([string]$s) { [System.Windows.Forms.SendKeys]::SendWait($s) }
-function Shot([string]$name) {
-  $bmp = New-Object System.Drawing.Bitmap $SW, $SH
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size); $g.Dispose()
-  $bmp.Save((Join-Path $shots "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+function Shot([string]$name, [int[]]$area = @(0, 0, $SW, $SH)) {
+  $bmp = [System.Drawing.Bitmap]::new($area[2], $area[3])
+  try {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try { $g.CopyFromScreen($area[0], $area[1], 0, 0, $bmp.Size) } finally { $g.Dispose() }
+    $bmp.Save((Join-Path $shots "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+  } finally { $bmp.Dispose() }
 }
 
 # 按无障碍名字找程序里的一个按钮（WebView2 会把页面的 aria-label 交给 UI Automation），点它的中心。找不到返回 $false
@@ -588,14 +591,38 @@ function CfgFiles {
   return $dirs | ForEach-Object { Join-Path $_ 'config.json' }
 }
 function Start-App {
-  $i = 0
-  $script:proc = Start-Process -FilePath $ExeFull -PassThru -RedirectStandardError (Join-Path $Out "app-stderr-$($script:starts).txt") -RedirectStandardOutput (Join-Path $Out "app-stdout-$($script:starts).txt")
+  # 只量初启和配置后的首次重启，不改变后续场景的等待方式。
+  $measure = $script:cpuEvidence -and $script:starts -lt 2
+  $errPath = Join-Path $Out "app-stderr-$($script:starts).txt"
+  $outPath = Join-Path $Out "app-stdout-$($script:starts).txt"
+  if ($measure) {
+    $wr = New-Object Audit.W+RECT
+    $pollMs = 20; $lastMiss = '无'
+    $launch = [Diagnostics.Stopwatch]::StartNew()
+  }
+  $script:proc = Start-Process -FilePath $ExeFull -PassThru -RedirectStandardError $errPath -RedirectStandardOutput $outPath
   $script:starts++
   $script:appPid = $script:proc.Id
-  for ($i = 0; $i -lt 40 -and -not (MainRect); $i++) { Start-Sleep -Milliseconds 500 }
+  if ($measure) {
+    # 首次观测到可见主窗，非首帧或可交互时间。调度可能超出目标间隔，另记上次未命中时刻。
+    $visible = $false
+    while ($launch.ElapsedMilliseconds -lt 20000) {
+      $hw = [Audit.W]::NamedWindow([uint32]$script:appPid, '悬浮球')
+      if ($hw -ne [IntPtr]::Zero -and [Audit.W]::IsWindowVisible($hw) -and [Audit.W]::GetWindowRect($hw, [ref]$wr)) {
+        $launch.Stop(); $visible = $true; break
+      }
+      $lastMiss = $launch.ElapsedMilliseconds
+      Start-Sleep -Milliseconds $pollMs
+    }
+    if (-not $visible) { Shot '00_没有窗口'; throw "启动 #$script:starts pid=$script:appPid：20 秒内未观测到可见的「悬浮球」主窗及矩形" }
+    Note 'startup' "启动 #$script:starts pid=$script:appPid Start-Process → 首见「悬浮球」 $($launch.ElapsedMilliseconds) ms（非首帧，整毫秒，轮询目标 $pollMs ms，上次未命中 ms=$lastMiss）；LTRB=$($wr.Left),$($wr.Top),$($wr.Right),$($wr.Bottom)"
+  } else {
+    for ($i = 0; $i -lt 40 -and -not (MainRect); $i++) { Start-Sleep -Milliseconds 500 }
+  }
   if (-not (MainRect)) { Shot '00_没有窗口'; throw '等了 20 秒，悬浮球的窗口没有出现' }
   Start-Sleep -Seconds 3
   Say '启动后'
+  if ($measure) { MemoryNote "启动 #$script:starts 首见后等 3 秒" (TreePids $script:appPid) }
 }
 function Stop-App {
   if ($script:proc -and -not $script:proc.HasExited) { Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue }
@@ -631,6 +658,21 @@ function TreePids([int]$root) {
   }
   return , $ids
 }
+# 计时区间外取样；工作集相加可能重复计算共享页，PrivateMemorySize64 是私有提交量，不是私有工作集。
+function MemoryNote([string]$label, $ids) {
+  $ws = 0L; $privateBytes = 0L; $count = 0
+  foreach ($id in $ids) {
+    $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+    if (-not $p) { continue }
+    try {
+      $w = $p.WorkingSet64; $b = $p.PrivateMemorySize64
+      if ($null -eq $w -or $null -eq $b) { continue }
+      $ws += $w; $privateBytes += $b; $count++
+    } catch { }   # 已退出的不当作 0 样本，报告实取数量
+  }
+  if (-not $count) { Note 'memory' "$label pid=$script:appPid 无有效内存样本"; return }
+  Note 'memory' "$label pid=$script:appPid 进程树实取 $count/$($ids.Count)，工作集合计 $ws B，私有提交量合计 $privateBytes B"
+}
 function CpuMs($ids) {
   $t = 0.0
   foreach ($id in $ids) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { $t += $p.TotalProcessorTime.TotalMilliseconds } catch { } } }
@@ -657,6 +699,7 @@ function CpuPhase([string]$name, [int]$ms, [scriptblock]$act) {
   $parts = ($by.Keys | ForEach-Object { '{0} {1:n2}%' -f $_, $by[$_] }) -join '，'
   Log ("CPU {0}：{1:n2}% 单核（{2:n0} ms CPU / {3} ms，进程树 {4} 个进程：{5}）" -f $name, $pct, ($c1 - $c0), $wall, $ids.Count, $parts)
   $script:cpu += [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $ids.Count; by_process = $by }
+  if ($script:cpuEvidence) { MemoryNote "$name 段末" $ids }
 }
 # 指针绕 (cx,cy) 半径 r 转圈，持续 ms 毫秒（每 30ms 一步，像手在动）
 function Circle([int]$cx, [int]$cy, [int]$r, [int]$ms) {
@@ -1055,11 +1098,14 @@ try { if (-not $d2Only) {
     CpuPhase '待机·光标在球附近一直动' 10000 { Circle $BX $BY 140 10000 }
     MoveTo 120 700; Start-Sleep -Seconds 1
     CpuPhase '待机·光标在远处不动（第二次）' 10000 { MoveTo 120 700 }
-    # 睡着：Rust 端 16ms 读一次光标（只看动没动，不发事件），网页里只剩睡眠呼吸；光标静止量 10 秒（对比醒着不动的那一段）
+    # 睡着：cursor.rs 的 SLEEP_POLL 每 50ms 读一次光标，宽限期后移动可唤醒；静止量两段各 10 秒。
     RClick $BX $BY; Start-Sleep -Milliseconds 900
     for ($k = 0; $k -lt 10; $k++) { Key 0x28 }   # ↓ 10 次 = 第 10 项「睡眠」（同 s11）
     Key 0x0D; MoveTo 120 700; Start-Sleep -Seconds 3   # 过了入睡后 1.2 秒的宽限再量
+    # 计时前只截静态球区，不动光标。两张都要人工核对睡相，不能仅凭菜单动作认定已入睡。
+    if ($script:cpuEvidence) { Shot 'cpu_sleep_before_1' $REG.orb }
     CpuPhase '睡眠·光标静止' 10000 { }
+    if ($script:cpuEvidence) { Shot 'cpu_sleep_before_2' $REG.orb }
     CpuPhase '睡眠·光标静止（第二次）' 10000 { }
     # 唤醒延迟：光标一动起算，多久球上不再是睡觉（用截图里眼睛的亮度判断太绕，这里看 Rust 发「动了」到网页醒的整条链：每 20ms 截一小块球心，亮度跳上去的那一帧）
     $wk = [Diagnostics.Stopwatch]::StartNew(); MoveTo 200 700; $woke = -1
