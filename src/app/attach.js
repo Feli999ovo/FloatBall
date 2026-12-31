@@ -120,12 +120,14 @@ export async function startGrab() {
   // grab:done 不带请求编号，必须等选区明确完成、取消或失败才能受理下一次。
   if (S.sending || grabStarting || grabRequest) return;
   const request = imageRequest();
-  grabRequest = request;
   grabStarting = true;
   try {
-    hidePeek().catch(() => {});
+    // 无舞台时 grab_start 直接读窗口中心，须等回复泡淡出并缩回小球。
+    await hidePeek();
     if (S.open) await collapse();
     if (stage.host) await stage.settled();
+    // 准备期间只锁住重入，不能把旧选区迟到的结果交给尚未启动的新请求。
+    grabRequest = request;
     await invoke("grab_start");
   } catch (e) {
     if (grabRequest === request) grabRequest = null;
