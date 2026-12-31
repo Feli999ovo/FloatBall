@@ -46,9 +46,10 @@ pub fn save_update_prefs(
     update_check: bool,
 ) -> Result<(), String> {
     settings_only(&window)?;
-    let mut next = state.cfg.lock().unwrap().clone();
-    next.update_check = update_check;
-    commit(&app, &state, next)
+    commit(&app, &state, |next| {
+        next.update_check = update_check;
+        Ok(())
+    })
 }
 
 /// 在写锁保护下创建目录并写诊断包；停写后直接拒绝，不落盘。

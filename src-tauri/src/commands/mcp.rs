@@ -26,17 +26,25 @@ pub fn save_mcp_server(
     if crate::wipe::is_wiping() {
         return Err("正在清除全部数据和密钥".into());
     }
-    let mut next = state.cfg.lock().unwrap().clone();
-    let before = next
-        .mcp
+    // 钥匙串操作不能占用配置锁。只准备 MCP 列表，提交时核对其基线。
+    let original = state.cfg.lock().unwrap().mcp.clone();
+    let mut prepared = config::Config::default();
+    prepared.mcp.clone_from(&original);
+    let before = original
         .iter()
         .flat_map(|s| s.secret_entries())
         .collect::<Vec<_>>();
     let dir = state.cfg_dir.clone();
-    let stale = next.upsert_mcp(server, old.as_deref().filter(|o| !o.is_empty()), &dir)?;
-    if let Err(e) = commit(&app, &state, next.clone()) {
+    let stale = prepared.upsert_mcp(server, old.as_deref().filter(|o| !o.is_empty()), &dir)?;
+    if let Err(e) = commit(&app, &state, |next| {
+        if next.mcp != original {
+            return Err("MCP 服务器列表已变更，请刷新后重试".into());
+        }
+        next.mcp.clone_from(&prepared.mcp);
+        Ok(())
+    }) {
         // 没存上：这次新存进钥匙串的条目撤掉，旧的还被原来的 config 引用着，不动
-        let made: Vec<String> = next
+        let made: Vec<String> = prepared
             .mcp
             .iter()
             .flat_map(|s| s.secret_entries())
@@ -59,9 +67,7 @@ pub fn delete_mcp_server(
     if crate::wipe::is_wiping() {
         return Err("正在清除全部数据和密钥".into());
     }
-    let mut next = state.cfg.lock().unwrap().clone();
-    let gone = next.remove_mcp(&name);
-    commit(&app, &state, next)?;
+    let gone = commit(&app, &state, |next| Ok(next.remove_mcp(&name)))?;
     config::forget_mcp_secrets(&state.cfg_dir, &gone);
     Ok(())
 }

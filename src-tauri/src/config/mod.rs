@@ -320,6 +320,20 @@ fn backup_unreadable_file(path: &Path, backup_dir: &Path) -> Result<PathBuf, Str
     Err("同名备份文件太多，无法创建新备份".into())
 }
 
+/// 只在锁内修改、校验并保存最新配置。失败时丢弃副本，通知和其他副作用由调用方在返回后执行。
+pub(crate) fn update_locked<T>(
+    shared: &std::sync::Mutex<Config>,
+    dir: &Path,
+    edit: impl FnOnce(&mut Config) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut cfg = shared.lock().unwrap();
+    let mut next = cfg.clone();
+    let out = edit(&mut next)?;
+    next.save(dir)?;
+    *cfg = next;
+    Ok(out)
+}
+
 impl Config {
     pub fn path(dir: &Path) -> PathBuf {
         dir.join("config.json")
@@ -400,15 +414,22 @@ impl Config {
             return Err(format!("{prefix}（{reason}），{suffix}"));
         }
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let tmp = dir.join("config.json.tmp");
         let mut saved = self.clone();
         saved.version = CONFIG_VERSION;
-        fs::write(
-            &tmp,
-            serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        fs::rename(&tmp, Self::path(dir)).map_err(|e| e.to_string())
+        let bytes = serde_json::to_vec_pretty(&saved).map_err(|e| e.to_string())?;
+        let tmp = dir.join(format!("config.json.{}.tmp", uuid::Uuid::new_v4()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        let written = file.write_all(&bytes);
+        drop(file);
+        if let Err(e) = written.and_then(|()| fs::rename(&tmp, Self::path(dir))) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+        Ok(())
     }
 }
 
