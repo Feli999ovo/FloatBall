@@ -8,9 +8,57 @@ param(
   [string]$Wallpaper
 )
 $ErrorActionPreference = 'Stop'
+
+# 单实例程序会把操作转交给已有实例；改桌面、配置或发送输入前就拒绝，查询失败也不能继续。
+$exeName = [IO.Path]::GetFileNameWithoutExtension($Exe)
+foreach ($name in @('floatball', $exeName) | Select-Object -Unique) {
+  if ([Diagnostics.Process]::GetProcessesByName($name).Length -gt 0) {
+    throw "检测到已有 $name 实例，已取消截图。请先自行关闭该程序。"
+  }
+}
+
+function Start-ShotProcess([string]$file, [hashtable]$options) {
+  # 起点取 Windows 当前时钟刻度，避免精确的 UtcNow 晚于同一刻度内的进程创建时间。
+  [long]$startedAt = 0
+  [FloatBall.Desk]::GetSystemTimeAsFileTime([ref]$startedAt)
+  $child = Start-Process -FilePath $file -PassThru @options
+  $returnedAt = [DateTime]::UtcNow.ToFileTimeUtc()
+  # 立即固定启动对象的句柄，清理时不按 PID 重找。--settings 可能已经正常退出。
+  if ($null -eq $child) { return $null }
+  $confirmed = $false
+  try {
+    if ($child.HasExited) { return $null }
+    $handle = $child.SafeHandle
+    $createdAt = $child.StartTime.ToFileTimeUtc()
+    if ($handle.IsInvalid -or $handle.IsClosed -or $createdAt -lt $startedAt -or $createdAt -gt $returnedAt -or
+        $child.ProcessName -ne [IO.Path]::GetFileNameWithoutExtension($file)) {
+      throw "无法确认启动的进程：$file"
+    }
+    $confirmed = $true
+    return $child
+  } catch {
+    if ($child.HasExited) { return $null }
+    throw
+  } finally {
+    if (-not $confirmed) { $child.Dispose() }
+  }
+}
+
+function Stop-ShotProcess([Diagnostics.Process]$child) {
+  if ($null -eq $child) { return }
+  try {
+    if (-not $child.HasExited) { $child.Kill() }
+  } catch {
+    Write-Warning "清理截图进程失败：$_"
+  } finally {
+    $child.Dispose()
+  }
+}
+
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type -Namespace FloatBall -Name Desk -MemberDefinition @'
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+[DllImport("kernel32.dll")] public static extern void GetSystemTimeAsFileTime(out long time);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
 [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
@@ -52,7 +100,8 @@ function Shot([string]$name) {
   $bmp.Dispose()
 }
 function WinRect {
-  $h = [FloatBall.Desk]::MainWindowOf([uint32]$script:appPid)
+  if ($null -eq $script:app -or $script:app.HasExited) { return $null }
+  $h = [FloatBall.Desk]::MainWindowOf([uint32]$script:app.Id)
   if ($h -eq [IntPtr]::Zero) { return $null }
   $r = New-Object FloatBall.Desk+RECT
   [void][FloatBall.Desk]::GetWindowRect($h, [ref]$r)
@@ -120,9 +169,12 @@ foreach ($cfgDir in @((Join-Path (Split-Path (Resolve-Path $Exe)) 'data'), (Join
 Start-Sleep -Seconds 1
 
 # 程序自己的输出（含界面里的报错 [前端]）一起放进截图产物，方便查问题
-$p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError (Join-Path $Out 'floatball-stderr.txt') -RedirectStandardOutput (Join-Path $Out 'floatball-stdout.txt')
-$script:appPid = $p.Id
+$script:app = $settings = $np = $null
 try {
+  $script:app = Start-ShotProcess $Exe @{
+    RedirectStandardError = Join-Path $Out 'floatball-stderr.txt'
+    RedirectStandardOutput = Join-Path $Out 'floatball-stdout.txt'
+  }
   $r = $null
   for ($i = 0; $i -lt 40 -and -not $r; $i++) { Start-Sleep -Milliseconds 500; $r = WinRect }
   if (-not $r) { Shot '00_没有窗口'; throw '等了 20 秒，悬浮球的窗口没有出现' }
@@ -178,7 +230,7 @@ try {
   [System.Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep -Milliseconds 600
 
   # 设置是单独的窗口：再启动一次并带上 --settings，已经在运行的那个会把设置窗口打开
-  Start-Process -FilePath $Exe -ArgumentList '--settings'
+  $settings = Start-ShotProcess $Exe @{ ArgumentList = '--settings' }
   Start-Sleep -Seconds 8
   Say '打开设置后（面积最大的窗口）'
   Shot '08_设置窗口'
@@ -211,9 +263,10 @@ try {
   # 划词：在记事本里双击选中一个词，看工具栏出现在哪
   $txt = Join-Path $env:RUNNER_TEMP '划词测试.txt'
   Set-Content -Encoding utf8 $txt "FloatBall selection test`r`n悬浮球划词测试：双击选中一个词"
-  $np = Start-Process notepad.exe -ArgumentList "`"$txt`"" -PassThru
+  $np = Start-ShotProcess notepad.exe @{ ArgumentList = "`"$txt`"" }
   Start-Sleep -Seconds 3
-  $nh = (Get-Process -Id $np.Id).MainWindowHandle
+  if ($null -eq $np -or $np.HasExited) { throw '截图启动的记事本已退出' }
+  $nh = $np.MainWindowHandle
   if ($nh -eq [IntPtr]::Zero) { $nh = [FloatBall.Desk]::MainWindowOf([uint32]$np.Id) }
   if ($nh -ne [IntPtr]::Zero) {
     [void][FloatBall.Desk]::SetForegroundWindow($nh)
@@ -229,7 +282,8 @@ try {
     Start-Sleep -Milliseconds 900
     Shot '11b_快捷键喂选中文字'
   } else { Write-Host '记事本窗口没找到' }
-  Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+  Stop-ShotProcess $np
+  $np = $null
   Start-Sleep -Seconds 1
 
   # 划词之后小球还能不能正常点开（看主线程有没有卡住）
@@ -242,8 +296,9 @@ try {
     if ($r2 -and ($r2.Right - $r2.Left) -lt 200) { Click $cx $cy; Start-Sleep -Milliseconds 1500; Say '再点一下小球'; Shot '14_再点一下小球' }
   }
 } finally {
-  if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-  Get-Process -Name floatball -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Stop-ShotProcess $np
+  Stop-ShotProcess $settings
+  Stop-ShotProcess $script:app
 }
 # 程序自己的日志（只记做到哪一步、出了什么错）。cargo test 也会在临时目录写一份，跳过
 $logs = Get-ChildItem (Split-Path (Resolve-Path $Exe)), $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
