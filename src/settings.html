@@ -119,10 +119,24 @@
           <button type="button" role="radio" aria-checked="false" tabindex="-1" data-v="auto">自动执行</button>
         </div>
       </div>
-      <ul class="x-pt" id="permRules">
-        <li data-mode="read_only" hidden>可搜索和阅读，不改文件、不写记忆、不打开外部应用、不调用 MCP 工具。范围外读取和可能的外发仍需确认。</li>
-        <li data-mode="ask">写入、打开网页和范围外读取按范围询问；发送、删除等高风险操作通常每次询问。</li>
-        <li data-mode="auto" hidden>只自动执行所选文件夹内可撤回的普通写入。高风险操作、范围外访问、MCP 和可能的外发仍走原有审批。</li>
+      <ul class="x-pt" id="permRules" aria-label="权限分级">
+        <li><b>只读</b><span>搜索、读网页和文件</span><em>范围外询问</em></li>
+        <li>
+          <b>写入与联网</b>
+          <span data-mode="read_only" hidden>不改文件、不写记忆<small>不打开外部应用，不调用 MCP</small></span>
+          <em data-mode="read_only" hidden>仅可查阅</em>
+          <span data-mode="ask">改本地文件、打开网页</span>
+          <em data-mode="ask">按范围询问</em>
+          <span data-mode="auto" hidden>仅自动写入所选文件夹<small>限可撤回的普通写入。打开网页和 MCP 照常审批</small></span>
+          <em data-mode="auto" hidden>范围外询问</em>
+        </li>
+        <li>
+          <b>高风险</b>
+          <span data-mode="read_only" hidden>敏感读取、可能外发<small>不能删除文件或发邮件</small></span>
+          <em data-mode="read_only" hidden>每次询问</em>
+          <span data-mode="ask auto">删除文件、发邮件<small>访问敏感路径或有外发风险时必问</small></span>
+          <em data-mode="ask auto">通常每次问</em>
+        </li>
       </ul>
       <div class="x-field" id="permFolder" hidden>
         <span id="permFolderPath">未选择可写文件夹，写入仍会询问。</span>
