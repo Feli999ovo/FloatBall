@@ -201,13 +201,17 @@
         changed();
         return null;
       case "save_skill": {
-        const list = (st.cfg.skills ||= []);
         if (st.skillError) throw new Error(st.skillError);
         const skill = { ...a.skill };
+        const list = st.cfg.skills || [];
+        const who = a.agents;
+        if (who != null) {
+          if (!Array.isArray(who) || !who.every((id) => typeof id === "string")) throw "分配名单无效";
+          if (!st.cfg.agents.some((g) => who.includes(g.id))) throw "至少留一个 Agent";
+        }
         if (skill.id) {
           const at = list.findIndex((s) => s.id === skill.id);
           if (at < 0) throw new Error("这个技能已被删除");
-          list[at] = skill;
           // 和 Rust 一样：用过几次、上次、来源由程序记
           skill.uses = list[at].uses || 0;
           skill.last = list[at].last || null;
@@ -220,8 +224,15 @@
           skill.uses = 0;
           skill.last = null;
           list.push(skill);
-          // 新建的技能默认所有 Agent 都会
-          st.cfg.agents.forEach((g) => (g.skills ||= []).push(skill.id));
+          st.cfg.skills = list;
+        }
+        if (who != null || !a.skill.id) {
+          for (const g of st.cfg.agents) {
+            const has = g.skills?.includes(skill.id);
+            const want = who == null || who.includes(g.id);
+            if (want && !has) (g.skills ||= []).push(skill.id);
+            if (!want && has) g.skills = g.skills.filter((id) => id !== skill.id);
+          }
         }
         setTimeout(() => window.__emit("skills:changed"), 0);
         return skill.id;

@@ -631,9 +631,11 @@ async function lbSave() {
     isNew = !!s._new;
   saving = true;
   try {
-    const id = await invoke("save_skill", { skill: toSaved(s, d) });
-    // 新建的技能程序默认给所有 Agent；收窄过「谁能用」再改一次
-    if (d.agents || !isNew) await invoke("set_skill_agents", { id, agents: d.agents || agents().map((a) => a.id) });
+    // 「全部」：新建走默认，编辑则明确恢复全部。限定名单与技能一起保存。
+    const id = await invoke("save_skill", {
+      skill: toSaved(s, d),
+      agents: d.agents ?? (isNew ? null : agents().map((a) => a.id)),
+    });
     if (isNew) fresh = null;
     lbSel = id;
     lbEd = null;

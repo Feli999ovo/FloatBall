@@ -437,10 +437,15 @@ pub fn save_skill(
     app: AppHandle,
     state: State<'_, AppState>,
     skill: config::Skill,
+    agents: Option<Vec<String>>,
 ) -> Result<String, String> {
     let mut cfg = state.cfg.lock().unwrap();
     let mut next = cfg.clone();
     let id = next.save_skill(skill)?;
+    // 未指定时沿用原分配（新建默认全部）；显式空列表也须通过「至少一个」校验。
+    if let Some(agents) = agents {
+        next.set_skill_agents(&id, &agents)?;
+    }
     next.save(&state.cfg_dir)?;
     *cfg = next;
     let keep = skill_file_keys(&cfg);

@@ -44,7 +44,7 @@ export const commands = {
 	saveAgent: (agent: Agent_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_agent", { agent }, options),
 	deleteAgent: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_agent", { id }, options),
 	/**  新建或修改一个技能（对话里「存为技能」、技能库），返回它的 id */
-	saveSkill: (skill: Skill_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_skill", { skill }, options),
+	saveSkill: (skill: Skill_Deserialize, agents: string[] | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_skill", { skill, agents }, options),
 	deleteSkill: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_skill", { id }, options),
 	/**  技能库「谁能用」：哪些 Agent 会这个技能（改的是各个 Agent 的「会的技能」） */
 	setSkillAgents: (id: string, agents: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_skill_agents", { id, agents }, options),
