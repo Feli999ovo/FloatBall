@@ -28,12 +28,25 @@ jobs:
             v*) ;;
             *) echo "「$TAG」不是版本标签，跳过"; exit 0 ;;
           esac
-          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir feed; then
-            echo "::notice::$TAG 没有 latest.json（构建时没配签名私钥），更新源不变"
+          # 分页查完整资产列表；查询或下载出错时由 bash -e 终止，不能当成未签名。
+          release_id=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)
+          asset_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
+            --jq 'if type != "array" or any(.[]; (.name | type) != "string" or (.id | type) != "number")
+                  then error("invalid assets")
+                  else .[] | select(.name == "latest.json") | .id end')
+          if [[ -z "$asset_id" ]]; then
+            echo "::notice::$TAG 没有 latest.json，更新源不变"
             exit 0
           fi
+          mkdir -p feed
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" -H 'Accept: application/octet-stream' > feed/latest.json
           jq -e --arg v "${TAG#v}" '.version == $v and (.platforms | has("darwin-aarch64") and has("windows-x86_64"))' feed/latest.json
-          if ! gh release view updater --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          # 只在成功查询且确实没有 updater 时创建，不能把查询失败当成不存在。
+          updater_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq 'if type != "array" or any(.[]; (.tag_name | type) != "string")
+                  then error("invalid releases")
+                  else .[] | select(.tag_name == "updater") | .id end')
+          if [[ -z "$updater_id" ]]; then
             gh release create updater --repo "$GITHUB_REPOSITORY" --target main --prerelease --latest=false \
               --title "自动更新源（请勿删除）" \
               --notes "程序从这里的 latest.json 检查更新。由「更新源」工作流在发布版本时自动更新，请不要删除这个 Release 和 updater 标签。"
