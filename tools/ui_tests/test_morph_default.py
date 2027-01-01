@@ -363,3 +363,107 @@ async def test_capsule_fixed_any_orb_size(morph_page, size):
         return k.top >= c.bottom ? k.top - c.bottom : c.top - k.bottom; })()""")
     check(abs(gap - 8) < 0.6, f"[{mode}] 球 {size}：卡片离胶囊边 8 {gap}")
     await pg.evaluate("collapse()"); await pg.wait_for_timeout(1300)
+
+
+ESC_REC = """async () => {
+    const { M } = await import('./app/morph.js');
+    const q = (s) => document.querySelector(s), orb = q('#orb'), bar = q('#bar'), glass = orb.querySelector('.glass'),
+        cap = q('#bar .cap'), card = q('#card');
+    const rec = window.__escRec = { keyAt: null, samples: [], stopped: false, off: null };
+    const onKey = (e) => { if (e.key === 'Escape' && rec.keyAt === null) rec.keyAt = performance.now(); };
+    addEventListener('keydown', onKey, true);
+    rec.off = () => removeEventListener('keydown', onKey, true);
+    const sample = (now) => {
+        if (rec.stopped) return;
+        if (rec.keyAt !== null) {
+            const g = glass.getBoundingClientRect(), c = cap.getBoundingClientRect(), o = orb.getBoundingClientRect(), b = bar.getBoundingClientRect();
+            rec.samples.push({
+                dt: now - rec.keyAt, T: M.T, anim: !!M.anim, open: S.open,
+                glassOp: +getComputedStyle(glass).opacity, capOp: +getComputedStyle(cap).opacity,
+                glassW: g.width, glassH: g.height, capW: c.width, orbW: o.width, orbH: o.height, barW: b.width,
+                cardOp: +getComputedStyle(card).opacity, cardOn: document.body.classList.contains('card'),
+                collapsed: document.body.classList.contains('collapsed'),
+            });
+        }
+        requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+}"""
+ESC_STOP = """() => {
+    const rec = window.__escRec;
+    if (!rec) return null;
+    rec.stopped = true;
+    rec.off?.();
+    delete window.__escRec;
+    return { keyAt: rec.keyAt, samples: rec.samples };
+}"""
+
+
+async def record_esc_collapse(pg, with_card):
+    """展开后按实际 Escape 键，按页面收到 keydown 的时刻录制倒放帧。"""
+    await pg.evaluate("async () => { if (S.open) await collapse(); }")
+    await pg.wait_for_function("!S.open && !morphing && document.body.classList.contains('collapsed')")
+    await pg.evaluate("newChat()")
+    await pg.evaluate("expand('chat')" if with_card else "expand()")
+    await pg.wait_for_function("S.open && !morphing")
+    if with_card:
+        check(await pg.evaluate("document.body.classList.contains('card') && S.card"), "Esc 前卡片已展开")
+    else:
+        check(await pg.evaluate("!document.body.classList.contains('card') && !S.card"), "Esc 前只有胶囊")
+    await pg.wait_for_timeout(120)
+    await pg.evaluate(ESC_REC)
+    await pg.keyboard.press("Escape")
+    await pg.wait_for_function("!S.open && !morphing && document.body.classList.contains('collapsed')", timeout=3000)
+    await pg.wait_for_timeout(120)
+    rec = await pg.evaluate(ESC_STOP)
+    check(rec and rec["keyAt"] is not None, "收到实际 Escape keydown")
+    assert rec is not None
+    return rec
+
+
+@pytest.mark.parametrize("with_card", [False, True])
+async def test_esc_collapse_from_keydown(morph_page, with_card):
+    """Esc 实际按键起算：卡片与仅胶囊路径都应立刻按 1.5 倍速倒放，+450ms 近球、+650ms 成球。"""
+    pg, shot, errs, mode = morph_page
+    rec = await record_esc_collapse(pg, with_card)
+    samples = rec["samples"]
+    check(len(samples) > 10, f"[{mode}/{with_card}] 录到 Esc 收起帧 {len(samples)}")
+    first = next((s for s in samples if s["T"] < 900), None)
+    check(first is not None and 0 <= first["dt"] <= 120,
+          f"[{mode}/{with_card}] 按下 Esc 后一两帧内开始倒放 {first and round(first['dt'])}ms")
+    assert first is not None
+    end = next((s for s in samples if s["dt"] >= first["dt"] and not s["anim"] and s["T"] == 0), None)
+    dur = round(end["dt"]) if end else None
+    check(end is not None and dur is not None and 550 <= dur <= 700, f"[{mode}/{with_card}] Esc 起算 1.5 倍速倒放约 600ms 走完 {dur}ms")
+    assert end is not None and dur is not None
+    near = lambda ms, lo, hi: next((s for s in sorted(samples, key=lambda s: abs(s["dt"] - ms)) if lo <= s["dt"] <= hi), None)
+    s300 = near(300, 275, 335)
+    check(s300 is not None, f"[{mode}/{with_card}] 录到 Esc+300ms 附近帧")
+    assert s300 is not None
+    asp300 = s300["glassW"] / s300["glassH"]
+    check(s300["glassOp"] >= 0.5 and s300["capOp"] <= 0.5 and 112 <= s300["glassW"] <= 185 and 1.35 <= asp300 <= 2.5,
+          f"[{mode}/{with_card}] Esc+300ms 仍是拉长的小胶囊（玻璃交叉淡入） {s300['glassW']:.1f}×{s300['glassH']:.1f} 宽高比 {asp300:.2f} 透明度 {s300['glassOp']:.2f}/{s300['capOp']:.2f}")
+    s450 = near(450, 415, 485)
+    check(s450 is not None, f"[{mode}/{with_card}] 录到 Esc+450ms 附近帧")
+    assert s450 is not None
+    asp450 = s450["glassW"] / s450["glassH"]
+    check(s450["glassOp"] >= 0.8 and s450["capOp"] <= 0.2 and s450["glassW"] <= 120 and s450["glassH"] >= 72 and asp450 <= 1.38,
+          f"[{mode}/{with_card}] Esc+450ms 已近球 {s450['glassW']:.1f}×{s450['glassH']:.1f} 宽高比 {asp450:.2f} 透明度 {s450['glassOp']:.2f}/{s450['capOp']:.2f}")
+    if with_card and mode == "window":
+        check(s450["cardOp"] <= 0.05, f"[{mode}] Esc 时卡片立刻随倒放收回 透明度 {s450['cardOp']:.2f}")
+    if not with_card:
+        check(not s450["cardOn"], f"[{mode}] 仅胶囊路径 Esc 不冒出卡片")
+    done = [s for s in samples if s["dt"] >= end["dt"] and not s["anim"] and s["T"] == 0]
+    s650 = min(done, key=lambda s: abs(s["dt"] - 650), default=None)
+    check(s650 is not None and abs(s650["dt"] - 650) <= 70, f"[{mode}/{with_card}] 录到 Esc+650ms 附近成球帧")
+    assert s650 is not None
+    asp650 = s650["glassW"] / s650["glassH"]
+    check(s650["glassOp"] >= 0.8 and 85 <= s650["glassW"] <= 118 and 0.78 <= asp650 <= 1.32,
+          f"[{mode}/{with_card}] Esc+650ms 已成球 {s650['glassW']:.1f}×{s650['glassH']:.1f} 宽高比 {asp650:.2f}")
+    if with_card and mode == "window":
+        check(s650["cardOp"] <= 0.05, f"[{mode}] Esc 后卡片保持收起 透明度 {s650['cardOp']:.2f}")
+    st = await pg.evaluate("[S.open, morphing, document.body.classList.contains('collapsed'), document.body.classList.contains('big'), S.card]")
+    check(st[0] is False and st[1] is False and st[2] and not st[3] and not st[4],
+          f"[{mode}/{with_card}] Esc 收起完成：小球态、无卡片 {st}")
+    await shot(f"esc_{mode}_{'card' if with_card else 'capsule'}")
+    check(not errs, f"[{mode}/{with_card}] 没有前端报错 {errs}")
