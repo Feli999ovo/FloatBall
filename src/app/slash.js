@@ -39,6 +39,7 @@ const ICONS = {
     ["path", { d: "M12 9.5V14" }],
     ["circle", { cx: "12", cy: "17.2", r: ".9", fill: "currentColor", stroke: "none" }],
   ],
+  fallback: [["path", { d: "M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z" }]],
 };
 
 const CSS = `
@@ -85,11 +86,7 @@ function ensureStyle() {
 }
 
 function setIcon(el, icon) {
-  const parts = ICONS[icon];
-  if (!parts) {
-    el.textContent = icon && icon !== "✦" ? icon : "✦";
-    return;
-  }
+  const parts = Object.hasOwn(ICONS, icon) ? ICONS[icon] : ICONS.fallback;
   const ns = "http://www.w3.org/2000/svg";
   const s = document.createElementNS(ns, "svg");
   s.setAttribute("viewBox", "0 0 24 24");

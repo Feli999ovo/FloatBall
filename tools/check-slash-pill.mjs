@@ -337,4 +337,25 @@ assert.deepEqual(labels(), ["周报写法"], "停用技能从菜单消失");
 assert.equal(pickedSkill(convA)?.name, "周报写法");
 clearPickedSkill(convA);
 assert.equal(pickedSkill(convA), null);
+
+// 未知/emoji 图标使用单线 SVG 回退，不回显任意字符或彩色 emoji。
+ask.focus();
+for (const icon of ["🔥", "toString", "<b>X</b>"]) {
+  S.cfg = {
+    ...cfg,
+    agents: [{ ...cfg.agents[0], skills: [...cfg.agents[0].skills, "s5"] }, cfg.agents[1]],
+    skills: [...cfg.skills, { id: "s5", name: "未知图标", when: "测试", on: true, icon }],
+  };
+  syncSlash();
+  ask.value = "/未知";
+  ask.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.equal(menu.hidden, false);
+  const ic = menu.children[1].children[0];
+  assert.equal(ic.children.length, 1);
+  assert.equal(ic.children[0].tagName, "SVG", `未知图标 ${icon} 使用单线 SVG 回退`);
+  assert.equal(ic.children[0].getAttribute("fill"), "none");
+  assert.equal(ic.children[0].getAttribute("stroke"), "currentColor");
+  assert.ok(ic.children[0].children.length > 0, "回退图标有单线路径");
+  assert.equal(ic.textContent.includes(icon), false, "不回显原始图标字符");
+}
 console.log("slash pill checks passed");

@@ -49,15 +49,15 @@ mod tests {
             skills: vec!["s3".into()],
             ..Agent::default()
         };
-        Config {
-            agents: vec![lead, other],
-            skills: vec![
-                skill("s1", "周报写法", true),
-                skill("s2", "停用技能", false),
-                skill("s3", "仅研究员", true),
-            ],
-            ..Config::default()
-        }
+        let mut cfg = Config::default();
+        cfg.agents.clear();
+        cfg.agents.extend([lead, other]);
+        cfg.skills = vec![
+            skill("s1", "周报写法", true),
+            skill("s2", "停用技能", false),
+            skill("s3", "仅研究员", true),
+        ];
+        cfg
     }
 
     #[test]
