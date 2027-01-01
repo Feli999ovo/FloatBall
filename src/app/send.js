@@ -43,7 +43,7 @@ export function renderQueue(conv) {
   }
 }
 
-export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDone, marker }) {
+export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDone, marker, skill }) {
   const shown = shared ? [...attach, shared] : attach;
   addUserBubble(text, shown, conv);
   conv.msgs.push({ role: "user", content: buildContent(text, attach) });
@@ -56,10 +56,8 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
     } catch {}
   }
   const first = conv.msgs.length === 1;
-  // 队列/重试可能在配置变化后才出队：按当前配置重新校验独立技能 id，交给 chat.js 读取。
-  // biome-ignore lint/complexity/noArguments: 保持函数签名，和预算分支新增的 marker 参数合并时不冲突
-  const asked = arguments[1]?.skill;
-  conv.forcedSkill = asked ? availableSkill(asked)?.id || null : null;
+  // 队列/重试可能在配置变化后才出队：按当前配置重新校验独立技能 id，作为普通参数传给这一轮。
+  const forcedSkill = skill ? availableSkill(skill)?.id || null : null;
   if (first) {
     // 原型 syncChat：第一条是截图消息时标题用它的 um.title（「截图 宽×高」/ 窗口标题），提问文字不进标题
     const shot = attach.find((a) => a.label);
@@ -74,7 +72,7 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
       ? [...content, marker]
       : [{ type: "text", text: content ?? "" }, marker]
     : content;
-  run(current, conv, plan, null, null, onDone);
+  run(current, conv, plan, null, null, onDone, forcedSkill);
 }
 
 function canSend(conv) {

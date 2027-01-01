@@ -189,7 +189,13 @@ function shouldShow() {
   return slashQuery() !== null;
 }
 
-function positionMenu() {
+export function slashOpen() {
+  return !!(menu && !menu.hidden);
+}
+
+// 定位候选菜单并返回它在视口里的上下边（窗口命中区 / 舞台 measure 用）。
+export function placeSlash() {
+  if (!menu || menu.hidden) return null;
   menu.style.maxHeight = "";
   const r = ask.getBoundingClientRect(),
     width = menu.offsetWidth,
@@ -206,6 +212,7 @@ function positionMenu() {
   const br = document.body.getBoundingClientRect();
   menu.style.left = `${left - br.left}px`;
   menu.style.top = `${top - br.top}px`;
+  return { top, bottom: top + height };
 }
 
 function hideMenu() {
@@ -215,6 +222,7 @@ function hideMenu() {
   idx = 0;
   ask.setAttribute("aria-expanded", "false");
   ask.removeAttribute("aria-activedescendant");
+  mutable.fitNow?.();
 }
 
 function optionButton(skill, i) {
@@ -262,7 +270,8 @@ function draw() {
   menu.appendChild(head);
   items.forEach((skill, i) => menu.appendChild(optionButton(skill, i)));
   menu.hidden = false;
-  positionMenu();
+  placeSlash();
+  mutable.fitNow?.();
   ask.setAttribute("aria-controls", "slash");
   ask.setAttribute("aria-expanded", "true");
   if (items.length) ask.setAttribute("aria-activedescendant", `fb-slash-opt-${idx}`);

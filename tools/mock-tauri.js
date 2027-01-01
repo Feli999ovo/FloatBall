@@ -962,11 +962,15 @@
         st.lastMessages = a.messages.slice();
         const ch = a.onEvent;
         if (st.chatProbe) {
-          st.chatProbe.push({ q, plan: a.plan, temporary: a.temporary });
+          st.chatProbe.push({ q, plan: a.plan, temporary: a.temporary, skill: a.skill ?? null });
           st.finishChatProbe = () => {
             ch.onmessage({ type: "delta", text: "已给出方案" });
             ch.onmessage({ type: "done" });
           };
+          if (st.chatProbeFail) {
+            st.chatProbeFail = false;
+            setTimeout(() => ch.onmessage({ type: "error", message: "模拟对话错误" }), 10);
+          }
           return null;
         }
         if (!view().ready) {
@@ -1101,7 +1105,7 @@
           }
         }
         if (a.reviewAgent) {
-          st.reviewRequest = { q, plan: a.plan, reviewAgent: a.reviewAgent };
+          st.reviewRequest = { q, plan: a.plan, reviewAgent: a.reviewAgent, skill: a.skill ?? null };
           setTimeout(() => {
             ch.onmessage({ type: "delta", text: "审查结论：请补充说明" });
             ch.onmessage({ type: "done" });

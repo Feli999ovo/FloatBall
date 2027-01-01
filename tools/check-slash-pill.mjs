@@ -1,7 +1,16 @@
 // node tools/check-slash-pill.mjs：不启动浏览器，加载真实的 state.js / slash.js，检查 / 菜单与药丸的关键行为。
 import assert from "node:assert/strict";
-import { initState, S, ask } from "../src/app/state.js";
-import { availableSkill, availableSkills, clearPickedSkill, initSlash, pickedSkill, syncSlash } from "../src/app/slash.js";
+import { initState, mutable, S, ask } from "../src/app/state.js";
+import {
+  availableSkill,
+  availableSkills,
+  clearPickedSkill,
+  initSlash,
+  pickedSkill,
+  placeSlash,
+  slashOpen,
+  syncSlash,
+} from "../src/app/slash.js";
 
 class Event {
   constructor(type, init = {}) {
@@ -191,6 +200,10 @@ globalThis.innerWidth = 364;
 globalThis.innerHeight = 377;
 
 initState();
+let fitCalls = 0;
+mutable.fitNow = () => {
+  fitCalls++;
+};
 initSlash();
 assert.equal(ask, askEl);
 
@@ -224,6 +237,10 @@ ask.value = "/";
 ask.dispatchEvent(new Event("input", { bubbles: true }));
 const menu = document.getElementById("slash");
 assert.equal(menu.hidden, false);
+assert.equal(slashOpen(), true);
+const menuRect = placeSlash();
+assert.ok(menuRect && menuRect.bottom > menuRect.top, "菜单定位返回命中区上下边");
+assert.ok(fitCalls > 0, "菜单展开后通知窗口重算命中区");
 assert.equal(menu.children.length, 3);
 const labels = () => menu.children.slice(1).map((b) => b.children[1].children[0].textContent);
 assert.deepEqual(labels(), ["周报写法", "代码审查"]);
@@ -262,6 +279,8 @@ assert.equal(menu.hidden, false, "输入法组字期间不抢方向键和 Esc");
 e = key("Escape");
 assert.equal(e.defaultPrevented, true);
 assert.equal(menu.hidden, true, "Esc 只关候选菜单");
+assert.equal(slashOpen(), false);
+assert.equal(placeSlash(), null);
 assert.equal(ask.value, "/", "Esc 不改输入文字");
 
 ask.value = "/";
