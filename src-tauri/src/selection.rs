@@ -261,14 +261,8 @@ pub use plat::trusted;
 pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
 #[cfg(any(windows, target_os = "macos"))]
-/// 读选中的文字。和 SnipDo、PopClip、Easydict 的做法一样分两步：
-/// 1. 先问系统的无障碍接口（Windows 的 UI Automation，mac 的辅助功能）：不碰剪贴板，也不管光标是什么形状；
-/// 2. 读不到再模拟复制（Ctrl+C / ⌘C）读剪贴板，再放回去。Windows 上只在 I 形光标下做这一步，免得在按钮、图标上乱复制。
-fn read_selection(
-    own_pid: u64,
-    ibeam: bool,
-    settings: &crate::config::Sel,
-) -> Option<(String, String)> {
+/// 前台应用（名字、程序文件名），已排除自己和不该读的应用
+fn active_target(own_pid: u64, settings: &crate::config::Sel) -> Option<(String, String)> {
     let w = active_win_pos_rs::get_active_window().ok()?;
     if w.process_id == own_pid {
         return None;
@@ -282,6 +276,19 @@ fn read_selection(
         return None;
     }
     let who = format!("{}\u{1}{}", w.app_name, exe);
+    Some((who, exe))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+/// 读选中的文字。和 SnipDo、PopClip、Easydict 的做法一样分两步：
+/// 1. 先问系统的无障碍接口（Windows 的 UI Automation，mac 的辅助功能）：不碰剪贴板，也不管光标是什么形状；
+/// 2. 读不到再模拟复制（Ctrl+C / ⌘C）读剪贴板，再放回去。Windows 上只在 I 形光标下做这一步，免得在按钮、图标上乱复制。
+fn read_selection(
+    own_pid: u64,
+    ibeam: bool,
+    settings: &crate::config::Sel,
+) -> Option<(String, String)> {
+    let (who, exe) = active_target(own_pid, settings)?;
     #[cfg(windows)]
     {
         match uia::selected_text() {
@@ -312,6 +319,20 @@ fn read_selection(
         log::warn!("模拟复制失败：{e}");
     }
     Some((who, t.ok()?))
+}
+
+/// Windows 双击的经典文本框（记事本等 Win32 Edit/RichEdit）快路：只读控件选区，不碰剪贴板。
+/// 读不到就返回 None，由调用方按原来的 60ms 稳定等待走无障碍 / 模拟复制回退。
+#[cfg(windows)]
+fn fast_edit_selection(own_pid: u64, settings: &crate::config::Sel) -> Option<(String, String)> {
+    let (who, exe) = active_target(own_pid, settings)?;
+    match edit::selected_text() {
+        Ok(t) if !t.trim().is_empty() => {
+            log::info!("前台程序 {exe}：文本框接口读到了");
+            Some((who, t))
+        }
+        _ => None,
+    }
 }
 
 pub fn feed(settings: &crate::config::Sel) -> Result<String, &'static str> {
@@ -562,7 +583,7 @@ fn watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             rec.down(p.x, p.y, now);
             press_ibeam = p.ibeam;
         } else if !p.down && was_down {
-            if let Some(_g) = rec.up(p.x, p.y, now) {
+            if let Some(g) = rec.up(p.x, p.y, now) {
                 // Windows 不再要求 I 形光标才读：先走无障碍接口，光标只决定要不要退到模拟复制
                 let ibeam = press_ibeam || p.ibeam;
                 let want = (sel.mode != "alt" || p.alt) && (cfg!(windows) || ibeam);
@@ -571,7 +592,6 @@ fn watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                     let app2 = app.clone();
                     let (x, y) = (p.x, p.y);
                     std::thread::spawn(move || {
-                        // 松手已经确认，直接读；原来固定再等 60ms 只会让工具栏更晚出来
                         let st = app2.state::<crate::AppState>();
                         if cfg!(target_os = "macos") && !plat::trusted(false) {
                             let _ = app2.emit_to(
@@ -586,9 +606,28 @@ fn watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                             );
                             return;
                         }
-                        log::info!("开始读选中文字");
                         let settings = st.cfg.lock().unwrap().sel.clone();
-                        let got = read_selection(own_pid, ibeam, &settings);
+                        // 仅 Windows 双击的经典文本框（s22 日志已证实记事本路径）先直接读一次，省掉 60ms；
+                        // 其他系统、拖选和没读到的双击都保留原来的 60ms 稳定等待再走原读取/回退路径。
+                        #[cfg(windows)]
+                        let fast = if g == Gesture::DoubleClick {
+                            fast_edit_selection(own_pid, &settings)
+                        } else {
+                            None
+                        };
+                        #[cfg(not(windows))]
+                        let fast = {
+                            let _ = g;
+                            None
+                        };
+                        let got = match fast {
+                            Some(hit) => Some(hit),
+                            None => {
+                                std::thread::sleep(Duration::from_millis(60));
+                                log::info!("开始读选中文字");
+                                read_selection(own_pid, ibeam, &settings)
+                            }
+                        };
                         log::info!(
                             "读完：{}",
                             got.as_ref()

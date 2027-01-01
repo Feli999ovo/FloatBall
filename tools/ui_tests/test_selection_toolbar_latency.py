@@ -3,8 +3,9 @@ from pathlib import Path
 from ui_support import ROOT, check
 
 
-async def test_selection_toolbar_shows_without_waiting_for_backdrop(b, base_url):
-    """工具栏先按缓存的配置画好并请程序摆好；毛玻璃底图晚到也不挡按钮出现。"""
+async def test_selection_toolbar_renders_dom_before_backdrop(b, base_url):
+    """浏览器 mock 只验证页面 DOM 与调用顺序：按钮先画好并调用 sel_place，底图晚到不挡 DOM；
+    不代表 Windows 窗口此时已可见（窗口显示由原生侧负责）。"""
     ctx = await b.new_context(viewport={"width": 420, "height": 200}, device_scale_factor=2)
     bp = await ctx.new_page()
     errs = []
@@ -35,7 +36,7 @@ async def test_selection_toolbar_shows_without_waiting_for_backdrop(b, base_url)
     await bp.evaluate("__emit('sel:show', {text: '下季度重点：海外支付', app: 'Word', x: 300, y: 300})")
     await bp.wait_for_function("__mock.placeCalls === 1 && document.querySelectorAll('#selBar button').length > 0", timeout=1000)
     labels = await bp.eval_on_selector_all("#selBar button", "x => x.map(b => b.textContent || b.getAttribute('aria-label'))")
-    check(labels == ["悬浮球 · 问问它", "问问它", "解释", "翻译", "总结", "改写", "复制", "⋯"], f"底图还没回来，按钮已按缓存配置画好 {labels}")
+    check(labels == ["悬浮球 · 问问它", "问问它", "解释", "翻译", "总结", "改写", "复制", "⋯"], f"底图还没回来，DOM 按钮已按缓存配置画好 {labels}")
     check(await bp.evaluate("__mock.cfgCalls") == cfg0, "选中后不再多取一次配置")
     check(not await bp.evaluate("document.querySelector('#selBar').classList.contains('glassy')"), "底图未到：先用不透明底")
     pl = (await bp.evaluate("__mock")).get("selPlace") or {}
@@ -49,5 +50,5 @@ async def test_selection_toolbar_shows_without_waiting_for_backdrop(b, base_url)
         __mock.releasePlace();
     }""")
     await bp.wait_for_function("document.querySelector('#selBar').classList.contains('glassy')", timeout=1000)
-    check(await bp.inner_text("#selBar [data-a=copy]") == "复制" and not errs, "底图回来垫上毛玻璃，工具栏正常 " + "; ".join(errs))
+    check(await bp.inner_text("#selBar [data-a=copy]") == "复制" and not errs, "底图回来垫上毛玻璃，页面 DOM 正常 " + "; ".join(errs))
     await ctx.close()
