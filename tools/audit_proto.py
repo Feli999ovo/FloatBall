@@ -290,7 +290,10 @@ async def record(out, only, url):
     s32_only = only_clean == ["d1undo"]
     if "d1undo" in only_clean and not s32_only:
         raise ValueError("d1undo 必须单独调度，不能与旧场景混拼")
-    scenes = SCENES + ([S32_SCENE] if s32_only else [])
+    scenes = SCENES
+    if s32_only:
+        # 即使以后合入旧的 s32 原型场景，也只用本专用场景，避免同名叠加录制。
+        scenes = [s for s in SCENES if s[0].split("_")[0] != "s32"] + [S32_SCENE]
     args = ["--disable-gpu-vsync"]
     if s32_only:
         args += ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
