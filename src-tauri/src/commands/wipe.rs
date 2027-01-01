@@ -189,10 +189,6 @@ pub async fn wipe_all_data(
         .collect();
 
     wipe::block_writes();
-    {
-        let mut current = state.cfg.lock().unwrap();
-        current.save_blocked = Some("正在清除全部数据和密钥".into());
-    }
     crate::ball_hide::reset_for_wipe();
     state.dropped.lock().unwrap().clear();
     if let Err(e) = stop_runtime(&state).await {
