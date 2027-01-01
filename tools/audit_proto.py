@@ -14,7 +14,7 @@ from playwright.async_api import CDPSession, Locator, Page, async_playwright
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VW, VH = 1024, 768
 BX, BY = 922, 370
-REG = {"orb": (704, 210, 320, 320), "drag": (544, 210, 480, 320), "wide": (384, 40, 640, 640), "full": (0, 0, VW, VH), "sel": (100, 100, 640, 360)}
+REG = {"orb": (704, 210, 320, 320), "drag": (544, 210, 480, 320), "wide": (384, 0, 640, 680), "full": (0, 0, VW, VH), "sel": (100, 100, 640, 360)}
 
 CURSOR = """
 addEventListener('DOMContentLoaded', () => {
