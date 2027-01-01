@@ -41,22 +41,42 @@ pub async fn sel_place(app: AppHandle, w: f64, h: f64, x: f64, y: f64) -> Option
         selection::bar_hide(&win); // 截图时别把上一次的工具栏截进去
     }
     let placed = selection::place(&win, x, y, w, h);
+    // 先把工具栏露出来（不透明底兜底），毛玻璃底图随后补；
+    // 原来等底图截好才显示，Windows 上慢的时候要多等一截。
+    // 提前显示时先把工具栏设成不进截图，底图里就不会带上它自己；设不上就退回原来的先截后显。
+    #[cfg(windows)]
+    let mut shown = false;
     #[cfg(windows)]
     let bd = match placed {
         Some(p) => {
             let (bx, by, bw, bh) = selection::backdrop_rect(&p, 220.0);
             let (px, py) = (p.left + p.w as i32 / 2, p.top + p.h as i32 / 2);
+            let exclude = win.set_content_protected(true).is_ok();
+            if exclude {
+                selection::bar_show(&win);
+                shown = true;
+                log::info!("sel_place 先显示工具栏，开始截底图");
+            }
             let shot = tauri::async_runtime::spawn_blocking(move || {
+                if exclude {
+                    // 换了显示属性要等 DWM 合成一帧才生效（和截屏提问同一条路径）
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                }
                 capture::backdrop_at(px, py, bx, by, bw, bh)
             });
-            match tokio::time::timeout(std::time::Duration::from_millis(250), shot).await {
-                Ok(Ok(Ok(url))) => Some(SelBackdrop {
-                    url,
-                    w: bw as f64 / p.sf,
-                    h: bh as f64 / p.sf,
-                }),
-                _ => None,
+            let bd =
+                match tokio::time::timeout(std::time::Duration::from_millis(250), shot).await {
+                    Ok(Ok(Ok(url))) => Some(SelBackdrop {
+                        url,
+                        w: bw as f64 / p.sf,
+                        h: bh as f64 / p.sf,
+                    }),
+                    _ => None,
+                };
+            if exclude {
+                let _ = win.set_content_protected(false);
             }
+            bd
         }
         None => None,
     };
@@ -65,9 +85,13 @@ pub async fn sel_place(app: AppHandle, w: f64, h: f64, x: f64, y: f64) -> Option
         let _ = placed;
         None
     };
-    log::info!("sel_place 显示工具栏，底图 {}", bd.is_some());
+    #[cfg(windows)]
+    if !shown {
+        selection::bar_show(&win);
+    }
+    #[cfg(not(windows))]
     selection::bar_show(&win);
-    log::info!("sel_place 完成");
+    log::info!("sel_place 完成，底图 {}", bd.is_some());
     bd
 }
 

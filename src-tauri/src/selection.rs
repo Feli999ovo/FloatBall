@@ -571,7 +571,7 @@ fn watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                     let app2 = app.clone();
                     let (x, y) = (p.x, p.y);
                     std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(60));
+                        // 松手已经确认，直接读；原来固定再等 60ms 只会让工具栏更晚出来
                         let st = app2.state::<crate::AppState>();
                         if cfg!(target_os = "macos") && !plat::trusted(false) {
                             let _ = app2.emit_to(
@@ -785,6 +785,30 @@ mod tests {
         assert_eq!(r.up(10.0, 10.0, ms(3750)), None);
         // 没按下就松开（比如按下发生在工具栏上）：不算
         assert_eq!(Recognizer::default().up(0.0, 0.0, t0), None);
+    }
+
+    #[test]
+    fn double_click_waits_for_second_release_and_rejects_far_or_slow() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        // s22 脚本的实际双击：按住 90ms、松手隔 110ms、再按住 90ms 才松手
+        let mut r = Recognizer::default();
+        r.down(160.0, 182.0, ms(0));
+        assert_eq!(r.up(160.0, 182.0, ms(90)), None);
+        r.down(160.0, 182.0, ms(200));
+        assert_eq!(r.up(160.0, 182.0, ms(290)), Some(Gesture::DoubleClick));
+        // 第二下松手太晚：不算双击
+        let mut r = Recognizer::default();
+        r.down(10.0, 10.0, ms(1000));
+        assert_eq!(r.up(10.0, 10.0, ms(1090)), None);
+        r.down(10.0, 10.0, ms(1200));
+        assert_eq!(r.up(10.0, 10.0, ms(1750)), None);
+        // 两次松手位置相差超过 6px：不算双击
+        let mut r = Recognizer::default();
+        r.down(10.0, 10.0, ms(2000));
+        assert_eq!(r.up(10.0, 10.0, ms(2090)), None);
+        r.down(20.0, 10.0, ms(2200));
+        assert_eq!(r.up(20.0, 10.0, ms(2290)), None);
     }
 
     #[test]
