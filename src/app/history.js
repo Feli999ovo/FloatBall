@@ -1,4 +1,15 @@
 import { addAiBubble, addUserBubble, Conv, liveById, newChat, scrollEnd, setConvId, showConv } from "./conversation.js";
+import {
+  attachFavRow,
+  clearFavoritesCache,
+  copyText,
+  favWhen,
+  getFavorites,
+  initFavorites,
+  loadFavorites,
+  previewFavoriteText,
+  removeFavorite,
+} from "./favorites.js";
 import { addSkillAction } from "./handoff.js";
 import { md } from "./markdown.js";
 import { renderChanges, setMeta } from "./receipt.js";
@@ -14,18 +25,122 @@ export function fmtTime(ms) {
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
-export async function loadHistory() {
-  const ul = $("#histList");
-  ul.innerHTML = "";
-  let list = [];
-  try {
-    list = await invoke("history_list");
-  } catch (e) {
-    toast(String(e));
+let historyList = [];
+let favView = false;
+let favRoF = null;
+
+function makeEl(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text != null) el.textContent = text;
+  return el;
+}
+
+function ensureFavUi() {
+  const vHist = $("#vHist");
+  if (!vHist) return;
+  let seg = $("#favSeg");
+  if (!seg) {
+    seg = makeEl("div", "fvseg");
+    seg.id = "favSeg";
+    const tabs = makeEl("div", "seg");
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", "历史筛选");
+    for (const [key, label] of [
+      ["all", "全部"],
+      ["fav", "★ 收藏"],
+    ]) {
+      const b = makeEl("button", null, label);
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-controls", "histList");
+      b.dataset.fv = key;
+      b.onclick = async () => {
+        favView = key === "fav";
+        favRoF = null;
+        await loadFavorites();
+        renderHistoryView();
+      };
+      tabs.appendChild(b);
+    }
+    seg.appendChild(tabs);
+    const list = $("#histList");
+    if (list && typeof vHist.insertBefore === "function") vHist.insertBefore(seg, list);
+    else vHist.appendChild(seg);
+  } else if (!seg._favWired && typeof seg.querySelectorAll === "function") {
+    seg._favWired = true;
+    for (const b of seg.querySelectorAll("[data-fv]")) {
+      b.onclick = async () => {
+        favView = b.dataset.fv === "fav";
+        favRoF = null;
+        await loadFavorites();
+        renderHistoryView();
+      };
+    }
   }
-  $("#histEmpty").hidden = list.length > 0;
-  $("#clearHist").hidden = list.length === 0;
-  for (const c of list) {
+  let ro = $("#favRo");
+  if (!ro) {
+    ro = makeEl("div", "fvro");
+    ro.id = "favRo";
+    ro.setAttribute("aria-label", "收藏的回答");
+    ro.hidden = true;
+    const src = makeEl("small");
+    src.id = "favRoSrc";
+    const txt = makeEl("p", "ma");
+    txt.id = "favRoTxt";
+    const bar = makeEl("div", "tmpqb");
+    const back = makeEl("button", "x-sb", "‹ 返回收藏");
+    back.type = "button";
+    back.id = "favRoBack";
+    const copy = makeEl("button", "x-sb", "复制");
+    copy.type = "button";
+    copy.id = "favRoCopy";
+    const un = makeEl("button", "x-sb", "取消收藏");
+    un.type = "button";
+    un.id = "favRoUn";
+    bar.append(back, copy, un);
+    ro.append(src, txt, bar);
+    vHist.appendChild(ro);
+    back.onclick = () => {
+      favRoF = null;
+      renderHistoryView();
+    };
+    copy.onclick = () => favRoF && copyText(favRoF.content);
+    un.onclick = async () => {
+      const f = favRoF;
+      if (!f) return;
+      if (await removeFavorite(f)) toast("已取消收藏");
+      favRoF = null;
+      renderHistoryView();
+    };
+  } else if (!ro._favWired) {
+    ro._favWired = true;
+    const back = $("#favRoBack");
+    if (back) {
+      back.onclick = () => {
+        favRoF = null;
+        renderHistoryView();
+      };
+    }
+    const copy = $("#favRoCopy");
+    if (copy) copy.onclick = () => favRoF && copyText(favRoF.content);
+    const un = $("#favRoUn");
+    if (un) {
+      un.onclick = async () => {
+        const f = favRoF;
+        if (!f) return;
+        if (await removeFavorite(f)) toast("已取消收藏");
+        favRoF = null;
+        renderHistoryView();
+      };
+    }
+  }
+}
+
+function renderHistoryList(ul) {
+  if (!ul) return;
+  ul.innerHTML = "";
+  for (const c of historyList) {
     const li = document.createElement("li");
     li.tabIndex = 0;
     li.innerHTML =
@@ -48,6 +163,164 @@ export async function loadHistory() {
     };
     ul.appendChild(li);
   }
+}
+
+function renderFavoritesList(ul, empty) {
+  if (!ul) return;
+  ul.innerHTML = "";
+  const list = getFavorites();
+  if (!list.length) {
+    if (empty) {
+      empty.textContent = "还没有收藏。\n回答下面点 ☆ 就能收藏。";
+      empty.hidden = false;
+    }
+    return;
+  }
+  if (empty) empty.hidden = true;
+  for (const f of list) {
+    const li = document.createElement("li");
+    li.className = "fvh";
+    li.tabIndex = 0;
+    li.setAttribute("role", "button");
+    const title = makeEl("span", "t", previewFavoriteText(f.content));
+    const src = makeEl("small", null, `来自「${f.conv_title}」`);
+    const time = makeEl("span", "d", favWhen(f.created));
+    const un = makeEl("button", "x", "★");
+    un.type = "button";
+    un.setAttribute("aria-label", "取消收藏");
+    un.title = "取消收藏";
+    un.onclick = async (e) => {
+      e.stopPropagation();
+      if (await removeFavorite(f)) toast("已取消收藏");
+      renderHistoryView();
+    };
+    li.onclick = () => openFavorite(f);
+    li.onkeydown = (e) => {
+      if (e.target === li && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        openFavorite(f);
+      }
+    };
+    li.append(title, src, time, un);
+    ul.appendChild(li);
+  }
+}
+
+function renderHistoryView() {
+  ensureFavUi();
+  const seg = $("#favSeg");
+  const list = $("#histList");
+  const empty = $("#histEmpty");
+  const clear = $("#clearHist");
+  const ro = $("#favRo");
+  if (seg) {
+    if (typeof seg.querySelectorAll === "function") {
+      for (const b of seg.querySelectorAll("[data-fv]")) {
+        b.setAttribute("aria-selected", (b.dataset.fv === "fav") === favView);
+      }
+    }
+    seg.hidden = !!favRoF;
+  }
+  if (ro) ro.hidden = !favRoF;
+  if (favRoF) {
+    if (list) list.hidden = true;
+    if (empty) empty.hidden = true;
+    if (clear) clear.hidden = true;
+    return;
+  }
+  if (list) list.hidden = false;
+  if (favView) {
+    if (clear) clear.hidden = true;
+    renderFavoritesList(list, empty);
+  } else {
+    if (clear) clear.hidden = historyList.length === 0;
+    if (empty) {
+      empty.hidden = historyList.length > 0;
+      empty.textContent = "还没有对话。";
+    }
+    renderHistoryList(list);
+  }
+}
+
+export async function loadHistory(opts = {}) {
+  if (!opts.keepView) favView = false;
+  favRoF = null;
+  ensureFavUi();
+  let list = [];
+  try {
+    list = await invoke("history_list");
+  } catch (e) {
+    toast(String(e));
+  }
+  historyList = Array.isArray(list) ? list : [];
+  await loadFavorites();
+  renderHistoryView();
+}
+
+function showFavRo(f, note) {
+  ensureFavUi();
+  favRoF = f;
+  const src = $("#favRoSrc");
+  if (src) src.textContent = `来自「${f.conv_title}」 · ${favWhen(f.created)} · ${note}`;
+  const txt = $("#favRoTxt");
+  if (txt) txt.textContent = f.content;
+  renderHistoryView();
+  const back = $("#favRoBack");
+  if (back && typeof back.focus === "function") back.focus({ preventScroll: true });
+}
+
+function highlightFavorite(f) {
+  const msgs = $("#msgs");
+  if (!msgs || typeof msgs.querySelectorAll !== "function") return;
+  let el = null;
+  for (const node of msgs.querySelectorAll(".m.ai")) {
+    const id = node._msgId ?? node.dataset?.msgId;
+    if (id != null && String(id) === String(f.msg_id)) {
+      el = node;
+      break;
+    }
+  }
+  if (!el) return;
+  if (typeof el.scrollIntoView === "function") {
+    try {
+      el.scrollIntoView({ block: "nearest" });
+    } catch {}
+  }
+  const top = typeof el.offsetTop === "number" ? Math.max(0, el.offsetTop - 12) : 0;
+  if (typeof msgs.scrollTop === "number" && top) msgs.scrollTop = top;
+  if (el.classList) {
+    el.classList.remove("fvflash");
+    void el.offsetWidth;
+    el.classList.add("fvflash");
+  }
+}
+
+export async function openFavorite(f) {
+  if (!f) return;
+  ensureFavUi();
+  const cur = S.conv && S.conv.id != null && S.conv.id === f.conv_id;
+  if (cur) {
+    showFavRo(f, "当前对话");
+    return;
+  }
+  const exists =
+    f.conv_exists === false
+      ? false
+      : f.conv_exists === true
+        ? true
+        : historyList.some((c) => c.id === f.conv_id) || liveById.has(f.conv_id);
+  if (!exists) {
+    showFavRo(f, "原对话已不在历史记录里");
+    return;
+  }
+  const summary = historyList.find((c) => c.id === f.conv_id);
+  await openConv({ id: f.conv_id, title: summary?.title || f.conv_title });
+  if (!S.conv || S.conv.id !== f.conv_id) {
+    showFavRo(f, "原对话已不在历史记录里");
+    return;
+  }
+  showView("chat");
+  highlightFavorite(f);
 }
 
 export async function openConv(c) {
@@ -74,16 +347,18 @@ export async function openConv(c) {
     if (r.role === "user") {
       question = r.content;
       addUserBubble(r.content);
-      S.msgs.push({ role: "user", content: r.content });
+      S.msgs.push({ role: "user", content: r.content, msg_id: r.id });
     } else {
       const el = addAiBubble();
       const t = el.querySelector(".txt");
       t.classList.remove("cursor");
       t.innerHTML = md(r.content);
       setMeta(el, "", { copy: r.content });
+      if (r.id != null) el._msgId = r.id;
+      attachFavRow(el, conv, { msg_id: r.id, content: r.content });
       // 旧存档以这段后缀标记停止的部分回复，没有单独的状态字段。
       if (!r.content.endsWith("\n\n（已停止）")) addSkillAction(conv, el.querySelector(".meta"), question, r.content);
-      S.msgs.push({ role: "assistant", content: r.content });
+      S.msgs.push({ role: "assistant", content: r.content, msg_id: r.id });
       if (r.task) receipts.push([el, r.task]);
     }
   }
@@ -100,6 +375,8 @@ export async function openConv(c) {
 }
 
 export function initHistory() {
+  initFavorites();
+  ensureFavUi();
   $("#clearHist").onclick = async () => {
     const b = $("#clearHist");
     if (b.dataset.sure !== "1") {
@@ -114,6 +391,7 @@ export function initHistory() {
     b.dataset.sure = "";
     b.textContent = "全部删除";
     await invoke("history_clear");
+    clearFavoritesCache();
     for (const c of liveById.values()) setConvId(c, null);
     newChat();
     loadHistory();

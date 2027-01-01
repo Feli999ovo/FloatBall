@@ -1,6 +1,6 @@
 //! 对话历史：本地 SQLite（应用数据目录下 history.db），不上传任何地方。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,6 +40,10 @@ pub struct Favorite {
     pub conv_title: String,
     pub content: String,
     pub created: i64,
+    /// 原对话是否还在（用 EXISTS 实时判断，不保留删除记录）
+    pub conv_exists: bool,
+    /// 原回答是否还在原对话里
+    pub msg_exists: bool,
 }
 
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
@@ -91,8 +95,7 @@ fn make_title(text: &str) -> String {
 /// 当前的表结构版本（PRAGMA user_version）。
 /// 0 → 1：最初的对话、消息、Agent 记忆表（老版本没记版本号，表都是 IF NOT EXISTS，重复执行无害）。
 /// 1 → 2：消息记下产生它的任务 id；新增 file_changes 表，持久保存文件改动清单（重启后仍能撤回）。
-/// 2 → 3：新增 favorites 收藏快照表（按会话 id + 消息 id 唯一；普通删对话后快照仍在）和
-/// deleted_conversations 墓碑表（删对话/转临时/全清后拦住迟到写入重建历史）。
+/// 2 → 3：新增 favorites 收藏快照表（按会话 id + 消息 id 唯一；普通删对话后快照仍在）。
 pub const SCHEMA_VERSION: i64 = 3;
 
 /// 打开连接后先调用：设好 WAL、外键、忙等待，再把表结构升级到 SCHEMA_VERSION。
@@ -156,7 +159,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     }
     if version < 3 {
         // favorites 故意不设外键：普通删除对话后要保留回答快照，界面回退只读卡。
-        // 转临时和全部清空由对应方法显式删除；消息身份用 messages.id（稳定，不靠标题/正文匹配）。
+        // 转临时和全部清空由对应方法显式删除；消息身份用 messages.id（AUTOINCREMENT 不复用，不靠标题/正文匹配）。
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS favorites(
                id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -167,10 +170,7 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
                created INTEGER NOT NULL,
                UNIQUE(conv_id, msg_id));
              CREATE INDEX IF NOT EXISTS idx_favorites_created ON favorites(created DESC, id DESC);
-             CREATE INDEX IF NOT EXISTS idx_favorites_conv ON favorites(conv_id);
-             CREATE TABLE IF NOT EXISTS deleted_conversations(
-               id INTEGER PRIMARY KEY,
-               deleted_at INTEGER NOT NULL);",
+             CREATE INDEX IF NOT EXISTS idx_favorites_conv ON favorites(conv_id);",
         )?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -213,7 +213,7 @@ impl Store {
     }
 
     /// 追加一条消息并返回对话 id 和这条消息的稳定 id（messages.id）。
-    /// 已删除的对话（普通删除/转临时/全部清空留下的墓碑）不能再由迟到任务重建。
+    /// 对话 id 已不存在（已删除/转临时/全清）时返回错误，不能由迟到任务重建历史。
     pub fn append_with_title_ref(
         &self,
         conv_id: Option<i64>,
@@ -223,26 +223,20 @@ impl Store {
         title: Option<&str>,
     ) -> rusqlite::Result<Appended> {
         let t = now();
-        let exists = match conv_id {
-            Some(id) => self
-                .conn
-                .query_row(
-                    "SELECT id FROM conversations WHERE id=?1",
+        let id = match conv_id {
+            Some(id) => {
+                let exists = self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)",
                     params![id],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()?,
-            None => None,
-        };
-        let id = match exists {
-            Some(id) => id,
-            None => {
-                if let Some(id) = conv_id {
-                    if self.is_deleted_conversation(id)? {
-                        // 命令层把这个错误映射成「对话已删除」，不新建对话。
-                        return Err(rusqlite::Error::QueryReturnedNoRows);
-                    }
+                    |r| Ok(r.get::<_, i64>(0)? != 0),
+                )?;
+                if !exists {
+                    // 不存在的对话（包括已删除的）不能由迟到写入重新建出来；命令层映射成明确错误。
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
                 }
+                id
+            }
+            None => {
                 // 非空卡片标题的空白已经是显示内容的一部分，不再像正文那样折叠。
                 let title = title
                     .filter(|s| !s.trim().is_empty())
@@ -264,18 +258,6 @@ impl Store {
             params![id, t],
         )?;
         Ok(Appended { conv_id: id, msg_id })
-    }
-
-    fn is_deleted_conversation(&self, id: i64) -> rusqlite::Result<bool> {
-        self
-            .conn
-            .query_row(
-                "SELECT 1 FROM deleted_conversations WHERE id=?1",
-                params![id],
-                |_| Ok(()),
-            )
-            .optional()
-            .map(|row| row.is_some())
     }
 
     pub fn list(&self, limit: i64) -> rusqlite::Result<Vec<ConvSummary>> {
@@ -311,17 +293,10 @@ impl Store {
     }
 
     /// 普通删除对话：只删对话和消息（file_changes 随外键级联），收藏快照保留，供界面回退只读卡。
-    /// 同时记下墓碑，之后到达的迟到写入不能再用这个 id 重建历史。
     pub fn delete(&self, conv_id: i64) -> rusqlite::Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        let removed = tx.execute("DELETE FROM conversations WHERE id=?1", params![conv_id])?;
-        if removed > 0 {
-            tx.execute(
-                "INSERT OR IGNORE INTO deleted_conversations(id,deleted_at) VALUES(?1,?2)",
-                params![conv_id, now()],
-            )?;
-        }
-        tx.commit()
+        self.conn
+            .execute("DELETE FROM conversations WHERE id=?1", params![conv_id])?;
+        Ok(())
     }
 
     pub fn memory(&self, agent_id: &str, limit: u32) -> rusqlite::Result<Vec<Memory>> {
@@ -369,13 +344,9 @@ impl Store {
         Ok(())
     }
 
-    /// 全部清空：对话历史和收藏快照一起清空；留下墓碑拦住迟到写入重建历史。
+    /// 全部清空：对话历史和收藏快照一起清空。
     pub fn clear(&self) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT OR IGNORE INTO deleted_conversations(id,deleted_at) SELECT id, ?1 FROM conversations",
-            params![now()],
-        )?;
         tx.execute("DELETE FROM favorites", [])?;
         tx.execute("DELETE FROM conversations", [])?;
         tx.commit()
@@ -447,9 +418,9 @@ mod tests {
         s.delete(id).unwrap();
         assert!(s.load(id).unwrap().is_empty());
         assert_eq!(s.list(10).unwrap().len(), 1);
-        // 不存在的 id 会新建
-        let id3 = s.append(Some(9999), "user", "x", None).unwrap();
-        assert_ne!(id3, 9999);
+        // 不存在的对话 id 不能由迟到写入新建
+        assert!(s.append(Some(9999), "user", "x", None).is_err());
+        assert_eq!(s.list(10).unwrap().len(), 1);
         s.clear().unwrap();
         assert!(s.list(10).unwrap().is_empty());
     }

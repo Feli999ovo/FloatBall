@@ -93,7 +93,7 @@ fn append_history(
                 other => Err(other),
             })
     })?
-        .ok_or_else(|| "这个对话已删除，不能再写入历史".to_string())?;
+        .ok_or_else(|| "这个对话已不存在，不能再写入历史".to_string())?;
     // 这一轮改过的文件归到这个对话：重启后打开历史对话还能撤回；删掉对话时一起删掉
     if let Some(task) = &task {
         state.changes.link(task, appended.conv_id);
@@ -141,7 +141,7 @@ pub fn history_load(state: State<'_, AppState>, conv_id: i64) -> Result<Vec<stor
     with_store(&state, |s| s.load(conv_id))
 }
 
-/// 普通删除：只删对话历史，收藏快照保留（界面回退只读卡），并记录墓碑拦住迟到写入。
+/// 普通删除：只删对话历史，收藏快照保留（界面回退只读卡）；之后迟到写入不会重建该对话。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn history_delete(state: State<'_, AppState>, conv_id: i64) -> Result<(), String> {

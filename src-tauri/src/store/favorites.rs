@@ -13,6 +13,8 @@ fn favorite_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Favorite> {
         conv_title: r.get(3)?,
         content: r.get(4)?,
         created: r.get(5)?,
+        conv_exists: r.get::<_, i64>(6)? != 0,
+        msg_exists: r.get::<_, i64>(7)? != 0,
     })
 }
 
@@ -20,8 +22,10 @@ impl Store {
     /// 收藏列表：按收藏时间倒序；时间相同按 id 倒序，保证顺序稳定。
     pub fn list_favorites(&self) -> rusqlite::Result<Vec<Favorite>> {
         let mut st = self.conn.prepare(
-            "SELECT id, conv_id, msg_id, conv_title, content, created
-             FROM favorites ORDER BY created DESC, id DESC",
+            "SELECT f.id, f.conv_id, f.msg_id, f.conv_title, f.content, f.created,
+                    EXISTS(SELECT 1 FROM conversations c WHERE c.id=f.conv_id),
+                    EXISTS(SELECT 1 FROM messages m WHERE m.id=f.msg_id AND m.conv_id=f.conv_id)
+             FROM favorites f ORDER BY f.created DESC, f.id DESC",
         )?;
         let rows = st.query_map([], favorite_from_row)?;
         rows.collect()
@@ -58,8 +62,10 @@ impl Store {
             params![conv_id, msg_id, conv_title, content, now()],
         )?;
         let favorite = self.conn.query_row(
-            "SELECT id, conv_id, msg_id, conv_title, content, created
-             FROM favorites WHERE conv_id=?1 AND msg_id=?2",
+            "SELECT f.id, f.conv_id, f.msg_id, f.conv_title, f.content, f.created,
+                    EXISTS(SELECT 1 FROM conversations c WHERE c.id=f.conv_id),
+                    EXISTS(SELECT 1 FROM messages m WHERE m.id=f.msg_id AND m.conv_id=f.conv_id)
+             FROM favorites f WHERE f.conv_id=?1 AND f.msg_id=?2",
             params![conv_id, msg_id],
             favorite_from_row,
         )?;
@@ -80,13 +86,7 @@ impl Store {
     pub fn delete_temporary(&self, conv_id: i64) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM favorites WHERE conv_id=?1", params![conv_id])?;
-        let removed = tx.execute("DELETE FROM conversations WHERE id=?1", params![conv_id])?;
-        if removed > 0 {
-            tx.execute(
-                "INSERT OR IGNORE INTO deleted_conversations(id,deleted_at) VALUES(?1,?2)",
-                params![conv_id, now()],
-            )?;
-        }
+        tx.execute("DELETE FROM conversations WHERE id=?1", params![conv_id])?;
         tx.commit()
     }
 }
@@ -122,6 +122,7 @@ mod tests {
         let fav1 = s.add_favorite(conv_id, reply1.msg_id).unwrap().unwrap();
         let fav2 = s.add_favorite(conv_id, reply2.msg_id).unwrap().unwrap();
         assert_ne!(fav1.id, fav2.id);
+        assert!(fav1.conv_exists && fav1.msg_exists);
         assert_eq!(s.list_favorites().unwrap().len(), 2);
         // 重复收藏同一条消息幂等，不新增行
         let again = s.add_favorite(conv_id, reply1.msg_id).unwrap().unwrap();
@@ -143,6 +144,7 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].content, "相同的回答");
         assert_eq!(list[0].conv_title, "同名会话");
+        assert!(!list[0].conv_exists && !list[0].msg_exists);
         assert!(s.add_favorite(conv_id, reply2.msg_id).unwrap().is_none());
         let late = s.append_with_title_ref(Some(conv_id), "assistant", "迟到回答", None, None);
         assert!(late.is_err());
@@ -228,5 +230,37 @@ mod tests {
         let late_b = s.append_with_title_ref(Some(b.conv_id), "assistant", "迟到 B", None, None);
         assert!(late_b.is_err());
         assert!(s.list(10).unwrap().is_empty());
+    }
+
+    /// messages/conversations/favorites 都是 AUTOINCREMENT：删除后 id 不复用，收藏快照不会串到新会话/新回答
+    #[test]
+    fn ids_are_not_reused_after_delete() {
+        let s = Store::from_conn(Connection::open_in_memory().unwrap()).unwrap();
+        let a = s
+            .append_with_title_ref(None, "user", "会话 A", None, None)
+            .unwrap();
+        let a_reply = s
+            .append_with_title_ref(Some(a.conv_id), "assistant", "回答 A", None, None)
+            .unwrap();
+        let old_favorite = s.add_favorite(a.conv_id, a_reply.msg_id).unwrap().unwrap();
+        s.delete(a.conv_id).unwrap();
+        let b = s
+            .append_with_title_ref(None, "user", "会话 B", None, None)
+            .unwrap();
+        let b_reply = s
+            .append_with_title_ref(Some(b.conv_id), "assistant", "回答 B", None, None)
+            .unwrap();
+        assert_ne!(b.conv_id, a.conv_id);
+        assert_ne!(b_reply.msg_id, a_reply.msg_id);
+        let favorites = s.list_favorites().unwrap();
+        assert_eq!(favorites.len(), 1);
+        assert_eq!(
+            (favorites[0].conv_id, favorites[0].msg_id),
+            (a.conv_id, a_reply.msg_id)
+        );
+        assert!(!favorites[0].conv_exists && !favorites[0].msg_exists);
+        s.remove_favorite(a.conv_id, a_reply.msg_id).unwrap();
+        let new_favorite = s.add_favorite(b.conv_id, b_reply.msg_id).unwrap().unwrap();
+        assert!(new_favorite.id > old_favorite.id);
     }
 }
