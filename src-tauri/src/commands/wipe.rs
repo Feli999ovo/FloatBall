@@ -61,7 +61,7 @@ async fn stop_runtime(state: &State<'_, AppState>) -> Result<(), String> {
     state.changes.close_for_wipe();
     crate::applog::close();
 
-    let mut items: Vec<_> = {
+    let items: Vec<_> = {
         let mut chats = state.chats.lock().unwrap();
         chats.drain().collect()
     };

@@ -582,6 +582,9 @@ pub fn run_wipe(
             return report;
         }
     };
+    // 停写后先拿写锁，排空已经开始的写入再读清单和删凭据；一直持有到文件删完。
+    // 锁序只允许 WRITE_LOCK -> KEYRING_LOCK（现有写入都不在持 KEYRING_LOCK 时等 WRITE_LOCK）。
+    let _files = lock_files_for_wipe();
     // 清单先严格校验；损坏或读不了时保持原样，不做任何删除
     let ledger_names = match config_root.as_ref() {
         Some(root) => match read_ledger(root) {
@@ -633,8 +636,7 @@ pub fn run_wipe(
         return report;
     }
 
-    // 凭据已清完，再删文件。拿到写锁后其他写入都不能再落盘；清单在配置前删；任何一项失败都会保留其余项供重试。
-    let _files = lock_files_for_wipe();
+    // 凭据已清完，再删文件；写锁一直持有，其他写入不能再落盘。清单在配置前删；任何一项失败都会保留其余项供重试。
     if let Some(root) = &config_root {
         remove_file_at(
             &crate::config::mcp_ledger_path(root),
@@ -697,7 +699,7 @@ pub fn run_wipe(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     struct FakeSecrets {
         present: Mutex<BTreeSet<String>>,
@@ -870,6 +872,38 @@ mod tests {
         assert!(f.data.join("user-note.txt").exists());
         assert!(f.external.join("keep.txt").exists());
         assert!(!report.failures.iter().any(|s| s.contains("secret-value")));
+    }
+
+    #[test]
+    fn run_wipe_drains_inflight_writes_before_reading_ledger_and_credentials() {
+        let f = fixture();
+        let roots = Roots {
+            config_dir: f.roots.config_dir.clone(),
+            data_dir: f.roots.data_dir.clone(),
+            log_dir: f.roots.log_dir.clone(),
+        };
+        let secrets = Arc::new(FakeSecrets::new(&["mcp-aaaaaaaa", "mcp-bbbbbbbb"], &[]));
+        let s2 = secrets.clone();
+        let dest = f.external.join("trash");
+        let held = lock_files_for_wipe();
+        let (started, waiting) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _ = started.send(());
+            let trash = FakeTrash::new(&dest);
+            run_wipe(&roots, &["mcp-bbbbbbbb".into()], &[], s2.as_ref(), &trash)
+        });
+        waiting.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            secrets.deleted.lock().unwrap().is_empty(),
+            "run_wipe 应在读清单和删凭据前等待已有写入排空"
+        );
+        drop(held);
+        let report = handle.join().unwrap();
+        assert!(report.complete, "{report:?}");
+        let deleted = secrets.deleted.lock().unwrap();
+        assert!(deleted.iter().any(|u| u == "mcp-aaaaaaaa"));
+        assert!(deleted.iter().any(|u| u == "mcp-bbbbbbbb"));
     }
 
     #[test]
