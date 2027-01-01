@@ -271,11 +271,6 @@ async function invoke(name, args = {}) {
       return appendHistory(args);
     case "history_delete":
       return deleteHistory(args);
-    // conversation.js 下一段切到 history_append / history_delete(temporary:true) 前临时兼容；切换后删除。
-    case "history_append_message":
-      return appendHistory(args);
-    case "history_delete_temporary":
-      return deleteHistory({ ...args, temporary: true });
     case "history_clear":
       db.clear();
       favoritesDb.clear();

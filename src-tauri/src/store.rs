@@ -32,7 +32,6 @@ pub struct Msg {
 
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[allow(dead_code)] // 本 PR 只落数据库与命令层，接入 IPC 后移除
 pub struct Favorite {
     pub id: i64,
     pub conv_id: i64,
@@ -200,6 +199,7 @@ impl Store {
 
     /// 追加一条消息，返回对话 id；只在新建对话时使用卡片标题，缺省仍取正文。
     /// task：这条回复所属任务的 id（这一轮改过文件时才传），重启后靠它找回改动清单。
+    #[cfg(test)]
     pub fn append_with_title(
         &self,
         conv_id: Option<i64>,

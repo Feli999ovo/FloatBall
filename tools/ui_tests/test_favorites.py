@@ -128,7 +128,7 @@ async def test_favorite_survives_delete_and_clears_with_history(orb_page):
     await pg.click('#histBtn')
     await pg.wait_for_selector('#histList li:not(.fvh)')
     await pg.locator('#histList li:not(.fvh) .x').click()
-    await pg.wait_for_function("async () => (await __TAURI__.core.invoke('history_list')).length === 0")
+    await pg.wait_for_function("document.querySelector('#histList')?.children.length === 0")
     favs = await _favorite_list(pg)
     check(len(favs) == 1 and favs[0]['msg_id'] == msg_id and not favs[0]['conv_exists'] and not favs[0]['msg_exists'],
           f'普通删除只删历史，收藏快照保留并标记原对话不存在 {favs}')
@@ -154,8 +154,9 @@ async def test_favorite_survives_delete_and_clears_with_history(orb_page):
     await pg.click('#clearHist')
     check('含收藏' in await pg.inner_text('#clearHist'), '全部删除确认文案说明包含收藏')
     await pg.click('#clearHist')
-    await pg.wait_for_function("async () => (await __TAURI__.core.invoke('favorite_list')).length === 0")
-    check(await pg.evaluate("async () => (await __TAURI__.core.invoke('history_list')).length") == 0,
+    await pg.wait_for_function("document.querySelector('#histList')?.children.length === 0")
+    check(await pg.evaluate("async () => (await __TAURI__.core.invoke('favorite_list')).length") == 0
+          and await pg.evaluate("async () => (await __TAURI__.core.invoke('history_list')).length") == 0,
           '确认全部清空后历史和收藏一起清空')
     await pg.locator('#favSeg [data-fv=fav]').click()
     await pg.wait_for_function("document.querySelector('#favSeg [data-fv=fav]')?.getAttribute('aria-selected') === 'true'")

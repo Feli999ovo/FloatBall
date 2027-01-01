@@ -154,7 +154,6 @@ pub fn history_clear(state: State<'_, AppState>) -> Result<(), String> {
 /// 收藏列表（按收藏时间倒序）
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-#[allow(dead_code)] // 本 PR 暂不注册到 lib.rs，接入后移除
 pub fn favorite_list(state: State<'_, AppState>) -> Result<Vec<store::Favorite>, String> {
     with_store(&state, store::Store::list_favorites)
 }
@@ -162,7 +161,6 @@ pub fn favorite_list(state: State<'_, AppState>) -> Result<Vec<store::Favorite>,
 /// 收藏一条已保存的助手回答；按（会话 id + 消息 id）定位，不按标题或正文匹配。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-#[allow(dead_code)] // 本 PR 暂不注册到 lib.rs，接入后移除
 pub fn favorite_add(
     state: State<'_, AppState>,
     conv_id: i64,
@@ -175,7 +173,6 @@ pub fn favorite_add(
 /// 取消收藏；按（会话 id + 消息 id）定位，重复取消不报错。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-#[allow(dead_code)] // 本 PR 暂不注册到 lib.rs，接入后移除
 pub fn favorite_remove(
     state: State<'_, AppState>,
     conv_id: i64,

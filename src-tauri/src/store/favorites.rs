@@ -1,6 +1,5 @@
 //! 收藏：回答快照按（会话 id + 消息 id）唯一保存；普通删对话后快照仍在，
 //! 转临时在同一事务里删该会话历史和收藏，全部清空时一起清掉。
-#![allow(dead_code)] // 本 PR 只落数据库与命令层，接入 IPC 后移除
 
 use super::*;
 use rusqlite::{params, OptionalExtension};

@@ -313,7 +313,9 @@ export function run(
       txt.innerHTML = md(seg);
       answer = { role: "assistant", content: out };
       conv.msgs.push(answer);
-      saved = saveMsg(conv, "assistant", out + "\n\n（已停止）", changes.length ? id : null, null, answer).catch(() => null);
+      saved = saveMsg(conv, "assistant", out + "\n\n（已停止）", changes.length ? id : null, null, answer).catch(
+        () => null,
+      );
     } else txt.textContent = "（已停止）";
     setMeta(el, tools.size ? "" : "已停止", out ? { copy: out } : {});
     receipt();

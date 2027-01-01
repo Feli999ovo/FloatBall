@@ -85,7 +85,7 @@ export function saveMsg(c, role, content, task = null, title = null, msg = null)
   const epoch = c.historyEpoch;
   c.history = enqueueHistory(async () => {
     if (c.tmp || c.detached || epoch !== c.historyEpoch) return null;
-    const appended = await invoke("history_append_message", {
+    const appended = await invoke("history_append", {
       convId: c.id,
       role,
       content,
@@ -153,7 +153,7 @@ export async function setTmp(c, on) {
       const change = enqueueHistory(async () => {
         const oldId = c.id;
         if (oldId != null) {
-          await invoke("history_delete_temporary", { convId: oldId });
+          await invoke("history_delete", { convId: oldId, temporary: true });
           if (mutable.openingHistory?.id === oldId) mutable.openingHistory = null;
           dropFavoritesForConv(oldId);
         }
