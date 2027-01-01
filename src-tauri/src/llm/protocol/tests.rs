@@ -143,6 +143,16 @@ fn kimi_events(raw: &str) -> Vec<ChatEvent> {
     out
 }
 
+fn usage_count(events: &[ChatEvent]) -> usize {
+    let mut n = 0;
+    for ev in events {
+        if let ChatEvent::Usage { .. } = ev {
+            n += 1;
+        }
+    }
+    n
+}
+
 #[test]
 fn kimi_choice_usage_is_the_single_choice_fallback() {
     let raw = concat!(
@@ -233,6 +243,7 @@ fn kimi_duplicate_usage_and_same_tokens_are_recorded_once() {
     let mut p = SseParser::new(&KIMI);
     let mut events = p.feed(raw.as_bytes());
     events.extend(p.flush());
+    assert_eq!(usage_count(&events), 1);
     let mut b = TurnBuilder::default();
     let mut emitted = Vec::new();
     for ev in events {
@@ -240,13 +251,84 @@ fn kimi_duplicate_usage_and_same_tokens_are_recorded_once() {
     }
     let turn = b.finish().unwrap();
     assert_eq!((turn.prompt, turn.completion, turn.tokens), (19, 13, 32));
-    assert_eq!(
-        emitted
-            .iter()
-            .filter(|e| matches!(**e, ChatEvent::Usage { .. }))
-            .count(),
-        1
+    assert_eq!(usage_count(&emitted), 0);
+}
+
+#[test]
+fn kimi_incomplete_top_level_usage_does_not_override_choice() {
+    let choice = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}]}\n";
+    let tops = [
+        "data: {\"choices\":[],\"usage\":{}}\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":99}}\n",
+        "data: {\"choices\":[],\"usage\":{\"completion_tokens\":99}}\n",
+        "data: {\"choices\":[],\"usage\":null}\n",
+    ];
+    for top in tops {
+        for raw in [
+            format!("{choice}{top}data: [DONE]\n"),
+            format!("{top}{choice}data: [DONE]\n"),
+        ] {
+            assert_eq!(
+                kimi_events(&raw),
+                vec![ChatEvent::Usage {
+                    prompt: 19,
+                    completion: 13
+                }],
+                "{raw}"
+            );
+        }
+        let alone = format!("{top}data: [DONE]\n");
+        assert!(kimi_events(&alone).is_empty(), "{alone}");
+    }
+}
+
+#[test]
+fn kimi_split_chunks_with_different_choice_indices_are_not_single_choice() {
+    let chunks = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"甲\"},\"finish_reason\":\"stop\",\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}]}\n",
+        "data: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"乙\"},\"finish_reason\":\"stop\",\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":7}}]}\n"
     );
+    let events = kimi_events(&format!("{chunks}data: [DONE]\n"));
+    assert_eq!(usage_count(&events), 0);
+    let with_top = format!(
+        "{chunks}data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":19,\"completion_tokens\":20}}}}\ndata: [DONE]\n"
+    );
+    assert_eq!(
+        kimi_events(&with_top),
+        vec![
+            ChatEvent::Delta { text: "甲".into() },
+            ChatEvent::Delta { text: "乙".into() },
+            ChatEvent::Usage {
+                prompt: 19,
+                completion: 20
+            },
+        ]
+    );
+}
+
+#[test]
+fn kimi_usage_after_done_is_ignored() {
+    let raw = concat!(
+        "data: {\"choices\":[{\"index\":0,\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}]}\n",
+        "data: [DONE]\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":99,\"completion_tokens\":99}}\n",
+        "data: {\"choices\":[{\"index\":0,\"usage\":{\"prompt_tokens\":88,\"completion_tokens\":88}}]}\n"
+    );
+    let mut p = SseParser::new(&KIMI);
+    let mut events = p.feed(raw.as_bytes());
+    events.extend(p.flush());
+    let trailing =
+        b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":77,\"completion_tokens\":77}}\n";
+    events.extend(p.feed(trailing));
+    events.extend(p.flush());
+    assert_eq!(usage_count(&events), 1);
+    let mut got = None;
+    for ev in &events {
+        if let ChatEvent::Usage { prompt, completion } = ev {
+            got = Some((*prompt, *completion));
+        }
+    }
+    assert_eq!(got, Some((19, 13)));
 }
 
 #[test]

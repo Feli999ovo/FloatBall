@@ -46,16 +46,8 @@ pub const OPENAI_COMPAT: Dialect = Dialect {
 
 /// Kimi：顶层 usage 之外，单选结束块里还有 `choices[0].usage`
 pub const KIMI: Dialect = Dialect {
-    reasoning: &["reasoning_content", "reasoning"],
-    delta: "/choices/0/delta",
-    message: "/choices/0/message",
-    usage: "/usage",
-    prompt_tokens: "prompt_tokens",
-    completion_tokens: "completion_tokens",
-    error: "/error",
-    error_message: "message",
-    stream_usage: true,
     choice_usage: Some("/usage"),
+    ..OPENAI_COMPAT
 };
 
 /// 一家服务商
@@ -150,20 +142,6 @@ pub fn usage_event(v: &Value, d: &Dialect) -> Option<ChatEvent> {
     })
 }
 
-/// choices[0].usage（仅 choices 恰有一项）→ Usage 事件。
-/// 字段不全的对象不算完整用量，忽略；多选时不能拿首项的用量当整轮。
-fn choice_usage_event(v: &Value, d: &Dialect) -> Option<ChatEvent> {
-    let ptr = d.choice_usage?;
-    let choices = v.get("choices").and_then(Value::as_array)?;
-    if choices.len() != 1 {
-        return None;
-    }
-    let u = choices[0].pointer(ptr).filter(|u| u.is_object())?;
-    let prompt = u.get(d.prompt_tokens).and_then(Value::as_u64)?;
-    let completion = u.get(d.completion_tokens).and_then(Value::as_u64)?;
-    Some(ChatEvent::Usage { prompt, completion })
-}
-
 /// delta.tool_calls / message.tool_calls → ToolCall 事件
 pub fn push_tool_calls(v: &Value, out: &mut Vec<ChatEvent>) {
     for (i, c) in v
@@ -198,8 +176,12 @@ pub struct SseParser {
     dialect: &'static Dialect,
     /// 带 choice_usage 的方言（Kimi）先攒着整轮用量，流结束时只发一次
     stream_usage: Option<(u64, u64)>,
-    /// 已经见过顶层 usage；之后不再用 choices[0].usage 覆盖或补充
+    /// 已经见过完整的顶层 usage；之后不再用 choices[0].usage 覆盖或补充
     top_usage_seen: bool,
+    /// 流里第一个 choice 的 index；用来识别分块到达的多选
+    choice_index: Option<u64>,
+    /// 同一流里见过多个 choice（同一块多个或不同 index），不能用单项用量当整轮
+    multi_choice: bool,
 }
 
 impl Default for SseParser {
@@ -216,6 +198,8 @@ impl SseParser {
             dialect,
             stream_usage: None,
             top_usage_seen: false,
+            choice_index: None,
+            multi_choice: false,
         }
     }
 
@@ -250,21 +234,68 @@ impl SseParser {
     }
 
     /// 顶层 usage 优先；只有还没见过顶层 usage 时，才用单选的 choices[0].usage 兜底
-    fn record_stream_usage(&mut self, v: &Value, d: &Dialect, top: Option<ChatEvent>) {
-        if let Some(ChatEvent::Usage { prompt, completion }) = top {
-            self.stream_usage = Some((prompt, completion));
+    fn record_stream_usage(&mut self, v: &Value, d: &Dialect) {
+        if let Some(usage) = Self::strict_top_usage(v, d) {
+            self.stream_usage = Some(usage);
             self.top_usage_seen = true;
             return;
         }
-        if self.top_usage_seen {
+        if self.top_usage_seen || self.multi_choice {
             return;
         }
-        if let Some(ChatEvent::Usage { prompt, completion }) = choice_usage_event(v, d) {
-            self.stream_usage = Some((prompt, completion));
+        if let Some(usage) = Self::choice_usage(v, d) {
+            self.stream_usage = Some(usage);
+        }
+    }
+
+    /// 完整 usage（两个 token 字段都是数字）才有效；Kimi 的顶层和 choice 都不拿 0 补缺字段
+    fn complete_usage(u: &Value, d: &Dialect) -> Option<(u64, u64)> {
+        let u = u.as_object()?;
+        let prompt = u.get(d.prompt_tokens).and_then(Value::as_u64)?;
+        let completion = u.get(d.completion_tokens).and_then(Value::as_u64)?;
+        Some((prompt, completion))
+    }
+
+    /// Kimi 顶层 usage 完整才优先；{} / 缺字段的顶层块不覆盖已拿到的单选用量
+    fn strict_top_usage(v: &Value, d: &Dialect) -> Option<(u64, u64)> {
+        Self::complete_usage(v.pointer(d.usage)?, d)
+    }
+
+    /// choices[0].usage（仅 choices 恰有一项）→ 用量；字段不全忽略
+    fn choice_usage(v: &Value, d: &Dialect) -> Option<(u64, u64)> {
+        let ptr = d.choice_usage?;
+        let choices = v.get("choices").and_then(Value::as_array)?;
+        if choices.len() != 1 {
+            return None;
+        }
+        Self::complete_usage(choices[0].pointer(ptr)?, d)
+    }
+
+    /// 记下流里出现过的 choice index；分块到达的不同 index 也算多选
+    fn observe_choices(&mut self, v: &Value) {
+        let Some(choices) = v.get("choices").and_then(Value::as_array) else {
+            return;
+        };
+        if choices.len() > 1 {
+            self.multi_choice = true;
+        }
+        for c in choices {
+            let idx = c.get("index").and_then(Value::as_u64).unwrap_or(0);
+            match self.choice_index {
+                Some(seen) if seen != idx => self.multi_choice = true,
+                None => self.choice_index = Some(idx),
+                _ => {}
+            }
+        }
+        if self.multi_choice && !self.top_usage_seen {
+            self.stream_usage = None;
         }
     }
 
     fn handle_line(&mut self, line: &str, out: &mut Vec<ChatEvent>) {
+        if self.finished {
+            return;
+        }
         let d = self.dialect;
         let Some(data) = line.strip_prefix("data:") else {
             return;
@@ -309,10 +340,10 @@ impl SseParser {
             }
             push_tool_calls(delta, out);
         }
-        let top_usage = usage_event(&v, d);
         if d.choice_usage.is_some() {
-            self.record_stream_usage(&v, d, top_usage);
-        } else if let Some(u) = top_usage {
+            self.observe_choices(&v);
+            self.record_stream_usage(&v, d);
+        } else if let Some(u) = usage_event(&v, d) {
             out.push(u);
         }
     }
