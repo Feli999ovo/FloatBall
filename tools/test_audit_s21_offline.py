@@ -184,8 +184,9 @@ class S21RecorderOfflineTests(unittest.TestCase):
         text = COMPOSE.read_text(encoding="utf-8")
         self.assertIn("def check_s21", text)
         self.assertIn('elif key == "s21":', text)
-        self.assertIn('if key == "s21" and mk not in side["marks"]', text)
-        self.assertIn('missing[("proto", "win")[j]] if key in ("s21", "s30")', text)
+        self.assertIn('elif key == "s21":', text)
+        self.assertIn('P, pe = check_s21(P, "proto")', text)
+        self.assertIn('Wn, we = check_s21(Wn, "win")', text)
 
 
 if __name__ == "__main__":
