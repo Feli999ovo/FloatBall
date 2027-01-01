@@ -206,6 +206,14 @@ let nextMsg = 1;
 let nextFav = 1;
 let copied = "";
 let failFavorites = false;
+let tmpDeleteFail = null;
+let blocked = null;
+function pause(name) {
+  const started = Promise.withResolvers(),
+    gate = Promise.withResolvers();
+  blocked = { name, started, gate };
+  return { started: started.promise, resume: gate.resolve, fail: () => gate.reject(new Error("模拟失败")) };
+}
 function addConv(title, rows) {
   const id = nextConv++;
   const msgs = rows.map((r) => ({ id: nextMsg++, role: r.role, content: r.content }));
@@ -223,6 +231,12 @@ const conv2 = addConv("会话二", [
 
 async function invoke(name, args = {}) {
   calls.push([name, args]);
+  if (blocked?.name === name) {
+    const b = blocked;
+    blocked = null;
+    b.started.resolve();
+    await b.gate.promise;
+  }
   switch (name) {
     case "js_log":
       return null;
@@ -230,8 +244,26 @@ async function invoke(name, args = {}) {
       return [...db.entries()].map(([id, c]) => ({ id, title: c.title, updated: c.updated, count: c.msgs.length }));
     case "history_load":
       return structuredClone(db.get(args.convId)?.msgs || []);
+    case "history_append_message": {
+      let convId = args.convId;
+      if (convId == null) {
+        convId = nextConv++;
+        db.set(convId, { title: args.title || String(args.content).slice(0, 16), updated: Date.now(), msgs: [] });
+      }
+      const c = db.get(convId);
+      if (!c) throw new Error("这个对话已不存在，不能再写入历史");
+      const msg = { id: nextMsg++, role: args.role, content: args.content };
+      c.msgs.push(msg);
+      c.updated = Date.now();
+      return { conv_id: convId, msg_id: msg.id };
+    }
     case "history_delete":
       db.delete(args.convId);
+      return null;
+    case "history_delete_temporary":
+      if (tmpDeleteFail) throw new Error(tmpDeleteFail);
+      db.delete(args.convId);
+      for (const [key, f] of favoritesDb) if (f.conv_id === args.convId) favoritesDb.delete(key);
       return null;
     case "history_clear":
       db.clear();
@@ -443,8 +475,9 @@ await Promise.resolve();
 await Promise.resolve();
 assert.equal($("#histList").children.length, 1);
 
-// 全部删除清空历史和收藏缓存（文案后续补）
+// 全部删除清空历史和收藏缓存；确认文案说清包含收藏
 await $("#clearHist").onclick();
+assert.match($("#clearHist").textContent, /含收藏/);
 await $("#clearHist").onclick();
 await Promise.resolve();
 await Promise.resolve();
@@ -452,4 +485,50 @@ assert.equal(db.size, 0);
 assert.equal(favoritesDb.size, 0);
 assert.equal(fav.getFavorites().length, 0);
 
-console.log("Favorites snapshot, stable id, switching, highlight, temp disable and read-only fallback passed.");
+// 回答保存后绑定稳定 msg id；转临时同事务清收藏，失败保留 UI/快照
+const convMod = await import("../src/app/conversation.js");
+convMod.newChat();
+const c = S.conv;
+const answer = { role: "assistant", content: "新回答" };
+c.msgs.push(answer);
+const msgId = await convMod.saveMsg(c, "assistant", "新回答", null, "新对话", answer);
+assert.equal(answer.msg_id, msgId);
+assert.ok(c.id != null);
+assert.ok(db.get(c.id).msgs.some((m) => m.id === msgId && m.content === "新回答"));
+favoritesDb.set(`${c.id}:${msgId}`, {
+  id: nextFav++,
+  conv_id: c.id,
+  msg_id: msgId,
+  conv_title: db.get(c.id).title,
+  content: "新回答",
+  created: 9000,
+});
+await fav.loadFavorites();
+assert.equal(fav.getFavorites().length, 1);
+const oldId = c.id;
+tmpDeleteFail = "模拟失败";
+await convMod.setTmp(c, true);
+assert.equal(c.tmp, false);
+assert.equal(c.id, oldId);
+assert.ok(db.has(oldId));
+assert.equal(fav.getFavorites().length, 1);
+assert.match($("#toast").textContent, /模拟失败/);
+tmpDeleteFail = null;
+await convMod.setTmp(c, true);
+assert.equal(c.tmp, true);
+assert.equal(c.id, null);
+assert.equal(db.has(oldId), false);
+assert.equal(favoritesDb.size, 0);
+assert.equal(fav.getFavorites().length, 0);
+
+// 过期历史打开在切换后不能迟到挂回
+const race = addConv("竞态会话", [{ role: "user", content: "竞态问题" }]);
+const read = pause("history_load");
+const opening = hist.openConv({ id: race.id, title: "竞态会话" });
+await read.started;
+convMod.newChat();
+read.resume();
+await opening;
+assert.notEqual(S.conv.id, race.id);
+
+console.log("Favorites snapshot, stable id, switching, highlight, temp disable, read-only fallback and async guards passed.");

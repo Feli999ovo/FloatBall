@@ -606,6 +606,37 @@ body:not(.collapsed) #peek { display: none; }
 #histList .x:hover { color: var(--bad); background: rgba(255, 255, 255, 0.08); }
 #histList .x svg { width: 14px; height: 14px; }
 
+/* 收藏：回答下「复制 · 收藏」操作行、收藏列表、只读卡（照原型 .x-fvr/.x-fvh/.x-fvseg/.x-fvro） */
+.fvr { align-self: flex-start; display: flex; align-items: center; gap: 2px; margin: -8px 0 0 -6px; opacity: 0; transition: opacity 0.16s ease; }
+.m.ai:hover > .fvr, .m.ai:focus-within > .fvr, .m.ai .meta:hover + .fvr, .fvr:hover, .fvr:focus-within, .fvr.on { opacity: 1; }
+.fvr > i { font-style: normal; font-size: 12px; color: rgba(255, 255, 255, 0.4); }
+.fvb { display: inline-flex; align-items: center; gap: 3px; min-height: 24px; padding: 0 6px; border: 0; border-radius: 8px; background: none; color: rgba(255, 255, 255, 0.66); font-size: 12px; line-height: 1.3; cursor: pointer; }
+.fvb:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.fvb:focus-visible { outline: 2px solid rgba(255, 241, 220, 0.8); outline-offset: 1px; }
+.fvb[aria-pressed="true"] { color: #fff1dc; }
+.fvb[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; background: none; }
+.fvb svg { display: block; width: 14px; height: 14px; flex: none; }
+.fvb.fvpop svg { animation: fvpop 0.32s cubic-bezier(0.3, 1.6, 0.6, 1); }
+@keyframes fvpop { 40% { transform: scale(1.5); } }
+.m.ai.fvflash { border-radius: 8px; animation: fvflash 1.4s ease-out; }
+@keyframes fvflash { 0%, 30% { background: rgba(255, 241, 220, 0.16); box-shadow: 0 0 0 6px rgba(255, 241, 220, 0.16); } }
+.fvseg { flex: none; display: flex; justify-content: center; padding: 8px 10px 2px; }
+.fvseg .seg button { gap: 4px; }
+.fvseg .seg svg { width: 14px; height: 14px; flex: none; }
+.fvseg[hidden], #favRo[hidden], #histList[hidden] { display: none; }
+#histList li.fvh { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 2px 6px; }
+#histList li.fvh .t { grid-column: 1 / 3; grid-row: 1; flex: none; white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; color: #fff1dc; font-weight: 400; }
+#histList li.fvh small { grid-column: 1; grid-row: 2; min-width: 0; color: var(--mut); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#histList li.fvh .d { grid-column: 2; grid-row: 2; font-size: 12px; color: var(--mut); }
+#histList li.fvh .x { grid-column: 3; grid-row: 1 / 3; opacity: 1; color: #fff1dc; }
+#histList li.fvh .x:hover { color: var(--bad); }
+.fvro { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; padding: 10px 16px 14px; }
+.fvro small { font-size: 12px; color: var(--mut); }
+.fvro .ma { margin: 0; padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); white-space: pre-wrap; overflow-wrap: anywhere; }
+.fvro .tmpqb { justify-content: flex-start; }
+@media (hover: none) { .fvr { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .fvb.fvpop svg, .m.ai.fvflash { animation: none; } }
+
 #toast { position: fixed; left: 50%; bottom: calc(20px + var(--dead, 0px)); transform: translate(-50%, 10px); max-width: calc(100% - 40px);
   padding: 8px 14px; border-radius: 12px; background: rgba(23, 20, 42, 0.96); border: 1px solid var(--line);
   font-size: 12.5px; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.3s var(--spring); }

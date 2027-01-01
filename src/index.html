@@ -151,8 +151,16 @@
     <div class="x-mlist x-glassy x-pkl" id="hoPkL" role="listbox" hidden></div>
 
     <div class="view" id="vHist" hidden>
-      <div class="vh"><b>历史记录</b><span class="grow"></span><button class="txt danger" id="clearHist">全部删除</button></div>
+      <div class="vh"><b>历史记录</b><span class="grow"></span><button class="txt danger" id="clearHist" title="删除全部对话历史和收藏">全部删除</button></div>
+      <div class="fvseg" id="favSeg"><div class="seg" role="tablist" aria-label="历史筛选">
+        <button type="button" role="tab" aria-selected="true" aria-controls="histList" data-fv="all">全部</button><button type="button" role="tab" aria-selected="false" aria-controls="histList" data-fv="fav"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.27 5.82.85-4.21 4.1.99 5.8L12 16.77 6.8 19.52l.99-5.8L3.58 9.62l5.82-.85z"/></svg><span>收藏</span></button>
+      </div></div>
       <ul id="histList"></ul>
+      <div class="fvro" id="favRo" aria-label="收藏的回答" hidden>
+        <small id="favRoSrc"></small>
+        <p class="ma" id="favRoTxt"></p>
+        <div class="tmpqb"><button type="button" class="x-sb" id="favRoBack">‹ 返回收藏</button><button type="button" class="x-sb" id="favRoCopy">复制</button><button type="button" class="x-sb" id="favRoUn">取消收藏</button></div>
+      </div>
       <p class="muted" id="histEmpty" hidden>还没有对话。</p>
     </div>
 

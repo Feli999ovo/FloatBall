@@ -93,7 +93,7 @@ fn append_history(
                 other => Err(other),
             })
     })?
-        .ok_or_else(|| "这个对话已不存在，不能再写入历史".to_string())?;
+    .ok_or_else(|| "这个对话已不存在，不能再写入历史".to_string())?;
     // 这一轮改过的文件归到这个对话：重启后打开历史对话还能撤回；删掉对话时一起删掉
     if let Some(task) = &task {
         state.changes.link(task, appended.conv_id);

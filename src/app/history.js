@@ -1,4 +1,15 @@
-import { addAiBubble, addUserBubble, Conv, liveById, newChat, scrollEnd, setConvId, showConv } from "./conversation.js";
+import {
+  addAiBubble,
+  addUserBubble,
+  Conv,
+  enqueueHistory,
+  historyWrites,
+  liveById,
+  newChat,
+  scrollEnd,
+  setConvId,
+  showConv,
+} from "./conversation.js";
 import {
   attachFavRow,
   clearFavoritesCache,
@@ -9,11 +20,12 @@ import {
   loadFavorites,
   previewFavoriteText,
   removeFavorite,
+  starSvg,
 } from "./favorites.js";
 import { addSkillAction } from "./handoff.js";
 import { md } from "./markdown.js";
 import { renderChanges, setMeta } from "./receipt.js";
-import { $, invoke, S } from "./state.js";
+import { $, invoke, mutable, S } from "./state.js";
 import { toast } from "./toast.js";
 import { showView } from "./views.js";
 
@@ -28,12 +40,37 @@ export function fmtTime(ms) {
 let historyList = [];
 let favView = false;
 let favRoF = null;
+let listVersion = 0;
 
 function makeEl(tag, cls, text) {
   const el = document.createElement(tag);
   if (cls) el.className = cls;
   if (text != null) el.textContent = text;
   return el;
+}
+
+async function selectFavTab(b) {
+  favView = b.dataset.fv === "fav";
+  favRoF = null;
+  await loadFavorites();
+  renderHistoryView();
+}
+
+function wireFavTabs(tabs) {
+  if (!tabs || tabs._favWired) return;
+  tabs._favWired = true;
+  const buttons = () => [...tabs.querySelectorAll("[data-fv]")];
+  for (const b of buttons()) b.onclick = () => selectFavTab(b);
+  tabs.onkeydown = (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const bs = buttons();
+    if (!bs.length) return;
+    const i = bs.indexOf(document.activeElement);
+    const n = bs[(i + (e.key === "ArrowRight" ? 1 : bs.length - 1)) % bs.length];
+    e.preventDefault();
+    n.focus();
+    selectFavTab(n);
+  };
 }
 
 function ensureFavUi() {
@@ -48,36 +85,24 @@ function ensureFavUi() {
     tabs.setAttribute("aria-label", "历史筛选");
     for (const [key, label] of [
       ["all", "全部"],
-      ["fav", "★ 收藏"],
+      ["fav", "收藏"],
     ]) {
-      const b = makeEl("button", null, label);
+      const b = makeEl("button");
       b.type = "button";
       b.setAttribute("role", "tab");
       b.setAttribute("aria-controls", "histList");
       b.dataset.fv = key;
-      b.onclick = async () => {
-        favView = key === "fav";
-        favRoF = null;
-        await loadFavorites();
-        renderHistoryView();
-      };
+      if (key === "fav") b.append(starSvg(), document.createTextNode(label));
+      else b.textContent = label;
       tabs.appendChild(b);
     }
     seg.appendChild(tabs);
     const list = $("#histList");
     if (list && typeof vHist.insertBefore === "function") vHist.insertBefore(seg, list);
     else vHist.appendChild(seg);
-  } else if (!seg._favWired && typeof seg.querySelectorAll === "function") {
-    seg._favWired = true;
-    for (const b of seg.querySelectorAll("[data-fv]")) {
-      b.onclick = async () => {
-        favView = b.dataset.fv === "fav";
-        favRoF = null;
-        await loadFavorites();
-        renderHistoryView();
-      };
-    }
   }
+  const tabs = (typeof seg.querySelector === "function" && seg.querySelector(".seg")) || seg;
+  wireFavTabs(tabs);
   let ro = $("#favRo");
   if (!ro) {
     ro = makeEl("div", "fvro");
@@ -153,13 +178,7 @@ function renderHistoryList(ul) {
     };
     li.querySelector(".x").onclick = async (e) => {
       e.stopPropagation();
-      await invoke("history_delete", { convId: c.id });
-      const live = liveById.get(c.id);
-      if (live) {
-        setConvId(live, null);
-        if (live === S.conv && !S.busy) newChat();
-      }
-      loadHistory();
+      await removeHistory(c.id);
     };
     ul.appendChild(li);
   }
@@ -171,7 +190,7 @@ function renderFavoritesList(ul, empty) {
   const list = getFavorites();
   if (!list.length) {
     if (empty) {
-      empty.textContent = "还没有收藏。\n回答下面点 ☆ 就能收藏。";
+      empty.textContent = "还没有收藏。\n回答下面点「收藏」就能收藏。";
       empty.hidden = false;
     }
     return;
@@ -185,10 +204,11 @@ function renderFavoritesList(ul, empty) {
     const title = makeEl("span", "t", previewFavoriteText(f.content));
     const src = makeEl("small", null, `来自「${f.conv_title}」`);
     const time = makeEl("span", "d", favWhen(f.created));
-    const un = makeEl("button", "x", "★");
+    const un = makeEl("button", "x");
     un.type = "button";
     un.setAttribute("aria-label", "取消收藏");
     un.title = "取消收藏";
+    un.appendChild(starSvg());
     un.onclick = async (e) => {
       e.stopPropagation();
       if (await removeFavorite(f)) toast("已取消收藏");
@@ -216,7 +236,9 @@ function renderHistoryView() {
   if (seg) {
     if (typeof seg.querySelectorAll === "function") {
       for (const b of seg.querySelectorAll("[data-fv]")) {
-        b.setAttribute("aria-selected", (b.dataset.fv === "fav") === favView);
+        const on = (b.dataset.fv === "fav") === favView;
+        b.setAttribute("aria-selected", on);
+        b.tabIndex = on ? 0 : -1;
       }
     }
     seg.hidden = !!favRoF;
@@ -242,7 +264,27 @@ function renderHistoryView() {
   }
 }
 
+async function removeHistory(id) {
+  try {
+    await enqueueHistory(async () => {
+      await invoke("history_delete", { convId: id });
+      if (mutable.openingHistory?.id === id) mutable.openingHistory = null;
+      const live = liveById.get(id);
+      if (live) {
+        live.detached = true;
+        live.historyEpoch++;
+        setConvId(live, null);
+        if (live === S.conv && !S.busy) newChat();
+      }
+    });
+    await loadHistory();
+  } catch (e) {
+    toast("删除历史失败：" + e);
+  }
+}
+
 export async function loadHistory(opts = {}) {
+  const version = ++listVersion;
   if (!opts.keepView) favView = false;
   favRoF = null;
   ensureFavUi();
@@ -252,8 +294,9 @@ export async function loadHistory(opts = {}) {
   } catch (e) {
     toast(String(e));
   }
-  historyList = Array.isArray(list) ? list : [];
   await loadFavorites();
+  if (version !== listVersion) return;
+  historyList = Array.isArray(list) ? list : [];
   renderHistoryView();
 }
 
@@ -324,14 +367,26 @@ export async function openFavorite(f) {
 }
 
 export async function openConv(c) {
-  let live = liveById.get(c.id);
-  if (live) {
-    showConv(live);
-    showView("chat");
-    return;
+  const request = { id: c.id };
+  mutable.openingHistory = request;
+  await historyWrites;
+  if (mutable.openingHistory !== request) return;
+  let rows;
+  if (!liveById.has(c.id)) {
+    try {
+      rows = await invoke("history_load", { convId: c.id });
+    } catch (e) {
+      if (mutable.openingHistory === request) {
+        mutable.openingHistory = null;
+        toast(String(e));
+      }
+      return;
+    }
+    await historyWrites;
+    if (mutable.openingHistory !== request) return;
   }
-  const rows = await invoke("history_load", { convId: c.id });
-  live = liveById.get(c.id);
+  mutable.openingHistory = null;
+  const live = liveById.get(c.id);
   if (live) {
     showConv(live);
     showView("chat");
@@ -381,19 +436,34 @@ export function initHistory() {
     const b = $("#clearHist");
     if (b.dataset.sure !== "1") {
       b.dataset.sure = "1";
-      b.textContent = "再点一次确认删除";
+      b.textContent = "再点一次确认删除（含收藏）";
       setTimeout(() => {
-        b.dataset.sure = "";
-        b.textContent = "全部删除";
+        if (b.dataset.sure === "1") {
+          b.dataset.sure = "";
+          b.textContent = "全部删除";
+        }
       }, 3000);
       return;
     }
     b.dataset.sure = "";
     b.textContent = "全部删除";
-    await invoke("history_clear");
-    clearFavoritesCache();
-    for (const c of liveById.values()) setConvId(c, null);
-    newChat();
-    loadHistory();
+    try {
+      await enqueueHistory(async () => {
+        await invoke("history_clear");
+        mutable.openingHistory = null;
+        const targets = new Set([...liveById.values(), S.conv]);
+        for (const c of targets) {
+          if (!c || c.tmp) continue;
+          c.detached = true;
+          c.historyEpoch++;
+          setConvId(c, null);
+        }
+        clearFavoritesCache();
+      });
+      newChat();
+      await loadHistory();
+    } catch (e) {
+      toast("清除历史失败：" + e);
+    }
   };
 }

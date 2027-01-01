@@ -209,7 +209,9 @@ impl Store {
         task: Option<&str>,
         title: Option<&str>,
     ) -> rusqlite::Result<i64> {
-        Ok(self.append_with_title_ref(conv_id, role, content, task, title)?.conv_id)
+        Ok(self
+            .append_with_title_ref(conv_id, role, content, task, title)?
+            .conv_id)
     }
 
     /// 追加一条消息并返回对话 id 和这条消息的稳定 id（messages.id）。
@@ -257,7 +259,10 @@ impl Store {
             "UPDATE conversations SET updated=?2 WHERE id=?1",
             params![id, t],
         )?;
-        Ok(Appended { conv_id: id, msg_id })
+        Ok(Appended {
+            conv_id: id,
+            msg_id,
+        })
     }
 
     pub fn list(&self, limit: i64) -> rusqlite::Result<Vec<ConvSummary>> {

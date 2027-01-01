@@ -1,6 +1,7 @@
 import { needOn } from "./agents.js";
 import { msgsEl, needsSetup } from "./appearance.js";
 import { renderAttach, syncShare } from "./attach.js";
+import { dropFavoritesForConv, syncFavRows } from "./favorites.js";
 import { autosize } from "./input.js";
 import { moreBtn, moreDd } from "./peek.js";
 import { closeChange, historyText } from "./receipt.js";
@@ -57,6 +58,7 @@ export function Conv(id, title) {
     queue: [],
     history: Promise.resolve(),
     historyEpoch: 0,
+    detached: false,
   };
 }
 
@@ -67,21 +69,33 @@ export function setConvId(c, id) {
   if (c === S.conv) S.convId = id;
 }
 
-// 每个对话串行写入；转临时成功后，旧队列即使迟到也不能重新创建历史。
+// 历史写入串行化：删除/全清/转临时排在此前已发出的写入之后；转临时或删除成功后，旧队列即使迟到也不能重新创建历史。
+export let historyWrites = Promise.resolve();
+export function enqueueHistory(change) {
+  const result = historyWrites.then(change);
+  historyWrites = result.catch(() => {});
+  return result;
+}
+
 // task：这一轮改过文件时传任务 id，后端把改动清单归到这个对话，重启后打开历史还能撤回。
 // title：第一条已发送消息确定的卡片标题；只有新建历史时才传。
-export function saveMsg(c, role, content, task = null, title = null) {
-  if (c.tmp) return Promise.resolve();
+// msg：把后端返回的稳定消息 id 绑回回答对象，收藏/高亮按它定位。
+export function saveMsg(c, role, content, task = null, title = null, msg = null) {
+  if (c.tmp || c.detached) return Promise.resolve(null);
   const epoch = c.historyEpoch;
-  c.history = c.history
-    .catch(() => {})
-    .then(async () => {
-      if (c.tmp || epoch !== c.historyEpoch) return;
-      setConvId(
-        c,
-        await invoke("history_append", { convId: c.id, role, content, task, title: c.id == null ? title : null }),
-      );
+  c.history = enqueueHistory(async () => {
+    if (c.tmp || c.detached || epoch !== c.historyEpoch) return null;
+    const appended = await invoke("history_append_message", {
+      convId: c.id,
+      role,
+      content,
+      task,
+      title: c.id == null ? title : null,
     });
+    setConvId(c, appended.conv_id);
+    if (msg) msg.msg_id = appended.msg_id;
+    return appended.msg_id;
+  });
   return c.history;
 }
 
@@ -97,6 +111,7 @@ export function syncTmp() {
   execToggle.setAttribute("aria-pressed", !c.plan);
   const ph = c.plan ? PLAN_PH : c.tmp ? TMP_PH : ASK_PH;
   if ([ASK_PH, TMP_PH, PLAN_PH].includes(ask.placeholder) && ask.placeholder !== ph) ask.placeholder = ph;
+  syncFavRows();
 }
 
 export function closeTmp() {
@@ -117,7 +132,9 @@ export function askTmp(on) {
     return;
   }
   tmpTarget = { conv: c, on };
-  $("#tmpQT").textContent = on ? "转为临时对话？之前的消息会从历史里删掉。" : "改回普通对话？这段对话会存进历史记录。";
+  $("#tmpQT").textContent = on
+    ? "转为临时对话？之前的消息和该对话的收藏会一起删掉。"
+    : "改回普通对话？这段对话会存进历史记录。";
   tmpOk.textContent = on ? "转成临时" : "改回普通";
   tmpQ.hidden = false;
   tmpOk.focus({ preventScroll: true });
@@ -133,18 +150,23 @@ export async function setTmp(c, on) {
   if (c === S.conv) syncTmp();
   try {
     if (on) {
-      const change = c.history
-        .catch(() => {})
-        .then(async () => {
-          if (c.id != null) await invoke("history_delete", { convId: c.id });
-          setConvId(c, null);
-          c.tmp = true;
-          c.historyEpoch++;
-        });
+      const change = enqueueHistory(async () => {
+        const oldId = c.id;
+        if (oldId != null) {
+          await invoke("history_delete_temporary", { convId: oldId });
+          if (mutable.openingHistory?.id === oldId) mutable.openingHistory = null;
+          dropFavoritesForConv(oldId);
+        }
+        setConvId(c, null);
+        c.tmp = true;
+        c.historyEpoch++;
+        syncFavRows();
+      });
       c.history = change;
       await change;
     } else {
       c.tmp = false;
+      c.detached = false;
       await Promise.all(
         c.msgs.map((m, i) =>
           saveMsg(
@@ -158,9 +180,11 @@ export async function setTmp(c, on) {
                 ),
             null,
             i === 0 && m.role === "user" ? c.title : null,
+            m,
           ),
         ),
       );
+      syncFavRows();
     }
     if (c === S.conv) {
       syncTmp();
@@ -176,6 +200,7 @@ export async function setTmp(c, on) {
 
 // 把当前对话的气泡收起来，换上 c 的
 export function showConv(c) {
+  mutable.openingHistory = null;
   const o = S.conv;
   if (o === c) return;
   closeTmp();
@@ -205,6 +230,7 @@ export function showConv(c) {
   seen(c);
   syncTmp();
   syncShare();
+  syncFavRows();
   scrollEnd();
 }
 
