@@ -462,6 +462,74 @@ function UiaClick([string]$name) {
   return $false
 }
 
+# s21：对话卡片「⋯」和菜单项「交给终端」只认真实 UI 控件（稳定 AutomationId 或精确无障碍名称），
+# 找不到唯一可点的命中就报未验，不盲点坐标、不回落其它入口。
+function S21More {
+  $hw = D2Window '悬浮球'
+  if ($hw -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($hw)) { return $null }
+  try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+    foreach ($probe in @(
+        @{ how = 'AutomationId=moreBtn'; cond = (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'moreBtn')) },
+        @{ how = 'Name=更多：钉住、临时对话、交给终端、存为技能'; cond = (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '更多：钉住、临时对话、交给终端、存为技能')) })) {
+      $hit = $null
+      foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $probe.cond)) {
+        if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) { continue }
+        $pt = New-Object System.Windows.Point
+        if (-not $el.TryGetClickablePoint([ref]$pt)) { continue }
+        $x = [int]$pt.X; $y = [int]$pt.Y
+        if ([Audit.W]::RootAt($x, $y) -ne $hw) { continue }
+        if ($hit) { return $null }
+        $hit = @{ x = $x; y = $y; hwnd = $hw; how = $probe.how; name = $el.Current.Name }
+      }
+      if ($hit) { return $hit }
+    }
+  } catch [System.Windows.Automation.ElementNotAvailableException] { }
+  return $null
+}
+function S21MenuItem {
+  $hw = D2Window '悬浮球'
+  if ($hw -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($hw)) { return $null }
+  try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+    $type = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)
+    $names = @('交给终端', '交给终端：把要写代码的活交给终端里的编程工具')
+    $conditions = @(foreach ($name in $names) { New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name) })
+    $nameCond = if ($conditions.Count -eq 1) { $conditions[0] } else { [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions) }
+    $cond = [System.Windows.Automation.AndCondition]::new($type, $nameCond)
+    $found = $null
+    foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
+      if ($el.Current.IsOffscreen -or -not $el.Current.IsEnabled) { continue }
+      $pt = New-Object System.Windows.Point
+      if (-not $el.TryGetClickablePoint([ref]$pt)) { continue }
+      $x = [int]$pt.X; $y = [int]$pt.Y
+      if ([Audit.W]::RootAt($x, $y) -ne $hw) { continue }
+      if ($found) { return $null }
+      $found = @{ x = $x; y = $y; hwnd = $hw; name = $el.Current.Name }
+    }
+    return $found
+  } catch [System.Windows.Automation.ElementNotAvailableException] { return $null }
+}
+function S21Panel {
+  $hw = D2Window '悬浮球'
+  if ($hw -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($hw)) { return $null }
+  try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+    foreach ($id in 'vHo', 'hoCancel') {
+      $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+      $el = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+      if ($el -and -not $el.Current.IsOffscreen) {
+        $r = $el.Current.BoundingRectangle
+        if (-not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1) { return @{ hwnd = $hw; how = "AutomationId=$id"; name = $el.Current.Name } }
+      }
+    }
+  } catch [System.Windows.Automation.ElementNotAvailableException] { }
+  return $null
+}
+
 # s29：PidAt 只能确认进程，不能从窗口顶推标题位置（生成中还多放开了 80px）。
 # 按 (922,370) 上方的短卡片找真实图标；两次按下前都重新核对，但绝不追着移动后的按钮点。
 function MorePoint {
@@ -1146,7 +1214,15 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   # 照原型 Alt+Space 唤起只开胶囊（空对话不出卡），所以用「新对话」快捷键 Alt+N 打开卡片（原型这里点的也是开对话卡片的按钮 #chatBtn）
   Scene 's21_交给终端' '对话卡片「⋯」→ 交给终端' 'wide' 25 3000 {
     TypeText '%n'; Start-Sleep -Milliseconds 1200
-    if (UiaClick '更多：钉住、临时对话、交给终端') { Start-Sleep -Milliseconds 400; M 'enter'; [void](UiaClick '交给终端') } else { Note 's21' '没找到「⋯」按钮' }
+    $more = D2Wait { S21More } '未验 s21：主窗内未找到唯一可点的「⋯」按钮（AutomationId=moreBtn 或精确可访问名称）' 3000
+    Note 's21' "「⋯」定位 $($more.how)，中心 ($($more.x),$($more.y))"
+    Click $more.x $more.y
+    $item = D2Wait { S21MenuItem } '未验 s21：点「⋯」后菜单里未找到唯一可点的「交给终端」菜单项' 2500
+    M 'enter'
+    D2Click $item
+    $panel = D2Wait { S21Panel } '未验 s21：点击「交给终端」后未打开面板' 3000
+    M 'panel'
+    Note 's21' "已打开交给终端面板（$($panel.how)），未点击「打开终端」"
   }
   Shot 's21_交给终端'
   Esc; Start-Sleep -Milliseconds 700; Esc; Start-Sleep -Milliseconds 500; Ensure-Collapsed

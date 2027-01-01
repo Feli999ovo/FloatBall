@@ -98,6 +98,31 @@ def check_d2(side, key, platform):
     return side, ""
 
 
+def check_s21(side, platform):
+    """s21 必须真的点到「⋯」并打开交给终端面板；缺标记时明确未验，不回落 start。"""
+    if side is None or not side["ts"]:
+        return None, "未验：这一边没有可用录帧"
+    try:
+        with open(os.path.join(side["dir"], "meta.json"), encoding="utf-8-sig") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None, "未验：缺少有效的 meta.json"
+    if not isinstance(meta, dict) or meta.get("error"):
+        return None, "未验：录制动作失败，详情见 meta.json / 日志"
+    ts, marks = side["ts"], side["marks"]
+    if ts != sorted(ts) or meta.get("frames") != len(ts) or not all(os.path.isfile(fpath(side["dir"], i)) for i in range(len(ts))):
+        return None, "未验：录帧索引或帧文件不完整"
+    required = ["enter"] + (["panel"] if platform == "win" else [])
+    missing = [m for m in required if m not in marks]
+    if missing:
+        return None, "未验：缺少动作标记 " + ", ".join(missing)
+    if not ts[0] <= marks["enter"] <= ts[-1] or (platform == "win" and not marks["enter"] <= marks["panel"] <= ts[-1]):
+        return None, "未验：动作标记顺序或帧覆盖不完整"
+    if marks["enter"] + max(off for _, off in KEYS["s21"]) > ts[-1]:
+        return None, "未验：enter 后关键帧超出录制范围"
+    return side, ""
+
+
 def frame_at(side, ms):
     """时刻 ms（相对录制开始）那一刻的帧：时间戳 ≤ ms 的最后一帧"""
     ts = side["ts"]; i = max(0, bisect.bisect_right(ts, ms) - 1)
@@ -135,6 +160,8 @@ def main():
     raw_only = [o.strip() for o in os.environ.get("AUDIT_ONLY", "").split(",") if o.strip()]
     only = normalize_only(raw_only)
     ids = s32_ids(ids, raw_only)
+    if "s21" in only and "s21_交给终端" not in ids:
+        ids.append("s21_交给终端")   # 两侧都缺帧也列出未验
     for sid in ids:
         key = sid.split("_")[0]
         if only and key not in only:
@@ -157,6 +184,15 @@ def main():
             for sk, msg in missing.items():
                 if msg:
                     print("未验", sid, sk, msg)
+        elif key == "s21":
+            # s21 必须真的点到「⋯」→「交给终端」；缺 enter/panel 时明确未验，不回落 start。
+            ref = next((side for side in (P, Wn) if side and side["ts"]), None)
+            P, pe = check_s21(P, "proto")
+            Wn, we = check_s21(Wn, "win")
+            missing = {"proto": pe, "win": we}
+            for sk, msg in missing.items():
+                if msg:
+                    print(sid, sk, msg)
         else:
             ref, missing = P or Wn, {sk: MISSING[sk].get(key, "这一边没录到") for sk in MISSING}
             if ref is None:
@@ -188,6 +224,9 @@ def main():
                 if key == "s29" and mk not in side["marks"]:
                     sheet.paste(placeholder(cw, ch, f"缺少动作：{mk}", Fs), (x, y))
                     continue
+                if key == "s21" and mk not in side["marks"]:
+                    sheet.paste(placeholder(cw, ch, f"未验：缺少动作 {mk}", Fs), (x, y))
+                    continue
                 im, _ = frame_at(side, at(side, mk, off))
                 sheet.paste(im.resize((cw, ch), Image.Resampling.LANCZOS), (x, y))
                 miss = "" if mk in side["marks"] else "?"
@@ -197,7 +236,7 @@ def main():
                     hit = next((m[len(prefix):] for m in side["marks"] if m.startswith(prefix)), "未记录落点")
                     d.text((x + 2, y + ch + 20), hit[:32], font=Fs, fill=(255, 241, 220))
         sheet.save(os.path.join(out, f"cmp_{sid}.png"))
-        if key in D2 and not (P or Wn):
+        if (key in D2 or key == "s21") and not (P or Wn):
             continue
         if os.environ.get("AUDIT_NOVIDEO"):
             print("ok", sid); continue
@@ -211,7 +250,7 @@ def main():
             fr = Image.new("RGB", (w * 2 + 10, h + 30), (24, 22, 34)); dd = ImageDraw.Draw(fr)
             for j, (name, side, t0) in enumerate([("原型", P, t0p), ("Windows 真机", Wn, t0w)]):
                 if side is None:
-                    msg = missing[("proto", "win")[j]] if key == "s30" else "没有"
+                    msg = missing[("proto", "win")[j]] if key in ("s21", "s30") else "没有"
                     fr.paste(placeholder(w, h, msg, Fs), (j * (w + 10), 30))
                 else:
                     fr.paste(frame_at(side, t0 + i)[0], (j * (w + 10), 30))
