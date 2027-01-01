@@ -136,7 +136,7 @@ struct Inner {
     next_gen: u64,
     closing: bool,
     connects: Vec<JoinHandle<()>>,
-    test_cts: Vec<CancellationToken>,
+    tests: Vec<JoinHandle<()>>,
     shutdown_failed: bool,
 }
 
@@ -279,21 +279,16 @@ impl Manager {
         self.changed();
     }
 
-    fn track_connect(&self, handle: JoinHandle<()>) {
-        let mut g = self.inner.lock().unwrap();
-        g.connects.retain(|h| !h.is_finished());
-        if g.closing {
-            handle.abort();
-        } else {
-            g.connects.push(handle);
-        }
-    }
-
     fn spawn_connect_now(self: &Arc<Self>, name: &str, gen: u64) {
         let m = self.clone();
         let name = name.to_string();
+        let mut g = self.inner.lock().unwrap();
+        if g.closing {
+            return;
+        }
+        g.connects.retain(|h| !h.is_finished());
         let handle = tokio::spawn(async move { m.connect(&name, gen).await });
-        self.track_connect(handle);
+        g.connects.push(handle);
     }
 
     /// 重新连一个服务器，重连次数清零（点了「测试连接」且成功后）
@@ -419,11 +414,16 @@ impl Manager {
     fn spawn_connect(self: &Arc<Self>, name: &str, gen: u64, wait: Duration) {
         let m = self.clone();
         let name = name.to_string();
+        let mut g = self.inner.lock().unwrap();
+        if g.closing {
+            return;
+        }
+        g.connects.retain(|h| !h.is_finished());
         let handle = tokio::spawn(async move {
             tokio::time::sleep(wait).await;
             m.connect(&name, gen).await
         });
-        self.track_connect(handle);
+        g.connects.push(handle);
     }
 
     fn slot_cfg(&self, name: &str, gen: u64) -> Option<McpServer> {
@@ -572,39 +572,47 @@ impl Manager {
         }
     }
 
-    /// 测试连接：临时连一次，列出工具后断开。返回能用的工具数
+    /// 测试连接：临时连一次，列出工具后断开。返回能用的工具数。
+    /// 放到受追踪的任务里，清除数据时 abort 并等待，不能在子进程还在时声称已停。
     pub async fn test(&self, cfg: &McpServer) -> Result<usize, String> {
         let hook = Hook {
             mgr: Weak::new(),
             name: cfg.name.clone(),
             gen: 0,
         };
-        let ct = CancellationToken::new();
-        {
-            let mut g = self.inner.lock().unwrap();
-            if g.closing {
-                return Err("正在清除全部数据和密钥".into());
-            }
-            g.test_cts.push(ct.clone());
+        let cfg = cfg.clone();
+        let timeouts = self.timeouts;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut g = self.inner.lock().unwrap();
+        if g.closing {
+            return Err("正在清除全部数据和密钥".into());
         }
-        let r = tokio::time::timeout(self.timeouts.connect, async {
-            let svc = open(cfg, hook, ct.clone()).await?;
-            let tools = list(cfg, svc.peer()).await;
-            let _ = svc.cancel().await;
-            tools
-        })
-        .await;
-        ct.cancel();
+        g.tests.retain(|h| !h.is_finished());
+        let handle = tokio::spawn(async move {
+            let ct = CancellationToken::new();
+            let r = tokio::time::timeout(timeouts.connect, async {
+                let svc = open(&cfg, hook, ct.clone()).await?;
+                let tools = list(&cfg, svc.peer()).await;
+                let _ = svc.cancel().await;
+                tools
+            })
+            .await;
+            ct.cancel();
+            let _ = tx.send(r);
+        });
+        g.tests.push(handle);
+        drop(g);
+        let r = rx.await.map_err(|_| "正在清除全部数据和密钥".to_string())?;
         self.inner
             .lock()
             .unwrap()
-            .test_cts
-            .retain(|c| !c.is_cancelled());
+            .tests
+            .retain(|h| !h.is_finished());
         match r {
             Ok(r) => r.map(|t| t.len()),
             Err(_) => Err(format!(
                 "{} 秒内没有连上",
-                self.timeouts.connect.as_secs().max(1)
+                timeouts.connect.as_secs().max(1)
             )),
         }
     }
@@ -612,7 +620,7 @@ impl Manager {
     /// 程序退出或清除数据：断开所有连接，取消正在握手/测试的连接，结束子进程（最多等 within）。
     /// 返回是否全部收尾完成；超时后标记失败，后续调用也返回 false，避免没停干净就删数据。
     pub async fn shutdown(&self, within: Duration) -> bool {
-        let (lives, connects, tests): (Vec<Live>, Vec<JoinHandle<()>>, Vec<CancellationToken>) = {
+        let (lives, connects, tests): (Vec<Live>, Vec<JoinHandle<()>>, Vec<JoinHandle<()>>) = {
             let mut g = self.inner.lock().unwrap();
             if g.shutdown_failed {
                 return false;
@@ -624,23 +632,25 @@ impl Manager {
             }
             let lives = g.slots.iter_mut().filter_map(|s| s.live.take()).collect();
             let connects = std::mem::take(&mut g.connects);
-            let tests = std::mem::take(&mut g.test_cts);
+            let tests = std::mem::take(&mut g.tests);
             (lives, connects, tests)
         };
         for l in &lives {
             l.ct.cancel();
             l.watcher.abort();
         }
-        for ct in &tests {
-            ct.cancel();
-        }
         for handle in &connects {
+            handle.abort();
+        }
+        for handle in &tests {
             handle.abort();
         }
         let watchers = futures_util::future::join_all(lives.into_iter().map(|l| l.watcher));
         let tasks = futures_util::future::join_all(connects);
+        let test_tasks = futures_util::future::join_all(tests);
         let all = async {
             let _ = futures_util::future::join(watchers, tasks).await;
+            let _ = test_tasks.await;
         };
         let ok = tokio::time::timeout(within, all).await.is_ok();
         if !ok {

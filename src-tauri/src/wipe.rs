@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// 应用自己的 bundle id（macOS 缓存和 WebKit 目录名）
-pub const APP_ID: &str = "com.floatball.desktop";
 /// 二次确认口令的有效期
 pub const CONFIRM_TTL: Duration = Duration::from_secs(120);
 
@@ -23,6 +21,8 @@ static WIPING: AtomicBool = AtomicBool::new(false);
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 /// 等主 WebView 清完 localStorage 的确认
 static LOCAL_CLEAR: Mutex<Option<(String, bool)>> = Mutex::new(None);
+/// 本次进程已经确认清掉并关掉主 WebView，重试时不用再找主窗口
+static LOCAL_CLEARED: AtomicBool = AtomicBool::new(false);
 
 /// 是否已经进入清除流程（停写保护，成功后进程退出；失败后保持停写，允许重试）
 pub(crate) fn is_wiping() -> bool {
@@ -35,9 +35,7 @@ pub(crate) fn block_writes() {
 
 /// 写应用数据前先拿锁，再检查停写；清除进入文件阶段后不会再有任何写回
 pub(crate) fn lock_writes() -> Result<MutexGuard<'static, ()>, String> {
-    let guard = WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if is_wiping() {
         return Err("正在清除全部数据和密钥".into());
     }
@@ -76,6 +74,14 @@ pub(crate) fn local_ack_done(token: &str) -> bool {
 
 pub(crate) fn local_ack_clear() {
     *LOCAL_CLEAR.lock().unwrap() = None;
+}
+
+pub(crate) fn local_cleared() -> bool {
+    LOCAL_CLEARED.load(Ordering::SeqCst)
+}
+
+pub(crate) fn mark_local_cleared() {
+    LOCAL_CLEARED.store(true, Ordering::SeqCst);
 }
 
 /// 设置窗口的二次确认：prepare 发一次性口令，begin 校验后进入执行态
@@ -157,7 +163,6 @@ pub struct Roots {
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
     pub log_dir: PathBuf,
-    pub cache_dirs: Vec<PathBuf>,
 }
 
 pub trait SecretStore {
@@ -240,9 +245,8 @@ mod platform {
     use super::*;
 
     pub fn trash(path: &Path) -> Result<(), String> {
-        let home = PathBuf::from(
-            std::env::var_os("HOME").ok_or_else(|| "找不到用户目录".to_string())?,
-        );
+        let home =
+            PathBuf::from(std::env::var_os("HOME").ok_or_else(|| "找不到用户目录".to_string())?);
         let hm = fs::symlink_metadata(&home).map_err(|_| "系统回收站不可用".to_string())?;
         if is_link_or_reparse(&hm) || !hm.is_dir() {
             return Err("系统回收站不可用".into());
@@ -321,8 +325,7 @@ fn validate_root(root: &Path, forbidden: &[PathBuf]) -> Result<Option<PathBuf>, 
     if !meta.is_dir() {
         return Err("应用目录不是文件夹".into());
     }
-    let real = crate::agent::guard::canon(root)
-        .map_err(|_| "无法解析应用目录".to_string())?;
+    let real = crate::agent::guard::canon(root).map_err(|_| "无法解析应用目录".to_string())?;
     if !real.components().any(|c| matches!(c, Component::Normal(_))) || real.parent().is_none() {
         return Err("拒绝清理根目录".into());
     }
@@ -331,27 +334,6 @@ fn validate_root(root: &Path, forbidden: &[PathBuf]) -> Result<Option<PathBuf>, 
         .any(|f| crate::agent::guard::within(f, &real))
     {
         return Err("拒绝清理受保护目录".into());
-    }
-    Ok(Some(real))
-}
-
-fn validate_cache_root(
-    cache: &Path,
-    mandatory: &[&Path],
-    forbidden: &[PathBuf],
-) -> Result<Option<PathBuf>, String> {
-    let Some(real) = validate_root(cache, forbidden)? else {
-        return Ok(None);
-    };
-    if real.file_name().and_then(|n| n.to_str()) != Some(APP_ID) {
-        return Err("身份不确定".into());
-    }
-    if mandatory.iter().copied().any(|root| {
-        same_path(root, &real)
-            || crate::agent::guard::within(root, &real)
-            || crate::agent::guard::within(&real, root)
-    }) {
-        return Err("与应用数据目录重叠".into());
     }
     Ok(Some(real))
 }
@@ -414,7 +396,9 @@ fn remove_file_at(path: &Path, label: &str, report: &mut WipeReport) {
                 return;
             }
             if !meta.is_file() {
-                report.failures.push(format!("{label} 不是普通文件，未删除"));
+                report
+                    .failures
+                    .push(format!("{label} 不是普通文件，未删除"));
                 return;
             }
             match fs::remove_file(path) {
@@ -454,16 +438,6 @@ fn remove_tree_mandatory(path: &Path, label: &str, report: &mut WipeReport) {
     }
 }
 
-fn remove_tree_cache(path: &Path, label: &str, report: &mut WipeReport) {
-    match delete_tree_safe(path) {
-        Ok(n) => report.deleted += n,
-        Err(TreeErr::Link) => report
-            .residual
-            .push(format!("{label} 含链接或重解析点，未清理")),
-        Err(TreeErr::Io) => report.residual.push(format!("{label} 未完全清理")),
-    }
-}
-
 fn trash_children(dir: &Path, label: &str, trash: &dyn TrashMover, report: &mut WipeReport) {
     let meta = match fs::symlink_metadata(dir) {
         Ok(m) => m,
@@ -474,7 +448,9 @@ fn trash_children(dir: &Path, label: &str, trash: &dyn TrashMover, report: &mut 
         }
     };
     if is_link_or_reparse(&meta) || !meta.is_dir() {
-        report.failures.push(format!("{label} 不是普通文件夹，未处理"));
+        report
+            .failures
+            .push(format!("{label} 不是普通文件夹，未处理"));
         return;
     }
     let rd = match fs::read_dir(dir) {
@@ -496,7 +472,9 @@ fn trash_children(dir: &Path, label: &str, trash: &dyn TrashMover, report: &mut 
         };
         let path = entry.path();
         if tree_has_link(&path) {
-            report.failures.push(format!("{label} 中有链接或重解析点，未处理"));
+            report
+                .failures
+                .push(format!("{label} 中有链接或重解析点，未处理"));
             failed = true;
             continue;
         }
@@ -509,7 +487,9 @@ fn trash_children(dir: &Path, label: &str, trash: &dyn TrashMover, report: &mut 
                 }
             },
             Err(_) => {
-                report.failures.push(format!("{label} 中有文件未能移到系统回收站"));
+                report
+                    .failures
+                    .push(format!("{label} 中有文件未能移到系统回收站"));
                 failed = true;
             }
         }
@@ -569,36 +549,6 @@ fn delete_config_backups(root: &Path, report: &mut WipeReport) {
     }
 }
 
-fn clean_cache_root(root: &Path, report: &mut WipeReport) {
-    let rd = match fs::read_dir(root) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(_) => {
-            report.residual.push("界面缓存未清理".into());
-            return;
-        }
-    };
-    let mut failed = false;
-    for entry in rd {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => {
-                failed = true;
-                continue;
-            }
-        };
-        match delete_tree_safe(&entry.path()) {
-            Ok(n) => report.deleted += n,
-            Err(TreeErr::Link | TreeErr::Io) => failed = true,
-        }
-    }
-    if failed {
-        report.residual.push("界面缓存未完全清理".into());
-    } else if fs::read_dir(root).is_ok_and(|mut rd| rd.next().is_none()) {
-        let _ = fs::remove_dir(root);
-    }
-}
-
 /// 执行清除。任何前置检查或凭据删除失败时不删除文件，保留配置和清单供重试。
 pub fn run_wipe(
     roots: &Roots,
@@ -631,29 +581,14 @@ pub fn run_wipe(
             return report;
         }
     };
-    let mandatory = [
-        config_root.as_deref(),
-        data_root.as_deref(),
-        log_root.as_deref(),
-    ];
-    let mandatory: Vec<&Path> = mandatory.into_iter().flatten().collect();
-    let mut cache_roots: Vec<PathBuf> = vec![];
-    for cache in &roots.cache_dirs {
-        match validate_cache_root(cache, &mandatory, &forbidden) {
-            Ok(Some(real)) => cache_roots.push(real),
-            Ok(None) => {}
-            Err(e) => report.residual.push(format!("界面缓存未清理：{e}")),
-        }
-    }
-
     // 清单先严格校验；损坏或读不了时保持原样，不做任何删除
     let ledger_names = match config_root.as_ref() {
         Some(root) => match read_ledger(root) {
             Ok(v) => v,
             Err(_) => {
-                report.failures.push(
-                    "MCP 密钥清单读取失败或格式异常，已保留且未删除其他数据".into(),
-                );
+                report
+                    .failures
+                    .push("MCP 密钥清单读取失败或格式异常，已保留且未删除其他数据".into());
                 return report;
             }
         },
@@ -711,7 +646,11 @@ pub fn run_wipe(
             &mut report,
         );
         remove_file_at(&root.join("config.json"), "设置文件", &mut report);
-        remove_file_at(&root.join("config.json.tmp"), "设置文件临时文件", &mut report);
+        remove_file_at(
+            &root.join("config.json.tmp"),
+            "设置文件临时文件",
+            &mut report,
+        );
         remove_file_at(
             &root.join("shortcut-defaults-notified"),
             "快捷键提示记录",
@@ -739,14 +678,15 @@ pub fn run_wipe(
         trash_children(&root.join("改动备份"), "改动备份", trash, &mut report);
         remove_tree_mandatory(&root.join("技能文件"), "技能文件", &mut report);
         remove_tree_mandatory(&root.join("handoff"), "交接说明副本", &mut report);
-        remove_tree_cache(&root.join("EBWebView"), "界面缓存", &mut report);
     }
     if let Some(root) = &log_root {
         remove_file_at(&root.join("floatball.log"), "日志", &mut report);
     }
-    for root in &cache_roots {
-        clean_cache_root(root, &mut report);
-    }
+    // 运行中的 WebView 配置和界面缓存（Windows 的 EBWebView、macOS 的 WebKit/HTTPStorages/Caches）
+    // 属于活跃 profile，绝不在运行中实删或部分删；保留并明确报告残留，不能声称全部清空。
+    report
+        .residual
+        .push("WebView 本地配置和界面缓存保留，未在运行中删除".into());
 
     report.complete = report.failures.is_empty();
     report
@@ -827,7 +767,6 @@ mod tests {
         cfg: PathBuf,
         data: PathBuf,
         log: PathBuf,
-        cache: PathBuf,
         external: PathBuf,
     }
 
@@ -837,9 +776,8 @@ mod tests {
         let cfg = base.join("cfg");
         let data = base.join("data");
         let log = base.join("log");
-        let cache = base.join(APP_ID);
         let external = base.join("external");
-        for d in [&cfg, &data, &log, &cache, &external] {
+        for d in [&cfg, &data, &log, &external] {
             fs::create_dir_all(d).unwrap();
         }
         fs::write(cfg.join("config.json"), "{}").unwrap();
@@ -863,7 +801,6 @@ mod tests {
         fs::create_dir_all(data.join("EBWebView")).unwrap();
         fs::write(data.join("EBWebView").join("cache.bin"), "cache").unwrap();
         fs::write(log.join("floatball.log"), "log").unwrap();
-        fs::write(cache.join("web.bin"), "cache").unwrap();
         fs::write(external.join("keep.txt"), "keep").unwrap();
         Fixture {
             _tmp: tmp,
@@ -871,18 +808,22 @@ mod tests {
                 config_dir: cfg.clone(),
                 data_dir: data.clone(),
                 log_dir: log.clone(),
-                cache_dirs: vec![cache.clone()],
             },
             cfg,
             data,
             log,
-            cache,
             external,
         }
     }
 
     fn wipe_fixture(f: &Fixture, secrets: &FakeSecrets, trash: &FakeTrash) -> WipeReport {
-        run_wipe(&f.roots, &["keyring:mcp-bbbbbbbb".into()], &[], secrets, trash)
+        run_wipe(
+            &f.roots,
+            &["keyring:mcp-bbbbbbbb".into()],
+            &[],
+            secrets,
+            trash,
+        )
     }
 
     #[test]
@@ -892,7 +833,9 @@ mod tests {
         let token = gate.prepare_at(now).unwrap();
         assert!(gate.begin_at(now, "wrong").is_err());
         let token2 = gate.prepare_at(now).unwrap();
-        assert!(gate.begin_at(now + CONFIRM_TTL + Duration::from_secs(1), &token2).is_err());
+        assert!(gate
+            .begin_at(now + CONFIRM_TTL + Duration::from_secs(1), &token2)
+            .is_err());
         let token3 = gate.prepare_at(now).unwrap();
         assert!(gate.begin_at(now, &token3).is_ok());
         assert!(gate.prepare_at(now).is_err());
@@ -912,7 +855,7 @@ mod tests {
         let trash = FakeTrash::new(&f.external.join("trash"));
         let report = wipe_fixture(&f, &secrets, &trash);
         assert!(report.complete, "{report:?}");
-        assert!(report.residual.is_empty(), "{report:?}");
+        assert!(report.residual.iter().any(|s| s.contains("WebView")));
         assert!(secrets.remaining().is_empty(), "{:?}", secrets.remaining());
         assert_eq!(trash.moved.lock().unwrap().len(), 2);
         assert!(f.external.join("trash").join("lost.txt").exists());
@@ -920,9 +863,8 @@ mod tests {
         assert!(!f.cfg.join("config.json").exists());
         assert!(!f.cfg.join("mcp-secrets.txt").exists());
         assert!(!f.data.join("history.db").exists());
-        assert!(!f.data.join("EBWebView").exists());
+        assert!(f.data.join("EBWebView").join("cache.bin").exists());
         assert!(!f.log.join("floatball.log").exists());
-        assert!(!f.cache.join("web.bin").exists());
         // 不在白名单里的文件、外部文件、回收站里的原文件不能丢
         assert!(f.data.join("user-note.txt").exists());
         assert!(f.external.join("keep.txt").exists());
@@ -1008,7 +950,6 @@ mod tests {
                 config_dir: f.cfg.clone(),
                 data_dir: link,
                 log_dir: f.log.clone(),
-                cache_dirs: vec![],
             };
             let report = run_wipe(&roots, &[], &[], &secrets, &trash);
             assert!(!report.complete);
@@ -1017,24 +958,19 @@ mod tests {
     }
 
     #[test]
-    fn cache_failure_is_reported_as_residual_not_blocking() {
-        #[cfg(not(unix))]
-        {
-            return;
-        }
-        #[cfg(unix)]
-        {
-            let f = fixture();
-            let secrets = FakeSecrets::new(&["api_key"], &[]);
-            let trash = FakeTrash::new(&f.external.join("trash"));
-            // 把界面缓存目录变成链接，模拟无法安全清理
-            fs::remove_dir_all(&f.cache).unwrap();
-            std::os::unix::fs::symlink(&f.external, &f.cache).unwrap();
-            let report = wipe_fixture(&f, &secrets, &trash);
-            assert!(report.complete, "{report:?}");
-            assert!(report.residual.iter().any(|s| s.contains("缓存")));
-            assert!(f.external.join("keep.txt").exists());
-        }
+    fn live_webview_profile_is_preserved_and_reported_as_residual() {
+        let f = fixture();
+        let secrets = FakeSecrets::new(&["api_key"], &[]);
+        let trash = FakeTrash::new(&f.external.join("trash"));
+        let report = wipe_fixture(&f, &secrets, &trash);
+        assert!(report.complete, "{report:?}");
+        assert!(report
+            .residual
+            .iter()
+            .any(|s| s.contains("WebView 本地配置和界面缓存保留")));
+        assert!(f.data.join("EBWebView").join("cache.bin").exists());
+        assert!(!f.data.join("history.db").exists());
+        assert!(f.external.join("keep.txt").exists());
     }
 
     #[test]
@@ -1069,56 +1005,6 @@ mod tests {
         assert!(local_ack_done(&token));
         local_ack_clear();
         assert!(!local_ack_done(&token));
-    }
-
-    #[test]
-    fn cache_root_must_be_app_exclusive_and_not_overlap() {
-        // 身份不确定的缓存目录不扫，里面的文件保留
-        let f = fixture();
-        let wrong = f.external.join("not-app-cache");
-        fs::create_dir_all(&wrong).unwrap();
-        fs::write(wrong.join("keep.txt"), "keep").unwrap();
-        let roots = Roots {
-            config_dir: f.cfg.clone(),
-            data_dir: f.data.clone(),
-            log_dir: f.log.clone(),
-            cache_dirs: vec![wrong.clone()],
-        };
-        let secrets = FakeSecrets::new(&["api_key"], &[]);
-        let trash = FakeTrash::new(&f.external.join("trash"));
-        let report = run_wipe(&roots, &[], &[], &secrets, &trash);
-        assert!(report.complete);
-        assert!(report.residual.iter().any(|s| s.contains("身份不确定")));
-        assert!(wrong.join("keep.txt").exists());
-
-        // 与应用数据目录重叠的缓存目录不扫
-        let f = fixture();
-        let inside = f.data.join(APP_ID);
-        fs::create_dir_all(&inside).unwrap();
-        fs::write(inside.join("keep.txt"), "keep").unwrap();
-        let roots = Roots {
-            config_dir: f.cfg.clone(),
-            data_dir: f.data.clone(),
-            log_dir: f.log.clone(),
-            cache_dirs: vec![inside.clone()],
-        };
-        let secrets = FakeSecrets::new(&["api_key"], &[]);
-        let trash = FakeTrash::new(&f.external.join("trash"));
-        let report = run_wipe(&roots, &[], &[], &secrets, &trash);
-        assert!(report.complete);
-        assert!(report.residual.iter().any(|s| s.contains("重叠")));
-        assert!(inside.join("keep.txt").exists());
-
-        // 缓存目录是数据目录的祖先也不扫
-        let tmp = tempfile::tempdir().unwrap();
-        let ancestor = tmp.path().join(APP_ID);
-        let data = ancestor.join("data");
-        fs::create_dir_all(&data).unwrap();
-        fs::write(data.join("keep.txt"), "keep").unwrap();
-        let real_ancestor = crate::agent::guard::canon(&ancestor).unwrap();
-        let real_data = crate::agent::guard::canon(&data).unwrap();
-        assert!(validate_cache_root(&ancestor, &[real_data.as_path()], &[]).is_err());
-        assert!(real_ancestor.join("data").join("keep.txt").exists());
     }
 
     #[test]

@@ -23,29 +23,10 @@ fn build_roots(app: &AppHandle) -> Result<wipe::Roots, String> {
         .path()
         .app_log_dir()
         .map_err(|_| "拿不到日志目录".to_string())?;
-    let mut cache_dirs = vec![];
-    if let Ok(dir) = app.path().app_cache_dir() {
-        if dir.file_name().and_then(|n| n.to_str()) == Some(wipe::APP_ID) {
-            cache_dirs.push(dir);
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME") {
-        for parent in ["WebKit", "HTTPStorages"] {
-            let dir = PathBuf::from(&home)
-                .join("Library")
-                .join(parent)
-                .join(wipe::APP_ID);
-            if dir.exists() {
-                cache_dirs.push(dir);
-            }
-        }
-    }
     Ok(wipe::Roots {
         config_dir,
         data_dir,
         log_dir,
-        cache_dirs,
     })
 }
 
@@ -56,10 +37,8 @@ fn forbidden_roots() -> Vec<PathBuf> {
             list.push(PathBuf::from(value));
         }
     }
-    if let (Some(drive), Some(path)) = (
-        std::env::var_os("HOMEDRIVE"),
-        std::env::var_os("HOMEPATH"),
-    ) {
+    if let (Some(drive), Some(path)) = (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH"))
+    {
         let mut joined = drive;
         joined.push(path);
         list.push(PathBuf::from(joined));
@@ -106,10 +85,10 @@ async fn stop_runtime(state: &State<'_, AppState>) -> Result<(), String> {
         for (id, handle) in unfinished {
             chats.insert(id, handle);
         }
-        return Err("仍有任务未停止，未删除数据，请重试或重启应用".into());
+        return Err("仍有任务未停止，应用数据尚未删除，请重试或重启应用".into());
     }
     if !mcp_ok {
-        return Err("MCP 子进程未能停止，未删除数据，请重试或重启应用".into());
+        return Err("MCP 子进程未能停止，应用数据尚未删除，请重试或重启应用".into());
     }
     Ok(())
 }
@@ -117,30 +96,36 @@ async fn stop_runtime(state: &State<'_, AppState>) -> Result<(), String> {
 /// 在活跃主 WebView 里清掉输入历史 localStorage，等它确认后再删应用数据；
 /// 不强行删正在使用的 WebView 数据库。
 async fn clear_ask_history(app: &AppHandle) -> Result<(), String> {
+    if wipe::local_cleared() {
+        return Ok(());
+    }
     let Some(window) = app.get_webview_window("main") else {
-        return Err("找不到小球窗口，未删除数据，请重试或重启应用".into());
+        return Err("找不到小球窗口，应用数据尚未删除，请重试或重启应用".into());
     };
     let token = wipe::local_ack_prepare();
     let script = format!(
-        "(function(){{try{{localStorage.removeItem(\"fb.askHistory\");}}catch(e){{}}try{{var p=window.Storage&&window.Storage.prototype;if(p&&!p.__fbWipeGuard){{var o=p.setItem;p.setItem=function(k,v){{if(k===\"fb.askHistory\")return;return o.call(this,k,v);}};p.__fbWipeGuard=true;}}}}catch(e){{}}var ok=false;try{{ok=localStorage.getItem(\"fb.askHistory\")===null;}}catch(e){{ok=false;}}if(ok){{try{{window.__TAURI__.core.invoke(\"wipe_local_cleared\",{{token:\"{token}\"}});}}catch(e){{}}}}}})();"
+        "(function(){{try{{window.dispatchEvent(new Event(\"fb-wipe-stop-ask-history\"));}}catch(e){{}}var ok=false;try{{localStorage.removeItem(\"fb.askHistory\");ok=localStorage.getItem(\"fb.askHistory\")===null;}}catch(e){{ok=false;}}if(ok){{try{{window.__TAURI__.core.invoke(\"wipe_local_cleared\",{{token:\"{token}\"}});}}catch(e){{}}}}}})();"
     );
     if window.eval(&script).is_err() {
         wipe::local_ack_clear();
-        return Err(
-            "未能清除输入历史缓存，未删除数据，请重试或重启应用".into(),
-        );
+        return Err("未能确认输入历史缓存已清除；应用数据尚未删除，请重试或重启应用".into());
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     while !wipe::local_ack_done(&token) {
         if Instant::now() >= deadline {
             wipe::local_ack_clear();
-            return Err(
-                "未能清除输入历史缓存，未删除数据，请重试或重启应用".into(),
-            );
+            return Err("未能确认输入历史缓存已清除；应用数据尚未删除，请重试或重启应用".into());
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     wipe::local_ack_clear();
+    // 关闭主 WebView：之后没有前端代码能再写 fb.askHistory；不删除正在使用的 WebView profile。
+    if window.close().is_err() {
+        return Err(
+            "未能关闭小球窗口以停止输入历史写入；应用数据尚未删除，请重试或重启应用".into(),
+        );
+    }
+    wipe::mark_local_cleared();
     Ok(())
 }
 

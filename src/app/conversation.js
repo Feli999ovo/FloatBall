@@ -1,4 +1,5 @@
 import { needOn } from "./agents.js";
+import { guardAskHistory } from "./ask-history-guard.js";
 import { msgsEl, needsSetup } from "./appearance.js";
 import { renderAttach, syncShare } from "./attach.js";
 import { autosize } from "./input.js";
@@ -321,11 +322,13 @@ export function initConversation() {
     // 鼠标点完继续输入；键盘激活保留焦点，便于获知新状态或再次切换。
     if (e.detail) ask.focus();
   };
-  askHistory = [];
+  askHistory = guardAskHistory([]);
   mutable.historyDraft = "";
   try {
     const saved = JSON.parse(localStorage.getItem("fb.askHistory") || "[]");
-    if (Array.isArray(saved)) askHistory = saved.filter((text) => typeof text === "string").slice(0, 50);
+    if (Array.isArray(saved)) {
+      askHistory = guardAskHistory(saved.filter((text) => typeof text === "string").slice(0, 50));
+    }
   } catch {}
   mutable.historyIndex = -1;
   tmpQ = $("#tmpQ");

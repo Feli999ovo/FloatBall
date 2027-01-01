@@ -6,6 +6,7 @@ use std::io::{BufRead, Write};
 
 const ENV: &str = "FLOATBALL_FAKE_MCP";
 const PID: &str = "FLOATBALL_FAKE_MCP_PID";
+const SLOW_INIT: &str = "FLOATBALL_FAKE_MCP_SLOW_INIT";
 
 /// 起一个假服务器的设置。pid：写进程号的文件（测退出时结束子进程）
 pub(crate) fn fake(name: &str, pid: Option<&std::path::Path>) -> McpServer {
@@ -86,11 +87,16 @@ fn fake_server() {
         let ok = |r: Value| json!({"jsonrpc": "2.0", "id": id, "result": r});
         let text = |t: &str| json!({"content": [{"type": "text", "text": t}]});
         match method {
-            "initialize" => send(ok(json!({
-                "protocolVersion": m["params"]["protocolVersion"],
-                "capabilities": {"tools": {"listChanged": true}},
-                "serverInfo": {"name": "fake", "version": "1"}
-            }))),
+            "initialize" => {
+                if std::env::var_os(SLOW_INIT).is_some() {
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+                send(ok(json!({
+                    "protocolVersion": m["params"]["protocolVersion"],
+                    "capabilities": {"tools": {"listChanged": true}},
+                    "serverInfo": {"name": "fake", "version": "1"}
+                })))
+            }
             "tools/list" => send(ok(tools(grown))),
             "ping" => send(ok(json!({}))),
             "tools/call" => match m["params"]["name"].as_str().unwrap_or("") {
@@ -339,6 +345,112 @@ fn shutdown_ends_the_child_process() {
         m.sync(std::slice::from_ref(&s));
         assert!(m.status().iter().all(|s| s.state == "off"));
         assert!(m.tools().is_empty());
+    });
+}
+
+#[test]
+fn shutdown_aborts_in_progress_test_connection() {
+    let d = tempfile::tempdir().unwrap();
+    let pid_file = d.path().join("pid");
+    let mut s = fake("t", Some(&pid_file));
+    s.env.insert(SLOW_INIT.into(), "1".into());
+    rt().block_on(async {
+        let m = Manager::new(fast());
+        let m2 = m.clone();
+        let s2 = s.clone();
+        let pending = tokio::spawn(async move { m2.test(&s2).await });
+        let mut pid = None;
+        for _ in 0..100 {
+            if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                if let Ok(p) = text.trim().parse::<u32>() {
+                    if alive(p) {
+                        pid = Some(p);
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let pid = pid.expect("测试连接的假 MCP 子进程没有启动");
+        assert!(
+            m.shutdown(Duration::from_secs(5)).await,
+            "shutdown 应等测试连接结束"
+        );
+        let r = pending.await.unwrap();
+        assert!(r.is_err(), "清除期间测试连接应失败");
+        let mut gone = false;
+        for _ in 0..100 {
+            if !alive(pid) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(gone, "shutdown 后测试连接子进程 {pid} 还在");
+    });
+}
+
+#[test]
+fn shutdown_immediately_after_sync_does_not_leave_child() {
+    let d = tempfile::tempdir().unwrap();
+    rt().block_on(async {
+        for i in 0..5 {
+            let pid_file = d.path().join(format!("pid-{i}"));
+            let s = fake("t", Some(&pid_file));
+            let m = Manager::new(fast());
+            m.sync(std::slice::from_ref(&s));
+            assert!(m.shutdown(Duration::from_secs(5)).await);
+            // 若连接任务在 shutdown 后才偷偷启动子进程，会在这段时间内留下仍在运行的进程
+            let mut pid = None;
+            for _ in 0..20 {
+                if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                    if let Ok(p) = text.trim().parse::<u32>() {
+                        if alive(p) {
+                            pid = Some(p);
+                            break;
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if let Some(pid) = pid {
+                let mut gone = false;
+                for _ in 0..100 {
+                    if !alive(pid) {
+                        gone = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                assert!(gone, "立即 shutdown 后子进程 {pid} 还在");
+            }
+            assert!(m.status().iter().all(|s| s.state == "off"));
+        }
+    });
+}
+
+#[test]
+fn shutdown_rejects_new_connections_and_tests() {
+    rt().block_on(async {
+        let m = Manager::new(fast());
+        let s = fake("t", None);
+        assert!(m.shutdown(Duration::from_secs(1)).await);
+        let e = m.test(&s).await.unwrap_err();
+        assert!(e.contains("正在清除"), "{e}");
+        m.sync(std::slice::from_ref(&s));
+        assert!(m.status().iter().all(|s| s.state == "off"));
+    });
+}
+
+#[test]
+fn shutdown_times_out_and_stays_failed_when_task_will_not_stop() {
+    rt().block_on(async {
+        let m = Manager::new(fast());
+        let blocker =
+            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(200)));
+        m.inner.lock().unwrap().tests.push(blocker);
+        assert!(!m.shutdown(Duration::from_millis(20)).await);
+        assert!(!m.shutdown(Duration::from_secs(1)).await);
     });
 }
 

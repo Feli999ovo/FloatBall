@@ -172,7 +172,7 @@ export function initGeneral() {
     $("wipeCancel").disabled = true;
     $("wipeGo").disabled = true;
     $("wipeExitRow").hidden = true;
-    wipeStatus("正在清除，完成后应用会退出", false);
+    wipeStatus("正在清除，完成后可退出应用", false);
     try {
       const report = await invoke("wipe_all_data", { token });
       const residual = (report.residual || []).join("；");
@@ -182,7 +182,7 @@ export function initGeneral() {
       } else if (report.complete) {
         resetWipe();
         showWipeExit();
-        wipeStatus(`已清除，但以下缓存未清理：${residual}。写入已停止，可重试或退出应用后重新打开。`, true);
+        wipeStatus(`已清除可清除的数据，但以下缓存未清理：${residual}。写入已停止，可重试或退出应用后重新打开。`, true);
       } else {
         const failures = (report.failures || []).concat(report.residual || []).join("；");
         resetWipe();
