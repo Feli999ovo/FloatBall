@@ -326,13 +326,7 @@ impl Rest {
 
     /// 记录这一帧；返回是否已连续静止约 2 秒（可放慢近球读光标）。
     /// active = 正在拖动或鼠标按着，算活动，不进入静止。
-    fn observe(
-        &mut self,
-        now: Instant,
-        cursor: (f64, f64),
-        win: (f64, f64),
-        active: bool,
-    ) -> bool {
+    fn observe(&mut self, now: Instant, cursor: (f64, f64), win: (f64, f64), active: bool) -> bool {
         let moved = self
             .cursor
             .is_some_and(|q| (q.0 - cursor.0).abs() >= 0.5 || (q.1 - cursor.1).abs() >= 0.5);
@@ -1089,12 +1083,7 @@ mod tests {
         let idle = rest.observe(t1 + NEAR_IDLE, (101.2, 100.0), (0.0, 0.0), false);
         assert!(idle);
         // 按住鼠标 / 窗口移动都算活动，重新计 2 秒
-        let idle = rest.observe(
-            t1 + NEAR_IDLE + NEAR_REST,
-            (101.2, 100.0),
-            (0.0, 0.0),
-            true,
-        );
+        let idle = rest.observe(t1 + NEAR_IDLE + NEAR_REST, (101.2, 100.0), (0.0, 0.0), true);
         assert!(!idle);
         let t2 = t1 + NEAR_IDLE + NEAR_REST + NEAR_IDLE;
         let idle = rest.observe(t2, (101.2, 100.0), (5.0, 0.0), false);
