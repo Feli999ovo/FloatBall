@@ -33,11 +33,26 @@ async def test_context_menu_open_first_item_and_layout(b, base_url):
         {"id": "hide_boot", "label": "直到下次重启", "check": None, "sep": False},
         {"id": "hide_call", "label": "隐藏，直到我叫它", "check": None, "sep": False},
     ]
-    await mp.evaluate(
-        "payload => __emit('ctx:show', payload)",
+    # 同一个 evaluate 里 emit 并立即确认同步加 on（不等下一帧）。
+    opened = await mp.evaluate(
+        """payload => {
+        __emit('ctx:show', payload);
+        return { on: document.querySelector('#menu').classList.contains('on') };
+    }""",
         {"items": items, "bd": None, "hide_items": hide_items, "origin": "100% 100%", "menu_left": 8},
     )
-    # 不等待下一帧或计时器：同一轮就应已加 on，首项和菜单布局都在窗口内。
+    check(opened["on"], "收到 ctx:show 同一轮就加 on（不再等 rAF，过渡从同一刻开始）")
+    # 等 .12s 打开动画真正结束再量完成态几何：动画起点是 scale(.96)、宽 192 的中间帧。
+    await mp.wait_for_function(
+        """() => {
+        const m = document.querySelector('#menu'), s = getComputedStyle(m), t = s.transform;
+        if (s.opacity !== '1') return false;
+        if (t === 'none') return true;
+        const d = new DOMMatrix(t);
+        return Math.abs(d.a - 1) < 0.001 && Math.abs(d.d - 1) < 0.001;
+    }""",
+        timeout=500,
+    )
     opened = await mp.evaluate(
         """(() => {
         const m = document.querySelector('#menu'), first = m.querySelector('button');
@@ -47,7 +62,6 @@ async def test_context_menu_open_first_item_and_layout(b, base_url):
                  bottom: innerHeight - r.bottom, transition: getComputedStyle(m).transitionDuration };
     })()"""
     )
-    check(opened["on"], "收到 ctx:show 同一轮就加 on（不再等 rAF，过渡从同一刻开始）")
     check(opened["label"] == "新对话" and opened["count"] == 13, f"右键菜单首项为「新对话」，共 13 项 {opened}")
     check(
         abs(opened["firstTop"] - (opened["top"] + 6)) <= 1 and opened["firstHeight"] >= 38 and opened["firstWidth"] > 0,
@@ -58,6 +72,5 @@ async def test_context_menu_open_first_item_and_layout(b, base_url):
         f"菜单 200 宽、上下留 8px 阴影、13 项和分隔线整高不溢出 {opened}",
     )
     check("0.12s" in opened["transition"], f"打开过渡仍为原型的 .12s {opened['transition']}")
-    await mp.wait_for_function("getComputedStyle(document.querySelector('#menu')).opacity === '1'", timeout=500)
     check(not errs, "菜单打开无 JS 错误 " + "; ".join(errs))
     await ctxm.close()
