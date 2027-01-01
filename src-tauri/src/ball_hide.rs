@@ -64,9 +64,9 @@ pub fn load<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn save<R: Runtime>(app: &AppHandle<R>, hide: Option<Hide>) {
-    if crate::wipe::is_wiping() {
+    let Ok(_guard) = crate::wipe::lock_writes() else {
         return;
-    }
+    };
     if let Err(e) = fs::write(path(app), serde_json::to_vec(&hide).unwrap()) {
         log::warn!("无法保存小球隐藏期限：{e}");
     }

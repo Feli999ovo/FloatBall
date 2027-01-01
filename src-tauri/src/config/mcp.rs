@@ -49,9 +49,7 @@ pub fn ledger_read(dir: &Path) -> Vec<String> {
 
 /// 整份写回（先写临时文件再改名）；空了就删掉文件
 fn ledger_write(dir: &Path, v: &[String]) -> Result<(), String> {
-    if crate::wipe::is_wiping() {
-        return Err("正在清除全部数据和密钥".into());
-    }
+    let _guard = crate::wipe::lock_writes()?;
     let p = dir.join(MCP_LEDGER);
     if v.is_empty() {
         return match fs::remove_file(&p) {

@@ -7,13 +7,22 @@
 #[cfg_attr(test, allow(dead_code))]
 pub(super) const KEYRING_SERVICE: &str = "com.floatball.desktop";
 
+/// 钥匙串读写和清除共用一把锁：清除开始后不会再有迟到的写入落到删除之后
+static KEYRING_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 读一条；没有、读不到、空字符串都算没有
 pub(super) fn get(user: &str) -> Option<String> {
+    let _guard = KEYRING_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     imp::get(user).filter(|s| !s.is_empty())
 }
 
 /// 写一条；value 为空表示删除（本来就没有也算成功）
 pub(super) fn set(user: &str, value: &str) -> Result<(), String> {
+    let _guard = KEYRING_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if crate::wipe::is_wiping() {
         return Err("正在清除全部数据和密钥".into());
     }
@@ -26,6 +35,9 @@ pub(super) fn set(user: &str, value: &str) -> Result<(), String> {
 
 /// 删除一条，只给清除数据用（不受上面的停写保护）
 pub(super) fn delete(user: &str) -> Result<(), String> {
+    let _guard = KEYRING_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     imp::delete(user)
 }
 

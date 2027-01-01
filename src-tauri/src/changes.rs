@@ -481,6 +481,9 @@ impl Changes {
             return Err(io::Error::other("正在清除全部数据和密钥"));
         }
         let mut inner = self.0.lock().unwrap();
+        if crate::wipe::is_wiping() {
+            return Err(io::Error::other("正在清除全部数据和密钥"));
+        }
         let path = std::path::absolute(path)?;
         let parent = path
             .parent()
@@ -552,6 +555,9 @@ impl Changes {
             return Err(io::Error::other("正在清除全部数据和密钥"));
         }
         let mut inner = self.0.lock().unwrap();
+        if crate::wipe::is_wiping() {
+            return Err(io::Error::other("正在清除全部数据和密钥"));
+        }
         let path = std::path::absolute(path)?;
         if stamp(&path)?.is_none() {
             return Err(io::Error::other("找不到这个文件（文件夹不能删）"));
@@ -579,6 +585,9 @@ impl Changes {
             return Err("正在清除全部数据和密钥".into());
         }
         let mut inner = self.0.lock().unwrap();
+        if crate::wipe::is_wiping() {
+            return Err("正在清除全部数据和密钥".into());
+        }
         inner.prune(SystemTime::now());
         let change = inner
             .entries

@@ -80,8 +80,13 @@ export function initGeneral() {
     $("wipeGo").disabled = false;
     $("wipeConfirmGo").disabled = false;
     $("wipeCancel").disabled = false;
+    $("wipeExit").disabled = false;
+  };
+  const showWipeExit = () => {
+    $("wipeExitRow").hidden = false;
   };
   resetWipe();
+  $("wipeExitRow").hidden = true;
   T.event.listen("update", (e) => renderUpdate(e.payload));
   $("updAuto").addEventListener("click", async () => {
     const on = !sw("updAuto");
@@ -144,7 +149,7 @@ export function initGeneral() {
       wipeToken = challenge.token;
       $("wipeConfirm").hidden = false;
       wipeStatus("请再确认一次", false);
-      $("wipeConfirmGo").focus({ preventScroll: true });
+      $("wipeCancel").focus({ preventScroll: true });
     } catch (e) {
       wipeStatus(String(e), true);
       wipeToken = null;
@@ -166,22 +171,37 @@ export function initGeneral() {
     $("wipeConfirmGo").disabled = true;
     $("wipeCancel").disabled = true;
     $("wipeGo").disabled = true;
+    $("wipeExitRow").hidden = true;
     wipeStatus("正在清除，完成后应用会退出", false);
     try {
       const report = await invoke("wipe_all_data", { token });
       const residual = (report.residual || []).join("；");
-      if (report.complete) {
+      if (report.complete && !residual) {
         $("wipeConfirm").hidden = true;
-        const text = residual ? `已清除，应用将退出。残留：${residual}` : "已清除，应用将退出";
-        wipeStatus(text, false);
+        wipeStatus("已清除，应用将退出", false);
+      } else if (report.complete) {
+        resetWipe();
+        showWipeExit();
+        wipeStatus(`已清除，但以下缓存未清理：${residual}。写入已停止，可重试或退出应用后重新打开。`, true);
       } else {
         const failures = (report.failures || []).concat(report.residual || []).join("；");
-        wipeStatus(`清除未完成：${failures || "请重试"}`, true);
         resetWipe();
+        showWipeExit();
+        wipeStatus(`清除未完成：${failures || "请重试"}。写入已停止，可重试或退出应用后重新打开。`, true);
       }
     } catch (e) {
-      wipeStatus(String(e), true);
       resetWipe();
+      showWipeExit();
+      wipeStatus(`${String(e)}。写入已停止，可重试或退出应用后重新打开。`, true);
+    }
+  });
+  $("wipeExit").addEventListener("click", async () => {
+    $("wipeExit").disabled = true;
+    try {
+      await invoke("wipe_exit");
+    } catch (e) {
+      $("wipeExit").disabled = false;
+      wipeStatus(String(e), true);
     }
   });
 }

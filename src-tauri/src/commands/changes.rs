@@ -39,11 +39,11 @@ pub async fn trash_info(state: State<'_, AppState>) -> Result<crate::changes::Tr
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn open_trash(state: State<'_, AppState>) -> Result<(), String> {
-    if crate::wipe::is_wiping() {
-        return Err("正在清除全部数据和密钥".into());
-    }
     let trash = state.data_dir.join("回收站");
-    std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
+    {
+        let _guard = crate::wipe::lock_writes()?;
+        std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
+    }
     let target = trash.to_str().ok_or("回收站路径不是有效文字")?;
     crate::commands::selection::open_external(target)
 }

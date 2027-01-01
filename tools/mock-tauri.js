@@ -399,6 +399,12 @@
         if (st.wipeFail) throw st.wipeFail;
         if (st.wipeReport) return st.wipeReport;
         return { complete: true, deleted: 1, trashed: 0, residual: [], failures: [] };
+      case "wipe_local_cleared":
+        st.wipeLocalAcks = (st.wipeLocalAcks || 0) + 1;
+        return true;
+      case "wipe_exit":
+        st.wipeExits = (st.wipeExits || 0) + 1;
+        return null;
       // MCP 服务器：测试用 st.mcpTools[名称] 定工具数，st.mcpErr[名称] 让它出错；
       // 命令或地址里带 bad 的「测试连接」失败。保存时和 Rust 一样校验名称、沿用没改的密钥值
       case "mcp_status":

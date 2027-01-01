@@ -103,6 +103,8 @@ macro_rules! floatball_commands {
             commands::mcp::test_mcp_server,
             commands::wipe::wipe_prepare,
             commands::wipe::wipe_all_data,
+            commands::wipe::wipe_local_cleared,
+            commands::wipe::wipe_exit,
             commands::window::cursor_watch,
             stage::stage_host,
             stage::stage_hit,
@@ -561,7 +563,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = ev {
                 cursor::shutdown();
                 let m = app.state::<AppState>().mcp.clone();
-                tauri::async_runtime::block_on(m.shutdown(std::time::Duration::from_secs(3)));
+                let _ = tauri::async_runtime::block_on(m.shutdown(std::time::Duration::from_secs(3)));
             }
         });
 }

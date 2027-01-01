@@ -536,9 +536,7 @@ pub fn skill_file_put(
     if !config::skill_file_key_ok(&key) {
         return Err("文件名不能用".into());
     }
-    if crate::wipe::is_wiping() {
-        return Err("正在清除全部数据和密钥".into());
-    }
+    let _guard = crate::wipe::lock_writes()?;
     let folder = skill_files_dir(&state.data_dir).join(&dir);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     std::fs::write(folder.join(&name), &bytes).map_err(|e| e.to_string())?;
@@ -581,9 +579,9 @@ fn skill_file_keys(cfg: &Config) -> std::collections::HashSet<String> {
 
 /// 清掉没有技能用到、而且放了超过一小时的附带文件（一小时内的可能是还没保存的草稿）
 fn sweep_skill_files(data_dir: &std::path::Path, keep: &std::collections::HashSet<String>) {
-    if crate::wipe::is_wiping() {
+    let Ok(_guard) = crate::wipe::lock_writes() else {
         return;
-    }
+    };
     let Ok(rd) = std::fs::read_dir(skill_files_dir(data_dir)) else {
         return;
     };

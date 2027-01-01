@@ -137,6 +137,7 @@ struct Inner {
     closing: bool,
     connects: Vec<JoinHandle<()>>,
     test_cts: Vec<CancellationToken>,
+    shutdown_failed: bool,
 }
 
 pub struct Manager {
@@ -608,10 +609,14 @@ impl Manager {
         }
     }
 
-    /// 程序退出或清除数据：断开所有连接，取消正在握手/测试的连接，结束子进程（最多等 within）
-    pub async fn shutdown(&self, within: Duration) {
+    /// 程序退出或清除数据：断开所有连接，取消正在握手/测试的连接，结束子进程（最多等 within）。
+    /// 返回是否全部收尾完成；超时后标记失败，后续调用也返回 false，避免没停干净就删数据。
+    pub async fn shutdown(&self, within: Duration) -> bool {
         let (lives, connects, tests): (Vec<Live>, Vec<JoinHandle<()>>, Vec<CancellationToken>) = {
             let mut g = self.inner.lock().unwrap();
+            if g.shutdown_failed {
+                return false;
+            }
             g.closing = true;
             for s in g.slots.iter_mut() {
                 s.tools.clear();
@@ -624,6 +629,7 @@ impl Manager {
         };
         for l in &lives {
             l.ct.cancel();
+            l.watcher.abort();
         }
         for ct in &tests {
             ct.cancel();
@@ -636,7 +642,11 @@ impl Manager {
         let all = async {
             let _ = futures_util::future::join(watchers, tasks).await;
         };
-        let _ = tokio::time::timeout(within, all).await;
+        let ok = tokio::time::timeout(within, all).await.is_ok();
+        if !ok {
+            self.inner.lock().unwrap().shutdown_failed = true;
+        }
+        ok
     }
 }
 

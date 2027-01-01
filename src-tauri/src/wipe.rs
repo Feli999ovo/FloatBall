@@ -10,12 +10,19 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// 应用自己的 bundle id（macOS 缓存和 WebKit 目录名）
+pub const APP_ID: &str = "com.floatball.desktop";
 /// 二次确认口令的有效期
 pub const CONFIRM_TTL: Duration = Duration::from_secs(120);
 
 static WIPING: AtomicBool = AtomicBool::new(false);
+/// 所有会写应用数据目录的路径先拿这把锁；清除时在文件阶段独占它，防止删完又被写回
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+/// 等主 WebView 清完 localStorage 的确认
+static LOCAL_CLEAR: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
 /// 是否已经进入清除流程（停写保护，成功后进程退出；失败后保持停写，允许重试）
 pub(crate) fn is_wiping() -> bool {
@@ -24,6 +31,51 @@ pub(crate) fn is_wiping() -> bool {
 
 pub(crate) fn block_writes() {
     WIPING.store(true, Ordering::SeqCst);
+}
+
+/// 写应用数据前先拿锁，再检查停写；清除进入文件阶段后不会再有任何写回
+pub(crate) fn lock_writes() -> Result<MutexGuard<'static, ()>, String> {
+    let guard = WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
+    }
+    Ok(guard)
+}
+
+fn lock_files_for_wipe() -> MutexGuard<'static, ()> {
+    WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 主 WebView 清除 localStorage 后带口令确认
+pub(crate) fn local_ack_prepare() -> String {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    *LOCAL_CLEAR.lock().unwrap() = Some((token.clone(), false));
+    token
+}
+
+pub(crate) fn local_ack(token: &str) -> bool {
+    let mut g = LOCAL_CLEAR.lock().unwrap();
+    if let Some((want, done)) = g.as_mut() {
+        if want == token {
+            *done = true;
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn local_ack_done(token: &str) -> bool {
+    LOCAL_CLEAR
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|(want, done)| want == token && *done)
+}
+
+pub(crate) fn local_ack_clear() {
+    *LOCAL_CLEAR.lock().unwrap() = None;
 }
 
 /// 设置窗口的二次确认：prepare 发一次性口令，begin 校验后进入执行态
@@ -136,30 +188,49 @@ impl TrashMover for SystemTrash {
 mod platform {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::{
-        SHFileOperationW, SHFILEOPSTRUCTW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
-        FOF_NOERRORUI, FOF_SILENT,
+    use windows62::core::PCWSTR;
+    use windows62::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
+    use windows62::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FOFX_EARLYFAILURE,
+        FOFX_RECYCLEONDELETE, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
     };
 
     pub fn trash(path: &Path) -> Result<(), String> {
-        let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
-        from.push(0);
-        from.push(0);
-        let mut op = SHFILEOPSTRUCTW {
-            hwnd: std::ptr::null_mut(),
-            wFunc: FO_DELETE,
-            pFrom: from.as_ptr(),
-            pTo: std::ptr::null(),
-            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as _,
-            fAnyOperationsAborted: 0,
-            hNameMappings: std::ptr::null_mut(),
-            lpszProgressTitle: std::ptr::null(),
-        };
-        let r = unsafe { SHFileOperationW(&mut op) };
-        if r == 0 && op.fAnyOperationsAborted == 0 {
-            Ok(())
-        } else {
-            Err("系统回收站不可用".into())
+        let meta = fs::symlink_metadata(path).map_err(|_| "文件不存在".to_string())?;
+        if is_link_or_reparse(&meta) {
+            return Err("链接不处理".into());
+        }
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if init.is_err() {
+            return Err("系统回收站不可用".into());
+        }
+        let result = (|| -> windows62::core::Result<bool> {
+            let op: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL)? };
+            unsafe {
+                op.SetOperationFlags(
+                    FOF_SILENT
+                        | FOF_NOCONFIRMATION
+                        | FOF_NOERRORUI
+                        | FOFX_RECYCLEONDELETE
+                        | FOFX_EARLYFAILURE,
+                )?;
+                let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)?;
+                op.DeleteItem(&item, None)?;
+                op.PerformOperations()?;
+                Ok(!op.GetAnyOperationsAborted()?.as_bool())
+            }
+        })();
+        unsafe { CoUninitialize() };
+        match result {
+            Ok(true) => match fs::symlink_metadata(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err("文件未移走".into()),
+            },
+            _ => Err("系统回收站不可用".into()),
         }
     }
 }
@@ -169,9 +240,22 @@ mod platform {
     use super::*;
 
     pub fn trash(path: &Path) -> Result<(), String> {
-        let home = std::env::var_os("HOME").ok_or_else(|| "找不到用户目录".to_string())?;
-        let trash = PathBuf::from(home).join(".Trash");
-        fs::create_dir_all(&trash).map_err(|_| "系统回收站不可用".to_string())?;
+        let home = PathBuf::from(
+            std::env::var_os("HOME").ok_or_else(|| "找不到用户目录".to_string())?,
+        );
+        let hm = fs::symlink_metadata(&home).map_err(|_| "系统回收站不可用".to_string())?;
+        if is_link_or_reparse(&hm) || !hm.is_dir() {
+            return Err("系统回收站不可用".into());
+        }
+        let trash = home.join(".Trash");
+        let tm = fs::symlink_metadata(&trash).map_err(|_| "系统回收站不可用".to_string())?;
+        if is_link_or_reparse(&tm) || !tm.is_dir() {
+            return Err("系统回收站不可用".into());
+        }
+        let meta = fs::symlink_metadata(path).map_err(|_| "文件不存在".to_string())?;
+        if is_link_or_reparse(&meta) {
+            return Err("链接不处理".into());
+        }
         let name = path
             .file_name()
             .ok_or_else(|| "路径没有文件名".to_string())?;
@@ -180,6 +264,9 @@ mod platform {
             uuid::Uuid::new_v4().simple(),
             name.to_string_lossy()
         ));
+        if fs::symlink_metadata(&dest).is_ok() {
+            return Err("废纸篓目标已存在".into());
+        }
         // 同卷改名进废纸篓；跨卷或失败时保留原文件，不静默永久删除
         fs::rename(path, &dest).map_err(|_| "移到废纸篓失败".to_string())
     }
@@ -244,6 +331,27 @@ fn validate_root(root: &Path, forbidden: &[PathBuf]) -> Result<Option<PathBuf>, 
         .any(|f| crate::agent::guard::within(f, &real))
     {
         return Err("拒绝清理受保护目录".into());
+    }
+    Ok(Some(real))
+}
+
+fn validate_cache_root(
+    cache: &Path,
+    mandatory: &[&Path],
+    forbidden: &[PathBuf],
+) -> Result<Option<PathBuf>, String> {
+    let Some(real) = validate_root(cache, forbidden)? else {
+        return Ok(None);
+    };
+    if real.file_name().and_then(|n| n.to_str()) != Some(APP_ID) {
+        return Err("身份不确定".into());
+    }
+    if mandatory.iter().copied().any(|root| {
+        same_path(root, &real)
+            || crate::agent::guard::within(root, &real)
+            || crate::agent::guard::within(&real, root)
+    }) {
+        return Err("与应用数据目录重叠".into());
     }
     Ok(Some(real))
 }
@@ -523,26 +631,18 @@ pub fn run_wipe(
             return report;
         }
     };
+    let mandatory = [
+        config_root.as_deref(),
+        data_root.as_deref(),
+        log_root.as_deref(),
+    ];
+    let mandatory: Vec<&Path> = mandatory.into_iter().flatten().collect();
     let mut cache_roots: Vec<PathBuf> = vec![];
     for cache in &roots.cache_dirs {
-        match validate_root(cache, &forbidden) {
-            Ok(Some(real)) => {
-                let mandatory = [
-                    config_root.as_deref(),
-                    data_root.as_deref(),
-                    log_root.as_deref(),
-                ];
-                let overlaps = mandatory
-                    .into_iter()
-                    .flatten()
-                    .any(|root| same_path(root, &real) || crate::agent::guard::within(root, &real));
-                if overlaps {
-                    continue;
-                }
-                cache_roots.push(real);
-            }
+        match validate_cache_root(cache, &mandatory, &forbidden) {
+            Ok(Some(real)) => cache_roots.push(real),
             Ok(None) => {}
-            Err(_) => report.residual.push("界面缓存路径不可用，未清理".into()),
+            Err(e) => report.residual.push(format!("界面缓存未清理：{e}")),
         }
     }
 
@@ -597,7 +697,8 @@ pub fn run_wipe(
         return report;
     }
 
-    // 凭据已清完，再删文件。清单在配置前删；任何一项失败都会保留其余项供重试。
+    // 凭据已清完，再删文件。拿到写锁后其他写入都不能再落盘；清单在配置前删；任何一项失败都会保留其余项供重试。
+    let _files = lock_files_for_wipe();
     if let Some(root) = &config_root {
         remove_file_at(
             &crate::config::mcp_ledger_path(root),
@@ -736,7 +837,7 @@ mod tests {
         let cfg = base.join("cfg");
         let data = base.join("data");
         let log = base.join("log");
-        let cache = base.join("cache");
+        let cache = base.join(APP_ID);
         let external = base.join("external");
         for d in [&cfg, &data, &log, &cache, &external] {
             fs::create_dir_all(d).unwrap();
@@ -794,6 +895,7 @@ mod tests {
         assert!(gate.begin_at(now + CONFIRM_TTL + Duration::from_secs(1), &token2).is_err());
         let token3 = gate.prepare_at(now).unwrap();
         assert!(gate.begin_at(now, &token3).is_ok());
+        assert!(gate.prepare_at(now).is_err());
         assert!(gate.begin_at(now, &token3).is_err());
         gate.finish();
         assert!(gate.prepare_at(now).is_ok());
@@ -956,6 +1058,67 @@ mod tests {
             assert!(report.failures.iter().any(|s| s.contains("技能文件")));
             assert!(outside.join("keep.txt").exists());
         }
+    }
+
+    #[test]
+    fn local_storage_ack_matches_token_once() {
+        let token = local_ack_prepare();
+        assert!(!local_ack_done(&token));
+        assert!(!local_ack("wrong"));
+        assert!(local_ack(&token));
+        assert!(local_ack_done(&token));
+        local_ack_clear();
+        assert!(!local_ack_done(&token));
+    }
+
+    #[test]
+    fn cache_root_must_be_app_exclusive_and_not_overlap() {
+        // 身份不确定的缓存目录不扫，里面的文件保留
+        let f = fixture();
+        let wrong = f.external.join("not-app-cache");
+        fs::create_dir_all(&wrong).unwrap();
+        fs::write(wrong.join("keep.txt"), "keep").unwrap();
+        let roots = Roots {
+            config_dir: f.cfg.clone(),
+            data_dir: f.data.clone(),
+            log_dir: f.log.clone(),
+            cache_dirs: vec![wrong.clone()],
+        };
+        let secrets = FakeSecrets::new(&["api_key"], &[]);
+        let trash = FakeTrash::new(&f.external.join("trash"));
+        let report = run_wipe(&roots, &[], &[], &secrets, &trash);
+        assert!(report.complete);
+        assert!(report.residual.iter().any(|s| s.contains("身份不确定")));
+        assert!(wrong.join("keep.txt").exists());
+
+        // 与应用数据目录重叠的缓存目录不扫
+        let f = fixture();
+        let inside = f.data.join(APP_ID);
+        fs::create_dir_all(&inside).unwrap();
+        fs::write(inside.join("keep.txt"), "keep").unwrap();
+        let roots = Roots {
+            config_dir: f.cfg.clone(),
+            data_dir: f.data.clone(),
+            log_dir: f.log.clone(),
+            cache_dirs: vec![inside.clone()],
+        };
+        let secrets = FakeSecrets::new(&["api_key"], &[]);
+        let trash = FakeTrash::new(&f.external.join("trash"));
+        let report = run_wipe(&roots, &[], &[], &secrets, &trash);
+        assert!(report.complete);
+        assert!(report.residual.iter().any(|s| s.contains("重叠")));
+        assert!(inside.join("keep.txt").exists());
+
+        // 缓存目录是数据目录的祖先也不扫
+        let tmp = tempfile::tempdir().unwrap();
+        let ancestor = tmp.path().join(APP_ID);
+        let data = ancestor.join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("keep.txt"), "keep").unwrap();
+        let real_ancestor = crate::agent::guard::canon(&ancestor).unwrap();
+        let real_data = crate::agent::guard::canon(&data).unwrap();
+        assert!(validate_cache_root(&ancestor, &[real_data.as_path()], &[]).is_err());
+        assert!(real_ancestor.join("data").join("keep.txt").exists());
     }
 
     #[test]

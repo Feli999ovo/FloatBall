@@ -4,9 +4,6 @@ pub(crate) fn with_store<T>(
     state: &State<'_, AppState>,
     f: impl FnOnce(&store::Store) -> rusqlite::Result<T>,
 ) -> Result<T, String> {
-    if crate::wipe::is_wiping() {
-        return Err("正在清除全部数据和密钥".into());
-    }
     let g = state.store.lock().unwrap();
     let s = g.as_ref().ok_or("历史记录数据库打不开")?;
     f(s).map_err(|e| e.to_string())

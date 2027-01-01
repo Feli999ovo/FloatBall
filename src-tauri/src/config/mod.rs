@@ -393,9 +393,7 @@ impl Config {
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
-        if crate::wipe::is_wiping() {
-            return Err("正在清除全部数据和密钥".into());
-        }
+        let _guard = crate::wipe::lock_writes()?;
         if let Some(reason) = &self.save_blocked {
             let prefix = "原设置文件读不出来且备份失败";
             let suffix = "已禁止保存以免覆盖原文件";

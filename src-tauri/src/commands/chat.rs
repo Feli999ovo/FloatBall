@@ -61,9 +61,6 @@ pub fn chat(
     review_agent: Option<String>,
     on_event: Channel<ChatEvent>,
 ) -> Result<(), String> {
-    if crate::wipe::is_wiping() {
-        return Err("正在清除全部数据和密钥".into());
-    }
     let review = review_agent.is_some();
     let protected = commands::routine::protected_paths(&state);
     let (cfg, messages, routine_access) = if let Some(start) = routine_run {

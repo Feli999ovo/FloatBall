@@ -80,9 +80,7 @@ impl Catalog {
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
-        if crate::wipe::is_wiping() {
-            return Err("正在清除全部数据和密钥".into());
-        }
+        let _guard = crate::wipe::lock_writes()?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let tmp = dir.join("models-dev.json.tmp");
         std::fs::write(
