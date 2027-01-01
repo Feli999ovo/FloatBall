@@ -176,19 +176,12 @@ pub fn chat(
         let mut prompt = t.prompt.load(std::sync::atomic::Ordering::Relaxed);
         let mut completion = t.completion.load(std::sync::atomic::Ordering::Relaxed);
         let mut estimate = t.estimate();
-        let has_fallback = cfg
-            .models
-            .iter()
-            .any(|m| m.id == lead.fallback && Some(m.id) != cfg.model_for(&lead).map(|x| x.id));
-        if let (Err(e), true, false) = (
+        if let (Err(e), Some(l2), false) = (
             &r,
-            has_fallback,
+            t.fallback_agent(&lead),
             got.load(std::sync::atomic::Ordering::Relaxed),
         ) {
             js_log(format!("主模型出错，换备用模型：{e}"));
-            let mut l2 = lead.clone();
-            l2.model = lead.fallback;
-            l2.auto = false;
             let t2 = agent::Task::new(
                 cfg,
                 world,

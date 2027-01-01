@@ -275,4 +275,5 @@ mod mcp;
 mod memory;
 mod permission;
 mod tools;
+mod vision;
 mod world;
