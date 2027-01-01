@@ -280,10 +280,10 @@
       </section>
       <section class="x-bud x-genbud" aria-labelledby="wipeT">
         <p class="x-bh" id="wipeT">清除所有数据和密钥</p>
-        <p class="x-note" id="wipeN" style="margin:0 0 8px">卸载前建议先点一次。会清除本机设置、对话历史和记忆、技能附带文件、定时任务、权限、文件改动记录、日志和缓存，以及系统钥匙串或凭据管理器里悬浮球保存的 API Key 和 MCP 密钥。应用内回收站和改动备份里的文件会尽量移到系统回收站，并失去应用内恢复和撤销能力；不会删除你的原文件、项目里的 .floatball/handoff.md、下载文件夹里的诊断包，也不会修改开机启动和系统权限。清除开始后本窗口会停止写入设置和历史；清除完成且无残留时应用会退出，有残留或失败会留在界面提示，可重试或退出应用后重新打开。</p>
+        <p class="x-note" id="wipeN" style="margin:0 0 8px">卸载前建议先点一次。会清除本机设置、对话历史和记忆、技能附带文件、定时任务、权限、文件改动记录、日志和模型资料缓存，清掉主 WebView 的输入历史，以及系统钥匙串或凭据管理器里悬浮球保存的 API Key 和 MCP 密钥。运行中的 WebView 本地配置和界面缓存会保留并作为残留报告，不会实删正在使用的配置，因此不会声称全部清空。应用内回收站和改动备份里的文件会尽量移到系统回收站，并失去应用内恢复和撤销能力；不会删除你的原文件、项目里的 .floatball/handoff.md、下载文件夹里的诊断包，也不会修改开机启动和系统权限。清除开始后本窗口会停止写入设置和输入历史；完成后会在界面显示残留，失败或残留都可重试，或点「退出应用」后重新打开。</p>
         <div class="x-wf" style="margin-top:0"><span class="x-res" id="wipeRes" aria-live="polite"></span><button type="button" class="x-sb" id="wipeGo" aria-describedby="wipeN">清除所有数据和密钥</button></div>
         <div id="wipeConfirm" hidden>
-          <p class="x-note" id="wipeConfirmN" style="margin:10px 0 0">再确认一次：此操作不可恢复；清除开始后写入会停止，失败或缓存残留可重试，或退出应用后重新打开。</p>
+          <p class="x-note" id="wipeConfirmN" style="margin:10px 0 0">再确认一次：此操作不可恢复；清除开始后写入会停止，运行中的 WebView 本地配置和界面缓存会保留为残留；失败或残留可重试，或退出应用后重新打开。</p>
           <div class="x-wf"><button type="button" class="x-sb" id="wipeCancel">取消</button><button type="button" class="x-sb" id="wipeConfirmGo">确认清除全部数据和密钥</button></div>
         </div>
         <div class="x-wf" id="wipeExitRow" hidden><button type="button" class="x-sb" id="wipeExit">退出应用</button></div>
