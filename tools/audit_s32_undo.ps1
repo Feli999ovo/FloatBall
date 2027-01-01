@@ -133,11 +133,12 @@ static class Program {
   }
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
-  [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int x, y; }
+  [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int x, y; public uint lPrivate; }
   delegate IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern ushort RegisterClassExW(ref WNDCLASSEX wc);
   [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateWindowExW(uint exStyle, string cls, string title, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr DefWindowProcW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
   [DllImport("user32.dll")] static extern bool DestroyWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] static extern bool UpdateWindow(IntPtr h);
@@ -172,7 +173,7 @@ static class Program {
       string title = args[0], text = Encoding.UTF8.GetString(Convert.FromBase64String(args[1]));
       int x = int.Parse(args[2]), y = int.Parse(args[3]), w = int.Parse(args[4]), h = int.Parse(args[5]);
       ready = args[6];
-      IntPtr inst = Marshal.GetHINSTANCE(typeof(Program).Module);
+      IntPtr inst = GetModuleHandleW(null);
       ProcKeep = new WndProc(Proc);
       var wc = new WNDCLASSEX();
       wc.cbSize = (uint)Marshal.SizeOf(typeof(WNDCLASSEX));
