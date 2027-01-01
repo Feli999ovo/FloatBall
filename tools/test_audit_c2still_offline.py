@@ -1,29 +1,71 @@
-"""离线纯检查：C2 近静/远静审计与静止后回近录帧的脚本约束（不运行桌面/UI/网络）。"""
+"""离线纯检查：C2 近静/远静探针、s37 双侧录帧与 compose 触发（不运行桌面/UI/网络）。"""
 
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS_SCRIPT = ROOT / "tools" / "audit-windows.ps1"
+C2_SCRIPT = ROOT / "tools" / "audit-c2still.ps1"
+PROTO = ROOT / "tools" / "audit_proto.py"
+COMPOSE = ROOT / "tools" / "audit_compose.py"
 
 
 class C2StillAuditOfflineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.raw = WINDOWS_SCRIPT.read_bytes()
-        cls.text = cls.raw.decode("utf-8-sig")
+        cls.win_raw = WINDOWS_SCRIPT.read_bytes()
+        cls.win = cls.win_raw.decode("utf-8-sig")
+        cls.c2_raw = C2_SCRIPT.read_bytes()
+        cls.c2 = cls.c2_raw.decode("utf-8-sig")
+        cls.proto = PROTO.read_text(encoding="utf-8")
+        cls.compose = COMPOSE.read_text(encoding="utf-8")
 
-    def test_script_keeps_utf8_bom(self):
-        self.assertTrue(self.raw.startswith(b"\xef\xbb\xbf"), "audit-windows.ps1 必须保留 UTF-8 BOM")
+    def test_scripts_keep_utf8_bom(self):
+        self.assertTrue(self.win_raw.startswith(b"\xef\xbb\xbf"), "audit-windows.ps1 必须保留 UTF-8 BOM")
+        self.assertTrue(self.c2_raw.startswith(b"\xef\xbb\xbf"), "audit-c2still.ps1 必须保留 UTF-8 BOM")
 
-    def test_c2still_gate_is_explicit_only_and_not_default(self):
-        text = self.text
-        self.assertIn("$onlyTokens = if ($Only) { @($Only.Split(',')) } else { @() }", text)
-        self.assertIn("$script:c2Still = ($onlyTokens -ccontains 'cpu') -and ($onlyTokens -ccontains 'c2still')", text)
-        self.assertIn("$script:c2StillFrame = $onlyTokens -ccontains 'c2still'", text)
-        self.assertIn("if ($script:c2Still) { CpuStillAudit }", text)
-        self.assertEqual(text.count("CpuStillAudit"), 2)  # 定义 + 唯一受显式门控的调用
-        # 旧默认流程和旧 CPU 场景原样保留
+    def test_probe_is_independent_from_160_symbols_and_loaded_at_stable_top(self):
+        win, c2 = self.win, self.c2
+        self.assertIn("# C2 实验探针与 s37 场景独立成工具脚本，不改动 #160 的 CPU 测量函数与 Audit.W 类成员。", win)
+        self.assertIn(". (Join-Path $PSScriptRoot 'audit-c2still.ps1')", win)
+        self.assertLess(win.index("function Want("), win.index(". (Join-Path $PSScriptRoot 'audit-c2still.ps1')"))
+        self.assertLess(win.index(". (Join-Path $PSScriptRoot 'audit-c2still.ps1')"), win.index("# ── 鼠标、键盘"))
+        # 探针只在独立脚本里定义 C2 前缀函数；主脚本只留独立插入点与调用
+        self.assertEqual(win.count("C2StillAudit"), 1)
+        self.assertNotIn("function C2Still", win)
+        self.assertIn("function C2StillAudit", c2)
+        for forbidden in ("function CpuPhase", "function CpuMs", "function ProcKind", "function CpuOne", "function CpuStill", "MemoryNote", "class W", "class Rec"):
+            self.assertNotIn(forbidden, c2)
+        # 主脚本原有 CPU 函数保留；合并 #160 后即使签名扩展也不由本探针改写
+        self.assertIn("function CpuPhase(", win)
+        self.assertIn("function CpuMs(", win)
+        self.assertIn("function ProcKind(", win)
+        self.assertIn("function CpuOne(", win)
+        # C2 自己的类和函数全部用独立命名，避免与 #160 合并时覆盖
+        self.assertIn("public static class C2 {", c2)
+        self.assertIn('EntryPoint = "GetDpiForWindow"', c2)
+        self.assertIn('EntryPoint = "GetPhysicalCursorPos"', c2)
+        self.assertIn('EntryPoint = "GetLastInputInfo"', c2)
+        self.assertIn("public static int C2DpiOf(", c2)
+        self.assertIn("public static string C2Cursor()", c2)
+        self.assertIn("public static string C2LastInputTime()", c2)
+        self.assertIn("function C2StillBall", c2)
+        self.assertIn("function C2StillPosition", c2)
+        self.assertIn("function C2StillAudit", c2)
+        self.assertNotIn("CpuStillAudit", c2)
+        self.assertNotIn("CpuStillBall", c2)
+        self.assertNotIn("CpuStillPosition", c2)
+        self.assertNotIn("[Audit.C2]", win)
+        self.assertIn("[Audit.C2]::C2DpiOf($hw)", c2)
+
+    def test_c2still_gate_is_explicit_cpu_and_c2still_and_not_default(self):
+        win, c2 = self.win, self.c2
+        self.assertIn("$script:c2OnlyTokens = if ($Only) { @($Only.Split(',')) } else { @() }", c2)
+        self.assertIn("$script:c2Still = ($script:c2OnlyTokens -ccontains 'cpu') -and ($script:c2OnlyTokens -ccontains 'c2still')", c2)
+        self.assertIn("$script:c2StillFrame = $script:c2OnlyTokens -ccontains 'c2still'", c2)
+        self.assertIn("if ($script:c2Still) { C2StillAudit }", win)
+        self.assertIn("if ($script:c2StillFrame -or ($Only -and (Want 's37'))) {", win)
+        # 旧默认流程、旧 CPU 场景和旧断言保持原样
         for old in (
             "Scene 's01_待机呼吸' '待机：呼吸、漂浮、眨眼' 'orb' 30 3000 { MoveTo 120 700 }",
             "Scene 's02_悬停眼睛跟随' '指针绕球一圈再移到球上：眼睛跟随、高光视差、好奇' 'orb' 30 1200 {",
@@ -34,73 +76,76 @@ class C2StillAuditOfflineTests(unittest.TestCase):
             "CpuPhase '待机·光标在远处不动（第二次）' 10000 { MoveTo 120 700 }",
             "CpuPhase '睡眠·光标静止' 10000 { }",
             "CpuPhase '睡眠·光标静止（第二次）' 10000 { }",
+            "CpuPhase '待机·光标在远处不动（第二次）' 10000 { MoveTo 120 700 }\n    # 睡着：",
         ):
-            self.assertIn(old, text)
+            self.assertIn(old, win)
+        # 探针只在写 cpu.json 之前调用，不插入 #160 的同位置钩子
+        self.assertLess(win.index("if ($script:c2Still) { C2StillAudit }"), win.index("$script:cpu | ConvertTo-Json"))
 
-    def test_cpu_still_four_segments_match_a5c9992_shape(self):
-        text = self.text
-        block = text[text.index("function CpuStillAudit") : text.index("# 指针绕 (cx,cy)")]
+    def test_four_segments_match_a5c9992_shape_using_unchanged_cpu_phase(self):
+        c2 = self.c2
+        block = c2[c2.index("function C2StillAudit") :]
         # 两轮交错：近(140) 远(240) 各测 10 秒，预停 2 秒；顺序和 #160 一致
         self.assertLess(block.index("foreach ($round in 1, 2)"), block.index("foreach ($dx in 140, 240)"))
         self.assertIn("$zone = if ($dx -eq 140) { '近' } else { '远' }", block)
         self.assertIn('$name = "待机·同水平$($zone)静 #$round"', block)
-        self.assertIn("$probe = @{ dx = $dx; gap = $dx - 48; last = @{}; valid = $false }", block)
+        self.assertIn("$probe = @{ dx = $dx; gap = $dx - 48; valid = $false }", block)
         self.assertIn("Start-Sleep -Milliseconds 50", block)
         self.assertIn("Start-Sleep -Seconds 2", block)
-        self.assertIn("CpuPhase $name 10000 { } $probe", block)
+        self.assertIn("CpuPhase $name 10000 { }", block)
+        self.assertNotIn("CpuPhase $name 10000 { } $probe", block)
+        self.assertIn("$entry = $script:cpu[-1]", block)
+        self.assertIn("$probe.wall_ms = $entry.wall_ms", block)
+        self.assertIn("$entry | Add-Member -NotePropertyName still -NotePropertyValue $probe", block)
         self.assertIn("$probe.settle_ms = $settle.ElapsedMilliseconds", block)
         self.assertIn("$probe.valid = $true", block)
-        self.assertIn("Add-Member -NotePropertyName still -NotePropertyValue $probe", block)
         self.assertIn("$row.comparable = -not $reason", block)
         self.assertIn("$row.comparison_error = $reason", block)
         self.assertIn("同水平近远静四段不可比", block)
         # 前后球位、指针、DPI、进程树核对与可比条件
-        self.assertIn("GetDpiForWindow", text)
-        self.assertIn("GetPhysicalCursorPos", text)
-        self.assertIn("GetLastInputInfo", text)
-        self.assertIn("$dpi -ne 96", text)
-        self.assertIn("$r.Left -ne $BX - 60 -or $r.Right -ne $BX + 60", text)
-        self.assertIn("$r.Top -ne $BY - 60 -or $r.Bottom -ne $BY + 60", text)
-        self.assertIn("[Audit.W]::RootAt($BX, $BY) -ne $hw", text)
-        self.assertIn("$box -ne $probe.ball", text)
-        self.assertIn("$pt.X -ne $BX - $probe.dx -or $pt.Y -ne $BY", text)
-        self.assertIn("$probe.before -ne $probe.landed", text)
-        self.assertIn("$probe.after -ne $probe.before", text)
-        self.assertIn("$probe.end_pids -ne (($ids | Sort-Object) -join ',')", text)
-        self.assertIn("$probe.tree = ($ids | Sort-Object", text)
-        self.assertIn("$probe.last[$id].key -ne $key -or $value -lt $probe.last[$id].ms", text)
+        self.assertIn("C2DpiOf($hw)", c2)
+        self.assertIn("$dpi -ne 96", c2)
+        self.assertIn("$r.Left -ne $BX - 60 -or $r.Right -ne $BX + 60", c2)
+        self.assertIn("$r.Top -ne $BY - 60 -or $r.Bottom -ne $BY + 60", c2)
+        self.assertIn("[Audit.W]::RootAt($BX, $BY) -ne $hw", c2)
+        self.assertIn("$box -ne $probe.ball", c2)
+        self.assertIn("[int]$xy[0] -ne $BX - $probe.dx -or [int]$xy[1] -ne $BY", c2)
+        self.assertIn("$probe.before -ne $probe.landed", c2)
+        self.assertIn("$probe.after -ne $probe.before", c2)
+        self.assertIn("$after.Pids -ne $before.Pids -or $after.Tree -ne $before.Tree", c2)
+        self.assertIn("$probe.tree = $before.Tree", c2)
+        self.assertIn("$probe.end_pids = $after.Pids", c2)
+        self.assertIn("C2ProcSnapshot $script:appPid", c2)
         self.assertIn("段间进程实例或类别更替", block)
         self.assertIn("段间球窗更替", block)
         self.assertIn("存在无效段", block)
 
-    def test_cpupphase_keeps_old_callers_and_reuses_probe(self):
-        text = self.text
-        self.assertIn("function CpuPhase([string]$name, [int]$ms, [scriptblock]$act, $probe) {", text)
-        self.assertIn("function CpuMs($ids, $probe) {", text)
-        self.assertIn("function ProcKind([int]$id, $probe) {", text)
-        self.assertIn("function CpuOne([int]$id, $probe) {", text)
-        # 旧调用只传三个参数，不传 probe 时仍走原逻辑
-        self.assertRegex(text, r"CpuPhase '待机·光标在远处不动' 10000 \{ MoveTo 120 700 \}\r?\n")
-        self.assertIn("if ($probe) {", text)
-        self.assertIn("foreach ($id in $ids) { $kinds[$id] = ProcKind $id $probe }", text)
-        self.assertIn("if ($probe) { foreach ($id in $ids) { $t += CpuOne $id $probe }; return $t }", text)
-        self.assertIn("by_process = $by", text)
-
-    def test_explicit_c2still_frame_capture_is_optional_and_waits_past_idle(self):
-        text = self.text
-        self.assertIn("if ($script:c2StillFrame) {", text)
-        block = text[text.index("if ($script:c2StillFrame) {") : text.index("Scene 's03_点击展开'")]
-        self.assertIn("MoveTo ($BX - 140) $BY; Start-Sleep -Seconds 3", block)
-        self.assertIn("Scene 'c2still_静止后回近'", block)
+    def test_s37_recorded_on_both_sides_under_same_trigger(self):
+        win, proto, compose = self.win, self.proto, self.compose
+        block = win[win.index("if ($script:c2StillFrame -or ($Only -and (Want 's37'))) {") : win.index("Scene 's03_点击展开'")]
+        self.assertIn("Scene 's37_静止后回近'", block)
         self.assertIn("'orb' 30 1200", block)
+        self.assertIn("MoveTo ($BX - 140) $BY; Start-Sleep -Seconds 3", block)
         self.assertIn("M 'onto'", block)
         self.assertIn("Glide ($BX - 140) $BY $BX $BY 400", block)
-        # 该录帧只由显式 c2still 开启；默认流程没有它的调用
-        self.assertLess(text.index("if ($script:c2StillFrame) {"), text.index("Scene 's03_点击展开'"))
-        # s02/s17 不等待 2 秒静止，不能替代这个录帧
-        s02 = text[text.index("Scene 's02_悬停眼睛跟随'") : text.index("MoveTo 120 700; Start-Sleep -Milliseconds 800")]
+        self.assertNotIn("c2still_静止后回近", win)
+        # 原型独立 s37 函数 + 注册点 + 显式 c2still 触发扩展 + 默认全录跳过
+        self.assertIn("async def s37(r):", proto)
+        self.assertIn("await r.move(BX - 140, BY); await r.sleep(3000)", proto)
+        self.assertIn('r.mark("onto"); await r.glide(BX - 140, BY, BX, BY, 400)', proto)
+        self.assertIn('SCENES.append(("s37_静止后回近", "orb", 1200, s37, False))', proto)
+        self.assertIn('if "c2still" in only and "s37" not in only:\n        only.append("s37")', proto)
+        # 默认无 only 时不注册 s37，旧全录不变
+        self.assertNotIn('("s37_静止后回近", "orb", 1200, s37, False),', proto)
+        # compose 明确 s37 关键帧与 c2still 触发（脚本入口扩展 AUDIT_ONLY，不改旧过滤分支）
+        self.assertIn('KEYS["s37"] = [("onto", t) for t in (-200, 0, 100, 200, 400, 800, 1200)]', compose)
+        self.assertIn('def c2_expand_only(value):', compose)
+        self.assertIn('if "c2still" in tokens and "s37" not in tokens:\n        tokens.append("s37")', compose)
+        self.assertIn('os.environ["AUDIT_ONLY"] = c2_expand_only(os.environ.get("AUDIT_ONLY", ""))', compose)
+        # s02/s17 不等待 2 秒静止，不能替代 s37
+        s02 = win[win.index("Scene 's02_悬停眼睛跟随'") : win.index("MoveTo 120 700; Start-Sleep -Milliseconds 800")]
         self.assertNotIn("Start-Sleep -Seconds 2", s02)
-        s17 = text[text.index("Scene 's17_悬停入口'") : text.index("MoveTo 120 700; Start-Sleep -Milliseconds 1200")]
+        s17 = win[win.index("Scene 's17_悬停入口'") : win.index("MoveTo 120 700; Start-Sleep -Milliseconds 1200")]
         self.assertNotIn("Start-Sleep -Seconds 2", s17)
 
 

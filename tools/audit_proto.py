@@ -198,6 +198,12 @@ async def s29(r):
             raise RuntimeError(f"{up} 后 #chatMore 状态不符")
 
 
+async def s37(r):
+    # C2 静止后回近：与 Windows s37 相同，先在球外近处静止 3 秒再滑回球上。
+    await r.move(BX - 140, BY); await r.sleep(3000)
+    r.mark("onto"); await r.glide(BX - 140, BY, BX, BY, 400)
+
+
 # D2：预备步骤仍走可见控件，但不录等待菜单、滚动和假回复的时间；每条都从新页面开始。
 D2_NAME = "D2 Audit Skill"
 
@@ -276,6 +282,10 @@ SCENES = [
 
 async def main():
     out = sys.argv[1]; only = [s for s in (sys.argv[2] if len(sys.argv) > 2 else "").split(",") if s]
+    if "c2still" in only and "s37" not in only:
+        only.append("s37")   # 与 Windows -Only cpu,c2still 同触发，双侧都录 s37
+    if "s37" in only and not any(s[0].startswith("s37") for s in SCENES):
+        SCENES.append(("s37_静止后回近", "orb", 1200, s37, False))
     os.makedirs(out, exist_ok=True)
     # 用本地 http 服务打开原型：file:// 下壁纸画进 canvas 会污染画布，折射读不到像素，玻璃退回纯色深蓝，和 J 看的托管版不一样
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
