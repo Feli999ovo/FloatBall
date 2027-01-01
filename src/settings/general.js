@@ -68,6 +68,7 @@ export function initGeneral() {
   info = null;
   let wipeToken = null;
   let wipeBusy = false;
+  let wipeStopped = false;
   const wipeStatus = (text, bad) => {
     const el = $("wipeRes");
     el.textContent = text;
@@ -175,6 +176,7 @@ export function initGeneral() {
     wipeStatus("正在清除，完成后可退出应用", false);
     try {
       const report = await invoke("wipe_all_data", { token });
+      wipeStopped = true;
       const residual = (report.residual || []).join("；");
       if (report.complete && !residual) {
         $("wipeConfirm").hidden = true;
@@ -190,9 +192,18 @@ export function initGeneral() {
         wipeStatus(`清除未完成：${failures || "请重试"}。写入已停止，可重试或退出应用后重新打开。`, true);
       }
     } catch (e) {
+      const raw = String(e);
+      const marked = raw.startsWith("写入已停止：");
+      if (marked) wipeStopped = true;
+      const stopped = wipeStopped;
+      const msg = marked ? raw.replace(/^写入已停止：\s*/, "") : raw;
       resetWipe();
-      showWipeExit();
-      wipeStatus(`${String(e)}。写入已停止，可重试或退出应用后重新打开。`, true);
+      if (stopped) {
+        showWipeExit();
+        wipeStatus(`${msg}。写入已停止，可重试或退出应用后重新打开。`, true);
+      } else {
+        wipeStatus(`${msg}。可重试。`, true);
+      }
     }
   });
   $("wipeExit").addEventListener("click", async () => {

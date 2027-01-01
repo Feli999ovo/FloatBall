@@ -197,11 +197,11 @@ pub async fn wipe_all_data(
     state.dropped.lock().unwrap().clear();
     if let Err(e) = stop_runtime(&state).await {
         state.wipe_gate.lock().unwrap().finish();
-        return Err(e);
+        return Err(format!("写入已停止：{e}"));
     }
     if let Err(e) = clear_ask_history(&app).await {
         state.wipe_gate.lock().unwrap().finish();
-        return Err(e);
+        return Err(format!("写入已停止：{e}"));
     }
 
     let forbidden = forbidden_roots();
@@ -219,7 +219,7 @@ pub async fn wipe_all_data(
         Ok(report) => report,
         Err(_) => {
             state.wipe_gate.lock().unwrap().finish();
-            return Err("清除失败，请重试".into());
+            return Err("写入已停止：清除失败，请重试".into());
         }
     };
     if report.complete && report.residual.is_empty() {

@@ -1,4 +1,5 @@
 import { initAgents } from "./app/agents.js";
+import "./app/ask-history-guard.js";
 import { initAppearance } from "./app/appearance.js";
 import { initApproval } from "./app/approval.js";
 import { initAttach } from "./app/attach.js";
