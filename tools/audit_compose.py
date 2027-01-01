@@ -10,10 +10,11 @@ import bisect, glob, json, os, shutil, subprocess, sys, tempfile
 from PIL import Image, ImageDraw, ImageFont
 from audit_s32_compare import check_s32_side, install_s32, normalize_only as normalize_s32_only, s32_ids
 from audit_s34b_compare import check_s34b_side, install_s34b, normalize_only as normalize_s34b_only, s34b_ids
+from audit_s33_compare import check_s33_side, install_s33, normalize_only as normalize_s33_only, s33_ids
 
 
 def normalize_only(raw_only):
-    return normalize_s34b_only(normalize_s32_only(raw_only))
+    return normalize_s33_only(normalize_s34b_only(normalize_s32_only(raw_only)))
 
 
 def check_s21(side, platform):
@@ -89,6 +90,7 @@ MISSING = {
 }
 install_s32(KEYS, D2, MISSING)
 install_s34b(KEYS, D2, MISSING)
+install_s33(KEYS, D2, MISSING)
 
 
 def load(d):
@@ -168,6 +170,7 @@ def main():
     only = normalize_only(raw_only)
     ids = s32_ids(ids, raw_only)
     ids = s34b_ids(ids, raw_only)
+    ids = s33_ids(ids, raw_only)
     for sid in ids:
         key = sid.split("_")[0]
         if only and key not in only:
@@ -210,6 +213,16 @@ def main():
             for sk, msg in missing.items():
                 if msg:
                     print(sid, sk, msg)
+        elif key == "s33":
+            ref = next((side for side in (P, Wn) if side and side["ts"]), None)
+            P, pe = check_s33_side(P, "proto")
+            Wn, we = check_s33_side(Wn, "win")
+            missing = {"proto": pe, "win": we}
+            for sk, msg in missing.items():
+                if msg:
+                    if not msg.startswith("未验"):
+                        missing[sk] = "未验：" + msg
+                    print("未验", sid, sk, msg)
         else:
             ref, missing = P or Wn, {sk: MISSING[sk].get(key, "这一边没录到") for sk in MISSING}
             if ref is None:
@@ -250,7 +263,7 @@ def main():
                     hit = next((m[len(prefix):] for m in side["marks"] if m.startswith(prefix)), "未记录落点")
                     d.text((x + 2, y + ch + 20), hit[:32], font=Fs, fill=(255, 241, 220))
         sheet.save(os.path.join(out, f"cmp_{sid}.png"))
-        if (key in D2 or key == "s34b") and not (P or Wn):
+        if (key in D2 or key == "s34b" or key == "s33") and not (P or Wn):
             continue
         if os.environ.get("AUDIT_NOVIDEO"):
             print("ok", sid); continue
@@ -264,7 +277,7 @@ def main():
             fr = Image.new("RGB", (w * 2 + 10, h + 30), (24, 22, 34)); dd = ImageDraw.Draw(fr)
             for j, (name, side, t0) in enumerate([("原型", P, t0p), ("Windows 真机", Wn, t0w)]):
                 if side is None:
-                    msg = missing[("proto", "win")[j]] if key == "s30" or key == "s34b" else "没有"
+                    msg = missing[("proto", "win")[j]] if key in ("s30", "s34b", "s33") else "没有"
                     fr.paste(placeholder(w, h, msg, Fs), (j * (w + 10), 30))
                 else:
                     fr.paste(frame_at(side, t0 + i)[0], (j * (w + 10), 30))
