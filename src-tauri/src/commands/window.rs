@@ -270,6 +270,13 @@ static SETTINGS_BACKDROP_WAIT: PendingBackdrop = PendingBackdrop::new();
 #[cfg(windows)]
 static SETTINGS_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// 已有设置窗仍在首次隐藏加载（页面底图未好、尚未 reveal）时只复用原流程，不提前 show；
+/// 已可见或最小化的窗口才按普通重复打开带到前面。
+#[cfg(any(windows, test))]
+fn existing_settings_should_show(visible: bool, minimized: bool) -> bool {
+    visible || minimized
+}
+
 fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -278,6 +285,15 @@ fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
         let _settings_build = (spec.label == "settings")
             .then(|| SETTINGS_BUILD.lock().unwrap_or_else(|e| e.into_inner()));
         if let Some(w) = app.get_webview_window(spec.label) {
+            #[cfg(windows)]
+            if spec.label == "settings"
+                && !existing_settings_should_show(
+                    w.is_visible().unwrap_or(false),
+                    w.is_minimized().unwrap_or(false),
+                )
+            {
+                return;
+            }
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -367,8 +383,6 @@ fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
         if built.is_err() && spec.label == "settings" {
             SETTINGS_BACKDROP_WAIT.clear();
         }
-        #[cfg(windows)]
-        drop(_settings_build);
         // 抓屏线程在兜底计时前收尾，慢抓屏时不会让 1.5 秒兜底提前露出无玻璃窗口。
         #[cfg(windows)]
         let capture_ms = settings_capture.map(|h| h.join().unwrap_or(0));
@@ -381,6 +395,9 @@ fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
                 ms
             );
         }
+        // 建窗锁保持到抓屏收尾：重复打开不会在抓屏线程还在跑时去碰同一个窗口。
+        #[cfg(windows)]
+        drop(_settings_build);
         match built {
             Err(e) => log::error!("{} window: {e}", spec.label),
             // 页面万一没能自己 show（脚本出错），1.5 秒后兜底显示
@@ -1342,6 +1359,14 @@ mod ctx_tests {
         slot.clear();
         assert!(tx.send(Some(test_backdrop())).is_err());
         assert_eq!(slot.take().await, None);
+    }
+
+    #[test]
+    fn existing_settings_hidden_loading_is_not_shown_early() {
+        assert!(!existing_settings_should_show(false, false));
+        assert!(existing_settings_should_show(true, false));
+        assert!(existing_settings_should_show(false, true));
+        assert!(existing_settings_should_show(true, true));
     }
 }
 
