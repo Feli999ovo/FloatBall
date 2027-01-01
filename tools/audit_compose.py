@@ -214,5 +214,17 @@ def main():
         print("ok", sid, "原型" if P else "-", "Windows" if Wn else "-")
 
 
+# s37：C2 球外近处静止 3 秒后滑回球上，从移动起点对齐看恢复帧。
+KEYS["s37"] = [("onto", t) for t in (-200, 0, 100, 200, 400, 800, 1200)]
+
+
+def c2_expand_only(value):
+    tokens = [o for o in value.split(",") if o]
+    if "c2still" in tokens and "s37" not in tokens:
+        tokens.append("s37")
+    return ",".join(tokens)
+
+
 if __name__ == "__main__":
+    os.environ["AUDIT_ONLY"] = c2_expand_only(os.environ.get("AUDIT_ONLY", ""))
     main()

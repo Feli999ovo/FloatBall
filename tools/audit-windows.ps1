@@ -404,6 +404,8 @@ $REG = @{
 function Log([string]$m) { Write-Host "$([DateTimeOffset]::Now.ToUnixTimeMilliseconds()) $m" }
 function Note([string]$id, [string]$m) { Log "备注 $id：$m"; $script:notes += [pscustomobject]@{ id = $id; note = $m } }
 function Want([string]$id) { if (-not $Only) { return $true }; return ($Only.Split(',') | Where-Object { $id.StartsWith($_) }).Count -gt 0 }
+# C2 实验探针与 s37 场景独立成工具脚本，不改动 #160 的 CPU 测量函数与 Audit.W 类成员。
+. (Join-Path $PSScriptRoot 'audit-c2still.ps1')
 
 # ── 鼠标、键盘（真实输入：mouse_event / keybd_event 走系统输入队列，和真人操作一样） ──
 function MoveTo([int]$x, [int]$y) {
@@ -987,7 +989,18 @@ try { if (-not $d2Only) {
     Log ("唤醒：光标一动到球心眼睛亮起 {0} ms（-1 = 1.5 秒内没看到）" -f $woke)
     $script:cpu += [pscustomobject]@{ phase = '唤醒延迟（光标一动到眼睛亮起）'; ms = $woke }
     Start-Sleep -Milliseconds 800; MoveTo 120 700; Start-Sleep -Seconds 1
+    if ($script:c2Still) { C2StillAudit }
     $script:cpu | ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')
+  }
+
+  if ($script:c2StillScene) {
+    Ensure-Collapsed; MoveTo 120 700; Start-Sleep -Milliseconds 600
+    # 显式 s37/c2still：球外近处（gap=92 < 120）静止 3 秒进入放慢档后再移回球上；不进入旧默认全录。
+    Scene 's37_静止后回近' '球外近处静止 3 秒后移回球上：眼睛跟随与悬停恢复' 'orb' 30 1200 {
+      MoveTo ($BX - 140) $BY; Start-Sleep -Seconds 3
+      M 'onto'
+      Glide ($BX - 140) $BY $BX $BY 400
+    }
   }
 
   Scene 's03_点击展开' '点击：poke 压扁 + 球拉成胶囊 + 卡片' 'wide' 25 1800 { MoveTo $BX $BY; Start-Sleep -Milliseconds 100; M 'click'; LDown; Start-Sleep -Milliseconds 90; LUp; M 'up' }

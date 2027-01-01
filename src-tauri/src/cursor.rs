@@ -1,6 +1,6 @@
 //! 小球唯一的光标采样线程。一次平台读数先交拖动/贴边，再按独立节拍发给眼睛。
 //! WebView 的订阅、捕获变化和退出都能打断等待。没有消费者时完全停在条件变量上。
-//! Windows：等越过 4px 约 2ms，拖动 8ms，近球悬停 3ms，远端悬停最迟 25ms。
+//! Windows：等越过 4px 约 2ms，拖动 8ms，近球悬停 3ms（指针静止约 2 秒后 25ms，一动即恢复），远端悬停最迟 25ms。
 //! 眼睛：近且刚动 30Hz，近但不动 10Hz，远 4Hz；睡眠检查 20Hz。
 
 use crate::orb_drag::{hover_gap, Motion};
@@ -14,6 +14,12 @@ pub const NEAR: f64 = 300.0 + 60.0;
 pub const FAST: Duration = Duration::from_millis(33);
 pub const MID: Duration = Duration::from_millis(100);
 pub const SLOW: Duration = Duration::from_millis(250);
+/// 近球读光标：指针在动，或刚停下还不到 NEAR_IDLE
+pub const NEAR_POLL: Duration = Duration::from_millis(3);
+/// 近球连续静止 NEAR_IDLE 后的读光标间隔，与远处相同；移动最多晚 25ms 发现并立即回到 NEAR_POLL
+pub const NEAR_REST: Duration = Duration::from_millis(25);
+/// 指针连续静止约 2 秒后才放慢近球采样（C2）
+pub const NEAR_IDLE: Duration = Duration::from_secs(2);
 /// 不读的时候（隐藏、最小化、全屏）多久再看一眼
 pub const PAUSED: Duration = Duration::from_millis(500);
 /// 停了这么久算「停着」，从 30Hz 降到 10Hz
@@ -303,15 +309,56 @@ impl Eyes {
     }
 }
 
-fn interval(m: &Motion, gap: Option<f64>, sleeping: bool) -> Option<Duration> {
+/// 近球读光标的静止计时：指针、窗口或按键有活动就重新计约 2 秒。
+#[derive(Default)]
+struct Rest {
+    cursor: Option<(f64, f64)>,
+    win: Option<(f64, f64)>,
+    since: Option<Instant>,
+}
+
+impl Rest {
+    fn reset(&mut self) {
+        self.cursor = None;
+        self.win = None;
+        self.since = None;
+    }
+
+    /// 记录这一帧；返回是否已连续静止约 2 秒（可放慢近球读光标）。
+    /// active = 正在拖动或鼠标按着，算活动，不进入静止。
+    fn observe(&mut self, now: Instant, cursor: (f64, f64), win: (f64, f64), active: bool) -> bool {
+        let moved = self
+            .cursor
+            .is_some_and(|q| (q.0 - cursor.0).abs() >= 0.5 || (q.1 - cursor.1).abs() >= 0.5);
+        let shifted = self
+            .win
+            .is_some_and(|q| (q.0 - win.0).abs() >= 0.5 || (q.1 - win.1).abs() >= 0.5);
+        if self.cursor.is_none() || self.win.is_none() || moved || shifted || active {
+            self.since = Some(now);
+        }
+        // 只在首次或真的越过 0.5px 时移动锚点，连续小步慢动才能累计到阈值。
+        if self.cursor.is_none() || moved {
+            self.cursor = Some(cursor);
+        }
+        if self.win.is_none() || shifted {
+            self.win = Some(win);
+        }
+        self.since
+            .is_some_and(|t| now.saturating_duration_since(t) >= NEAR_IDLE)
+    }
+}
+
+fn interval(m: &Motion, gap: Option<f64>, sleeping: bool, idle: bool) -> Option<Duration> {
     if m.active() {
         return Some(Duration::from_millis(if m.dragging() { 8 } else { 2 }));
     }
     gap.map(|g| {
         if sleeping {
             SLEEP_POLL
+        } else if g < 120.0 && !idle {
+            NEAR_POLL
         } else {
-            Duration::from_millis(if g < 120.0 { 3 } else { 25 })
+            NEAR_REST
         }
     })
 }
@@ -322,6 +369,7 @@ fn run<R: Runtime>(app: AppHandle<R>) {
         pace: Pace::new(),
         ..Eyes::default()
     };
+    let mut rest = Rest::default();
     let mut motion = Motion::default();
     let mut src = Source::default();
     let mut seq = 0;
@@ -337,6 +385,7 @@ fn run<R: Runtime>(app: AppHandle<R>) {
             layout = signal.layout;
             src = Source::default();
             eyes.pause();
+            rest.reset();
         }
         let b = drag.poll(&mut motion);
         if b.cancelled {
@@ -374,6 +423,7 @@ fn run<R: Runtime>(app: AppHandle<R>) {
                 let _ = app.emit_to("main", "orb-hover", h);
             }
             eyes.pause();
+            rest.reset();
             b.finish();
             wait(signal.ticket, needed.then_some(PAUSED));
             continue;
@@ -413,8 +463,10 @@ fn run<R: Runtime>(app: AppHandle<R>) {
         }
         #[cfg(target_os = "macos")]
         crate::stage::pointer(&app, Some(s.cursor), motion.active());
+        let active = s.down == Some(true) || motion.active();
+        let idle = rest.observe(s.at, s.cursor, s.win, active);
         let gap = b.area.map(|a| hover_gap(s.cursor, s.win, s.scale, a));
-        let mut next = interval(&motion, gap.filter(|_| hover.is_some()), w.sleeping);
+        let mut next = interval(&motion, gap.filter(|_| hover.is_some()), w.sleeping, idle);
         if passthrough && !motion.active() {
             next = Some(if w.sleeping {
                 SLEEP_POLL
@@ -438,6 +490,7 @@ fn run<R: Runtime>(app: AppHandle<R>) {
             next = Some(next.map_or(delay, |d| d.min(delay)));
         } else {
             eyes.pause();
+            rest.reset();
         }
         b.finish();
         #[cfg(windows)]
@@ -972,13 +1025,13 @@ mod tests {
         let mut s = Sample::test(Instant::now(), (12.0, 12.0));
         let mut e = Eyes::default();
         let m = Motion::default();
-        assert_eq!(interval(&m, None, false), None);
+        assert_eq!(interval(&m, None, false, false), None);
         assert_eq!(
-            interval(&m, Some(500.0), false),
+            interval(&m, Some(500.0), false, false),
             Some(Duration::from_millis(25))
         );
-        assert_eq!(interval(&m, Some(0.0), true), Some(SLEEP_POLL));
-        let tick = interval(&m, Some(0.0), false).unwrap();
+        assert_eq!(interval(&m, Some(0.0), true, false), Some(SLEEP_POLL));
+        let tick = interval(&m, Some(0.0), false, false).unwrap();
         let mut n = 0;
         for _ in 0..333 {
             if e.step(&s, true, false).0.is_some() {
@@ -990,6 +1043,91 @@ mod tests {
             s.cursor.0 += 1.0;
         }
         assert!((26..=31).contains(&n));
+    }
+
+    #[test]
+    fn near_static_slows_after_two_seconds_and_moves_back_fast() {
+        let t = Instant::now();
+        let m = Motion::default();
+        let mut rest = Rest::default();
+        // 第一帧开始计静止；2 秒内仍按 3ms 读
+        let idle = rest.observe(t, (100.0, 100.0), (0.0, 0.0), false);
+        assert!(!idle);
+        assert_eq!(interval(&m, Some(0.0), false, idle), Some(NEAR_POLL));
+        let idle = rest.observe(
+            t + NEAR_IDLE - Duration::from_millis(1),
+            (100.0, 100.0),
+            (0.0, 0.0),
+            false,
+        );
+        assert!(!idle);
+        assert_eq!(interval(&m, Some(0.0), false, idle), Some(NEAR_POLL));
+        // 满 2 秒后放慢到 25ms（和远处相同）
+        let idle = rest.observe(t + NEAR_IDLE, (100.0, 100.0), (0.0, 0.0), false);
+        assert!(idle);
+        assert_eq!(interval(&m, Some(0.0), false, idle), Some(NEAR_REST));
+        assert_eq!(interval(&m, Some(92.0), false, idle), Some(NEAR_REST));
+        // 动 1px 的当帧就恢复 3ms
+        let t1 = t + NEAR_IDLE + NEAR_REST;
+        let idle = rest.observe(t1, (101.0, 100.0), (0.0, 0.0), false);
+        assert!(!idle);
+        assert_eq!(interval(&m, Some(0.0), false, idle), Some(NEAR_POLL));
+        // 不到 0.5px 的抖动不算动，仍然静止
+        let idle = rest.observe(
+            t1 + NEAR_IDLE - Duration::from_millis(1),
+            (101.2, 100.0),
+            (0.0, 0.0),
+            false,
+        );
+        assert!(!idle);
+        let idle = rest.observe(t1 + NEAR_IDLE, (101.2, 100.0), (0.0, 0.0), false);
+        assert!(idle);
+        // 按住鼠标 / 窗口移动都算活动，重新计 2 秒
+        let idle = rest.observe(t1 + NEAR_IDLE + NEAR_REST, (101.2, 100.0), (0.0, 0.0), true);
+        assert!(!idle);
+        let t2 = t1 + NEAR_IDLE + NEAR_REST + NEAR_IDLE;
+        let idle = rest.observe(t2, (101.2, 100.0), (5.0, 0.0), false);
+        assert!(!idle);
+        // 远处/睡眠档位不变
+        assert_eq!(interval(&m, Some(200.0), false, true), Some(NEAR_REST));
+        assert_eq!(interval(&m, Some(0.0), true, true), Some(SLEEP_POLL));
+    }
+
+    #[test]
+    fn near_static_reads_drop_after_idle_window() {
+        let t0 = Instant::now();
+        let m = Motion::default();
+        let mut rest = Rest::default();
+        let (mut t, mut reads) = (t0, 0);
+        let mut idle_at: Option<Duration> = None;
+        while t < t0 + Duration::from_secs(10) {
+            let idle = rest.observe(t, (10.0, 10.0), (0.0, 0.0), false);
+            if idle && idle_at.is_none() {
+                idle_at = Some(t.saturating_duration_since(t0));
+            }
+            let next = interval(&m, Some(0.0), false, idle).unwrap();
+            t += next;
+            reads += 1;
+        }
+        assert!(idle_at.is_some_and(|d| d >= NEAR_IDLE && d <= NEAR_IDLE + NEAR_POLL));
+        // 原来 10 秒约 3334 次（3ms）；前 2 秒 3ms、后 8 秒 25ms，约 987 次
+        assert!((950..=1020).contains(&reads), "reads={reads}");
+    }
+
+    #[test]
+    fn subpixel_slow_motion_accumulates_to_restore_fast() {
+        let t0 = Instant::now();
+        let mut rest = Rest::default();
+        let mut x = 0.0;
+        assert!(!rest.observe(t0, (x, 0.0), (0.0, 0.0), false));
+        let mut t = t0;
+        // 每 100ms 移 0.2px，持续 2.4 秒：每累计 0.6px 才重置活动时刻。
+        // 若逐帧重置锚点，0.2px 的单步永远不达 0.5px，2 秒后会被误判为静止。
+        for i in 1..=24 {
+            t += Duration::from_millis(100);
+            x += 0.2;
+            assert!(!rest.observe(t, (x, 0.0), (0.0, 0.0), false), "step {i}");
+        }
     }
 
     #[test]
