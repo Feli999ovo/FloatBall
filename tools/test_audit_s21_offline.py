@@ -22,8 +22,11 @@ INDEX = ROOT / "src" / "index.html"
 
 def load_compose():
     spec = importlib.util.spec_from_file_location("audit_compose_offline", COMPOSE)
+    assert spec is not None
+    loader = spec.loader
+    assert loader is not None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    loader.exec_module(mod)
     return mod
 
 
@@ -37,6 +40,22 @@ def write_side(root, name, marks, ts, color=(0, 0, 255), meta=None):
     meta = meta if meta is not None else {"id": "s21_交给终端", "frames": len(ts), "error": None}
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     return d
+
+
+def count_blue_red(img):
+    colors = img.getcolors(img.width * img.height)
+    if colors is None:
+        return 0, 0
+    blue = red = 0
+    for count, color in colors:
+        if len(color) < 3:
+            continue
+        r, g, b = color[0], color[1], color[2]
+        if b > 180 and r < 80 and g < 80:
+            blue += count
+        if r > 180 and g < 80 and b < 80:
+            red += count
+    return blue, red
 
 
 def run_compose(proto, win, out):
@@ -117,9 +136,7 @@ class S21ComposeTests(unittest.TestCase):
             self.assertIn("未验", printed)
             self.assertIn("enter", printed)
             sheet = Image.open(out / "cmp_s21_交给终端.png").convert("RGB")
-            pixels = list(sheet.getdata())
-            blue = sum(1 for r, g, b in pixels if b > 180 and r < 80 and g < 80)
-            red = sum(1 for r, g, b in pixels if r > 180 and g < 80 and b < 80)
+            blue, red = count_blue_red(sheet)
             self.assertGreater(blue, 1000)
             self.assertEqual(red, 0)  # Windows 缺 enter 时不能拿 start 帧（红色）冒充对拍
 
@@ -132,9 +149,7 @@ class S21ComposeTests(unittest.TestCase):
             printed = run_compose(Path(tmp) / "proto", Path(tmp) / "win", out)
             self.assertNotIn("未验", printed)
             sheet = Image.open(out / "cmp_s21_交给终端.png").convert("RGB")
-            pixels = list(sheet.getdata())
-            blue = sum(1 for r, g, b in pixels if b > 180 and r < 80 and g < 80)
-            red = sum(1 for r, g, b in pixels if r > 180 and g < 80 and b < 80)
+            blue, red = count_blue_red(sheet)
             self.assertGreater(blue, 1000)
             self.assertGreater(red, 1000)
 
@@ -163,9 +178,11 @@ class S21RecorderOfflineTests(unittest.TestCase):
         html = INDEX.read_text(encoding="utf-8")
         more = re.search(r'<button[^>]*id="moreBtn"[^>]*>', html)
         self.assertIsNotNone(more)
+        assert more is not None
         self.assertIn('aria-label="更多：钉住、临时对话、交给终端、存为技能"', more.group(0))
         ho_item = re.search(r'<button[^>]*data-cm="ho"[^>]*>.*?</button>', html, re.S)
         self.assertIsNotNone(ho_item)
+        assert ho_item is not None
         self.assertIn("交给终端", ho_item.group(0))
         self.assertIn('id="vHo"', html)
         self.assertIn('id="hoCancel"', html)
@@ -175,6 +192,7 @@ class S21RecorderOfflineTests(unittest.TestCase):
         proto = PROTO.read_text(encoding="utf-8")
         m = re.search(r"async def s21\(r\):\n(.*?)\nasync def s22", proto, re.S)
         self.assertIsNotNone(m)
+        assert m is not None
         block = m.group(1)
         self.assertIn('r.mark("enter")', block)
         self.assertLess(block.index('r.mark("enter")'), block.index('data-cm=ho'))
@@ -183,7 +201,6 @@ class S21RecorderOfflineTests(unittest.TestCase):
     def test_compose_source_has_s21_unverified_guard(self):
         text = COMPOSE.read_text(encoding="utf-8")
         self.assertIn("def check_s21", text)
-        self.assertIn('elif key == "s21":', text)
         self.assertIn('elif key == "s21":', text)
         self.assertIn('P, pe = check_s21(P, "proto")', text)
         self.assertIn('Wn, we = check_s21(Wn, "win")', text)
