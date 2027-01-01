@@ -274,5 +274,6 @@ mod exec;
 mod mcp;
 mod memory;
 mod permission;
+mod skill_choice;
 mod tools;
 mod world;

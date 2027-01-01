@@ -1,6 +1,6 @@
 // 输入框「/」选技能：药丸 + 候选菜单（照 design-reference/index.html 的 .x-skpill / .x-slash）。
 // 只列已启用且主控确实有权用的技能；药丸按会话保存，不写进消息和历史。
-import { $, ask, mutable, S } from "./state.js";
+import { $, ask, invoke, listen, mutable, S } from "./state.js";
 
 const ICONS = {
   doc: [
@@ -117,9 +117,14 @@ export function availableSkills(cfg = S.cfg) {
   return skills.filter((s) => s && s.id && !s._new && s.name && s.on !== false && allowed.has(s.id));
 }
 
-function skillById(id) {
+function skillById(id, cfg = S.cfg) {
   if (!id) return null;
-  return availableSkills().find((s) => s.id === id) || null;
+  return availableSkills(cfg).find((s) => s.id === id) || null;
+}
+
+// 供发送/队列重试时按当前配置重新校验技能 id（已启用且主控有权用）。
+export function availableSkill(id, cfg = S.cfg) {
+  return skillById(id, cfg);
 }
 
 function currentPick(conv) {
@@ -335,6 +340,28 @@ export function syncSlash() {
   }
 }
 
+// 配置/技能变化后重算药丸与菜单。若同树有 #139 的 refreshConfig，会先置 mutable.skillsStale，
+// 这里等它刷新完再同步；没有该刷新点时自行补拉配置或等原 config 监听写回。
+let configRevision = 0;
+async function syncSlashConfig(reload) {
+  const request = ++configRevision;
+  if ("skillsStale" in mutable) {
+    for (let i = 0; i < 100 && mutable.skillsStale; i++) await new Promise((r) => setTimeout(r, 10));
+  } else if (reload) {
+    try {
+      const cfg = await invoke("get_config");
+      if (request !== configRevision) return;
+      S.cfg = cfg;
+    } catch (_) {
+      return;
+    }
+  } else {
+    const before = S.cfg;
+    for (let i = 0; i < 20 && S.cfg === before; i++) await new Promise((r) => setTimeout(r, 10));
+  }
+  if (request === configRevision) syncSlash();
+}
+
 export function initSlash() {
   if (menu) return;
   ensureStyle();
@@ -410,4 +437,15 @@ export function initSlash() {
   lastConv = S.conv;
   mutable.syncSlash = syncSlash;
   renderPill();
+}
+
+let configListening = false;
+// 在 initMonitors 之后调用：若同树有 #139 的 refreshConfig，它的监听先置 mutable.skillsStale，
+// 这里再等它刷新完；本树没有时由 syncSlashConfig 自行等待/补拉。
+export function initSlashSync() {
+  if (configListening) return;
+  configListening = true;
+  if (typeof listen !== "function") return;
+  listen("config", () => syncSlashConfig(false));
+  listen("skills:changed", () => syncSlashConfig(true));
 }

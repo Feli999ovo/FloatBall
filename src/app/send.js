@@ -6,6 +6,7 @@ import { addUserBubble, askHistory, saveMsg, scrollEnd } from "./conversation.js
 import { autosize } from "./input.js";
 import { calm } from "./jelly.js";
 import { buildContent, historyText } from "./receipt.js";
+import { availableSkill, clearPickedSkill, pickedSkill } from "./slash.js";
 import { $, ask, chatTitle, invoke, mutable, orb, S } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
@@ -55,6 +56,10 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
     } catch {}
   }
   const first = conv.msgs.length === 1;
+  // 队列/重试可能在配置变化后才出队：按当前配置重新校验独立技能 id，交给 chat.js 读取。
+  // biome-ignore lint/complexity/noArguments: 保持函数签名，和预算分支新增的 marker 参数合并时不冲突
+  const asked = arguments[1]?.skill;
+  conv.forcedSkill = asked ? availableSkill(asked)?.id || null : null;
   if (first) {
     // 原型 syncChat：第一条是截图消息时标题用它的 um.title（「截图 宽×高」/ 窗口标题），提问文字不进标题
     const shot = attach.find((a) => a.label);
@@ -180,15 +185,17 @@ export async function send(textArg) {
       }
     }
   }
+  const skill = pickedSkill(c)?.id || null;
   c.attach = [];
   if (textArg === undefined) flyAsk(text);
   // 只开了胶囊：字飞进眼睛后卡片才出来（原型回车后 680ms openChat）
   if (S.open && !S.card) showCardIn(calm() ? 0 : CARD_MS);
   ask.value = "";
+  if (skill) clearPickedSkill(c);
   autosize();
   renderAttach();
   mutable.historyIndex = -1;
-  dispatchPrompt(c, { text, attach, shared, skippedShare, plan, temporary });
+  dispatchPrompt(c, { text, attach, shared, skippedShare, plan, temporary, skill });
 }
 
 export function initSend() {

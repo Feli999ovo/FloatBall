@@ -157,40 +157,21 @@ export function initMonitors() {
   setInterval(() => {
     if (S.cfg && S.cfg.screen === "mouse") screenCheck();
   }, 700);
-  // 两种广播读的是同一份快照。只认最后一次请求，但不能让技能更新吞掉尚未应用的设置。
-  let revision = 0,
-    settingsChanged = false;
-  async function refreshConfig(settings) {
-    const request = ++revision;
-    settingsChanged ||= settings;
-    mutable.skillsStale = true;
+  listen("config", async () => {
     const was = S.cfg ? S.cfg.auto_dock + "|" + S.cfg.orb_size : "";
-    const skillCount = S.cfg?.skills?.length;
     try {
-      const cfg = await invoke("get_config");
-      if (request !== revision) return;
-      S.cfg = cfg;
+      S.cfg = await invoke("get_config");
     } catch (_) {
       return;
     }
-    mutable.skillsStale = false;
-    mutable.syncSlash?.();
-    if (!settingsChanged) {
-      // 技能使用次数变化也会广播；只有库的总数变了才需重画任务页入口。
-      if (skillCount !== S.cfg.skills?.length && !$("#vTask").hidden) renderTasks();
-      return;
-    }
-    settingsChanged = false;
     applyLook();
     updateEmpty();
     if (!$("#vTask").hidden) rtRefresh().then(renderTasks);
     // 改了贴边开关或小球大小：重新贴一次
     if (was !== S.cfg.auto_dock + "|" + S.cfg.orb_size && !S.open) setTimeout(settle, 60);
     if (S.cfg.screen === "main") setTimeout(() => screenCheck(), 120);
-  }
-  listen("config", () => refreshConfig(true));
-  listen("skills:changed", () => refreshConfig(false));
-  // 技能库「在对话里试试」：保持原有可见预填入口（药丸另有 / 触发，不替代这个入口）
+  });
+  // 技能库「在对话里试试」：展开对话，输入框里带上这个技能（程序没有原型的「/」调用，改成写明用哪个技能，由你补完再发）
   listen("skill:try", async ({ payload }) => {
     newChat();
     await expand("chat");

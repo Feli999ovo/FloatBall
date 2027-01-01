@@ -1,7 +1,7 @@
 // node tools/check-slash-pill.mjs：不启动浏览器，加载真实的 state.js / slash.js，检查 / 菜单与药丸的关键行为。
 import assert from "node:assert/strict";
 import { initState, S, ask } from "../src/app/state.js";
-import { availableSkills, clearPickedSkill, initSlash, pickedSkill, syncSlash } from "../src/app/slash.js";
+import { availableSkill, availableSkills, clearPickedSkill, initSlash, pickedSkill, syncSlash } from "../src/app/slash.js";
 
 class Event {
   constructor(type, init = {}) {
@@ -214,6 +214,10 @@ assert.deepEqual(
   ["周报写法", "代码审查"],
   "只列已启用且主控有权用的技能",
 );
+assert.equal(availableSkill("s1")?.name, "周报写法");
+assert.equal(availableSkill("s2"), null, "停用技能不通过发送校验");
+assert.equal(availableSkill("s3"), null, "未分配给主控的技能不通过发送校验");
+assert.equal(availableSkill("unknown"), null);
 
 ask.focus();
 ask.value = "/";

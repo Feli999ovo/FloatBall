@@ -39,6 +39,8 @@ use tools::{arg, host, short};
 
 mod exec;
 
+mod skill_choice;
+
 mod delegate;
 
 #[cfg(test)]
@@ -136,6 +138,8 @@ pub struct Task {
     pub boundary: Mutex<guard::Boundary>,
     /// MCP 服务器（工具在每次请求模型前按当前连接列出）
     mcp: Mutex<Option<Arc<crate::mcp::Manager>>>,
+    /// 这一轮用户显式选择的技能 id（只接受主控已分配且启用的技能）
+    forced_skill: Mutex<Option<String>>,
 }
 
 impl Task {
@@ -188,7 +192,13 @@ impl Task {
             last_delegate: Mutex::new(None),
             boundary: Mutex::new(guard::Boundary::default()),
             mcp: Mutex::new(None),
+            forced_skill: Mutex::new(None),
         })
+    }
+
+    /// 记录这一轮用户显式选择的技能 id；是否有效、是否主控在运行时按当前配置校验。
+    pub(crate) fn set_forced_skill(&self, skill: Option<String>) {
+        *self.forced_skill.lock().unwrap() = skill.filter(|id| !id.trim().is_empty());
     }
 
     /// 接上 MCP 服务器：它们的工具和内置工具一起列给模型，走同一套审批
@@ -242,6 +252,14 @@ impl Task {
             // 不认 tools 的服务 / 模型：去掉工具再问
             let mut no_tools = false;
             let mut prompt = self.cfg.agent_prompt(agent);
+            if lead && self.routine.is_none() {
+                let chosen = self.forced_skill.lock().unwrap().clone();
+                if let Some(extra) =
+                    skill_choice::forced_skill_prompt(&self.cfg, agent, chosen.as_deref())
+                {
+                    prompt.push_str(&extra);
+                }
+            }
             if let Some(store) = self.world.memory_store() {
                 let facts = store.recent(&agent.id);
                 if !facts.is_empty() {

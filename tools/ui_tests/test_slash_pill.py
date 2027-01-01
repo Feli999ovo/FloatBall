@@ -121,6 +121,7 @@ async def test_slash_send_text_and_empty_default(orb_page):
     check(probe["q"] == "试一下", "用户再次明确回车才发送可见的默认文字")
     check(last_user_content(await pg.evaluate("__mock.lastMessages")) == "试一下",
           "发送给模型前不改写用户文字")
+    check(await pg.locator("#skillPill").count() == 0, "发送后药丸清除，不留给下一条")
     await pg.evaluate("__mock.finishChatProbe()")
     await pg.wait_for_function("!S.busy")
 
@@ -136,3 +137,31 @@ async def test_slash_send_text_and_empty_default(orb_page):
           "未选 /name text 不剥掉前缀或改写消息")
     await pg.evaluate("__mock.finishChatProbe()")
     check(not errs, "药丸发送原文无页面错误 " + "; ".join(errs))
+
+
+async def test_slash_queue_carries_skill_and_clears_pill(orb_page):
+    pg, _, errs = orb_page
+    await setup(pg)
+    await pg.fill("#ask", "第一条")
+    await pg.press("#ask", "Enter")
+    await pg.wait_for_function("__mock.chatProbe.length === 1")
+    await pg.fill("#ask", "/")
+    await pg.locator("#slash button", has_text="周报写法").click()
+    await pg.fill("#ask", "第二条")
+    await pg.press("#ask", "Enter")
+    await pg.wait_for_function("S.conv.queue.length === 1")
+    item = await pg.evaluate("({ text: S.conv.queue[0].text, skill: S.conv.queue[0].skill })")
+    check(item == {"text": "第二条", "skill": "s1"}, "排队消息保留独立技能 id")
+    check(await pg.locator("#skillPill").count() == 0, "排队发送后药丸清除")
+
+    await pg.evaluate("""() => {
+        __mock.cfg.skills = __mock.cfg.skills.map(s => s.id === 's1' ? { ...s, on: false } : s);
+        __emit('skills:changed');
+    }""")
+    await pg.wait_for_function("S.cfg.skills.find(s => s.id === 's1').on === false")
+    await pg.evaluate("__mock.finishChatProbe()")
+    await pg.wait_for_function("__mock.chatProbe.length === 2")
+    probe = await pg.evaluate("__mock.chatProbe.at(-1)")
+    check(probe["q"] == "第二条", "队列出队后仍按原文发送")
+    await pg.evaluate("__mock.finishChatProbe()")
+    check(not errs, "排队技能消息无页面错误 " + "; ".join(errs))
