@@ -1,0 +1,308 @@
+// node tools/check-slash-pill.mjs：不启动浏览器，加载真实的 state.js / slash.js，检查 / 菜单与药丸的关键行为。
+import assert from "node:assert/strict";
+import { initState, S, ask } from "../src/app/state.js";
+import { availableSkills, clearPickedSkill, initSlash, pickedSkill, syncSlash } from "../src/app/slash.js";
+
+class Event {
+  constructor(type, init = {}) {
+    this.type = type;
+    this.key = init.key || "";
+    this.isComposing = !!init.isComposing;
+    this.bubbles = !!init.bubbles;
+    this.cancelable = !!init.cancelable;
+    this.defaultPrevented = false;
+    this.propagationStopped = false;
+  }
+  preventDefault() {
+    this.defaultPrevented = true;
+  }
+  stopPropagation() {
+    this.propagationStopped = true;
+  }
+  stopImmediatePropagation() {
+    this.propagationStopped = true;
+  }
+}
+
+class El {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.style = {};
+    this.dataset = {};
+    this.attrs = {};
+    this.listeners = {};
+    this.hidden = false;
+    this.className = "";
+    this.classList = { contains: () => false };
+    this.id = "";
+    this._text = "";
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.value = "";
+    this.scrollHeight = 20;
+    this.offsetWidth = 280;
+    this.scrollTop = 0;
+  }
+  get isConnected() {
+    let n = this;
+    while (n.parentNode) n = n.parentNode;
+    return n === document.body || n === document.head;
+  }
+  set textContent(v) {
+    this._text = String(v);
+    this.children = [];
+  }
+  get textContent() {
+    return this._text + this.children.map((c) => c.textContent).join("");
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      n.parentNode = this;
+      this.children.push(n);
+    }
+  }
+  appendChild(n) {
+    this.append(n);
+    return n;
+  }
+  insertBefore(n, ref) {
+    n.parentNode = this;
+    const i = this.children.indexOf(ref);
+    if (i < 0) this.children.push(n);
+    else this.children.splice(i, 0, n);
+    return n;
+  }
+  replaceChildren(...nodes) {
+    this.children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    if (!this.parentNode) return;
+    this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+    this.parentNode = null;
+  }
+  contains(n) {
+    return n === this || this.children.some((c) => c.contains(n));
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+    if (k === "id") this.id = String(v);
+  }
+  getAttribute(k) {
+    return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null;
+  }
+  removeAttribute(k) {
+    delete this.attrs[k];
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ??= []).push(fn);
+  }
+  dispatchEvent(e) {
+    e.target = this;
+    for (const fn of this.listeners[e.type] || []) fn(e);
+    return !e.defaultPrevented;
+  }
+  focus() {
+    document.activeElement = this;
+  }
+  blur() {
+    if (document.activeElement === this) document.activeElement = null;
+  }
+  setSelectionRange(a, b) {
+    this.selectionStart = a;
+    this.selectionEnd = b;
+  }
+  scrollIntoView() {}
+  getBoundingClientRect() {
+    return { left: 20, top: 30, right: 120, bottom: 50, width: 100, height: 20 };
+  }
+  querySelector(sel) {
+    if (sel.startsWith("#")) {
+      const id = sel.slice(1);
+      const hit = walk(this).find((e) => e.id === id);
+      return hit || null;
+    }
+    if (sel === "button") return walk(this).find((e) => e.tagName === "BUTTON") || null;
+    return null;
+  }
+}
+
+function walk(el, out = []) {
+  for (const c of el.children) {
+    out.push(c);
+    walk(c, out);
+  }
+  return out;
+}
+
+const registry = new Map();
+function make(tag, id) {
+  const el = new El(tag);
+  if (id) {
+    el.id = id;
+    registry.set(id, el);
+  }
+  return el;
+}
+const head = make("head");
+const body = make("body");
+const capsule = make("form", "capsule");
+const attach = make("div", "attach");
+const msgs = make("div", "msgs");
+const title = make("div", "title");
+const orb = make("div", "orb");
+const askEl = make("textarea", "ask");
+capsule.append(attach, askEl);
+body.append(capsule, msgs, title);
+head.appendChild(make("style"));
+
+const document = {
+  head,
+  body,
+  activeElement: null,
+  createElement: (tag) => new El(tag),
+  createElementNS: (_ns, tag) => new El(tag),
+  getElementById: (id) => registry.get(id) || walk(body).find((e) => e.id === id) || walk(head).find((e) => e.id === id) || null,
+  querySelector: (sel) => {
+    if (sel.startsWith("#")) return registry.get(sel.slice(1)) || null;
+    return null;
+  },
+  addEventListener() {},
+};
+class MutationObserver {
+  observe() {}
+}
+const window = {
+  __TAURI__: {
+    core: { invoke: async () => null, Channel: class {} },
+    event: { listen: () => {} },
+    window: { getCurrentWindow: () => ({}) },
+    dpi: {},
+  },
+  addEventListener() {},
+};
+globalThis.window = window;
+globalThis.document = document;
+globalThis.MutationObserver = MutationObserver;
+globalThis.Event = Event;
+globalThis.innerWidth = 364;
+globalThis.innerHeight = 377;
+
+initState();
+initSlash();
+assert.equal(ask, askEl);
+
+const cfg = {
+  agents: [{ id: "lead", skills: ["s1", "s2", "s4"] }, { id: "research", skills: ["s3"] }],
+  skills: [
+    { id: "s1", name: "周报写法", when: "写周报时", on: true, icon: "write" },
+    { id: "s2", name: "停用技能", when: "停用", on: false, icon: "doc" },
+    { id: "s3", name: "仅研究员", when: "研究员用", on: true, icon: "pdf" },
+    { id: "s4", name: "代码审查", when: "审查代码时", on: true, icon: "code" },
+  ],
+};
+S.cfg = cfg;
+S.open = true;
+const convA = { id: 1 };
+const convB = { id: 2 };
+S.conv = convA;
+syncSlash();
+assert.deepEqual(
+  availableSkills().map((s) => s.name),
+  ["周报写法", "代码审查"],
+  "只列已启用且主控有权用的技能",
+);
+
+ask.focus();
+ask.value = "/";
+ask.dispatchEvent(new Event("input", { bubbles: true }));
+const menu = document.getElementById("slash");
+assert.equal(menu.hidden, false);
+assert.equal(menu.children.length, 3);
+const labels = () => menu.children.slice(1).map((b) => b.children[1].children[0].textContent);
+assert.deepEqual(labels(), ["周报写法", "代码审查"]);
+assert.equal(menu.children[1].getAttribute("aria-selected"), "true");
+assert.ok(menu.children[1].children[0].children[0].tagName === "SVG", "菜单图标是单线 SVG");
+
+const key = (k, extra = {}) => {
+  const e = new Event("keydown", { key: k, cancelable: true, ...extra });
+  ask.dispatchEvent(e);
+  return e;
+};
+let e = key("ArrowDown");
+assert.equal(e.defaultPrevented, true);
+assert.equal(menu.children[1].getAttribute("aria-selected"), "false");
+assert.equal(menu.children[2].getAttribute("aria-selected"), "true");
+e = key("Enter");
+assert.equal(e.defaultPrevented, true);
+assert.equal(menu.hidden, true);
+assert.equal(ask.value, "");
+const pill = document.getElementById("skillPill");
+assert.ok(pill && pill.isConnected, "选中后药丸放进胶囊");
+assert.equal(pill.children[0].textContent, "✦ 代码审查");
+assert.equal(ask.getAttribute("aria-label"), "输入问题（用技能：代码审查）");
+
+pill.children[1].dispatchEvent(new Event("click", { cancelable: true }));
+assert.equal(pill.isConnected, false, "点 × 移除药丸");
+assert.equal(ask.getAttribute("aria-label"), "输入问题");
+
+ask.value = "/";
+ask.dispatchEvent(new Event("input", { bubbles: true }));
+e = key("ArrowDown", { isComposing: true });
+assert.equal(e.defaultPrevented, false);
+e = key("Escape", { isComposing: true });
+assert.equal(e.defaultPrevented, false);
+assert.equal(menu.hidden, false, "输入法组字期间不抢方向键和 Esc");
+e = key("Escape");
+assert.equal(e.defaultPrevented, true);
+assert.equal(menu.hidden, true, "Esc 只关候选菜单");
+assert.equal(ask.value, "/", "Esc 不改输入文字");
+
+ask.value = "/";
+ask.dispatchEvent(new Event("input", { bubbles: true }));
+e = key("Enter");
+assert.equal(e.defaultPrevented, true);
+assert.equal(pill.isConnected, true);
+assert.equal(pill.children[0].textContent, "✦ 周报写法");
+ask.selectionStart = 0;
+ask.selectionEnd = 0;
+e = key("Backspace");
+assert.equal(e.defaultPrevented, true);
+assert.equal(pill.isConnected, false, "开头退格移除药丸");
+
+// 按会话保存：切到新会话不显示旧药丸，切回来恢复。
+ask.value = "/";
+ask.dispatchEvent(new Event("input", { bubbles: true }));
+key("Enter");
+assert.equal(pill.children[0].textContent, "✦ 周报写法");
+S.conv = convB;
+syncSlash();
+assert.equal(pill.isConnected, false, "新会话不继承药丸");
+ask.value = "/";
+ask.dispatchEvent(new Event("input", { bubbles: true }));
+key("ArrowDown");
+key("Enter");
+assert.equal(pill.children[0].textContent, "✦ 代码审查");
+S.conv = convA;
+syncSlash();
+assert.equal(pill.isConnected, true);
+assert.equal(pill.children[0].textContent, "✦ 周报写法", "切回原会话恢复该会话的药丸");
+
+// 停用/改分配：监听刷新后药丸和菜单都按最新配置重算。
+S.conv = convB;
+S.cfg = {
+  ...cfg,
+  skills: cfg.skills.map((s) => (s.id === "s4" ? { ...s, on: false } : s)),
+};
+syncSlash();
+assert.equal(pill.isConnected, false, "技能被停用后清除药丸");
+assert.equal(pickedSkill(convB), null);
+ask.value = "/";
+ask.dispatchEvent(new Event("input", { bubbles: true }));
+assert.deepEqual(labels(), ["周报写法"], "停用技能从菜单消失");
+assert.equal(pickedSkill(convA)?.name, "周报写法");
+clearPickedSkill(convA);
+assert.equal(pickedSkill(convA), null);
+console.log("slash pill checks passed");

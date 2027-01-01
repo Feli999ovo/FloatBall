@@ -2,6 +2,7 @@ import { stop } from "./agents.js";
 import { openSettings } from "./appearance.js";
 import { askHistory } from "./conversation.js";
 import { send } from "./send.js";
+import { hideSlashMenu, pickedSkill } from "./slash.js";
 import { $, ask, mutable, S } from "./state.js";
 import { collapse } from "./window.js";
 
@@ -14,14 +15,23 @@ export function initInput() {
   $("#stopBtn").onclick = stop;
   $("#capsule").addEventListener("submit", (e) => {
     e.preventDefault();
+    hideSlashMenu();
     send();
   });
   ask.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      hideSlashMenu();
       // 照原型（ask 的 keydown）：什么都没写就回车 = 收起；有附件、正在发送时不收
       if (!ask.value.trim() && !S.attach.length && !S.sending) {
+        if (pickedSkill()) {
+          // 选了技能但没写内容：默认文字先放进可见的输入框，用户再按一次回车才发送
+          ask.value = "试一下";
+          ask.dispatchEvent(new Event("input", { bubbles: true }));
+          ask.setSelectionRange(ask.value.length, ask.value.length);
+          return;
+        }
         ask.value = "";
         autosize();
         if (S.open) collapse();
