@@ -219,6 +219,43 @@ class SettingsPairsTests(unittest.TestCase):
             sheet = Image.open(out / "cmp_s23_设置_划词.png").convert("RGB")
             self.assertGreater(count_near(sheet, (20, 180, 180)), 500)
 
+    def test_side_labels_use_windows_ci_wording(self):
+        self.assertEqual(self.mod.SIDE_LABELS, {"proto": "原型", "win": "Windows CI"})
+        source = PAIRS.read_text(encoding="utf-8")
+        self.assertIn("Windows CI", source)
+        self.assertNotIn("Windows 真机", source)
+
+    def test_output_dir_failure_is_nonzero_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proto = Path(tmp) / "p"
+            win = Path(tmp) / "w"
+            proto.mkdir()
+            win.mkdir()
+            out = Path(tmp) / "not-a-dir"
+            out.write_text("x", encoding="utf-8")
+            old = os.environ.get("AUDIT_ONLY")
+            os.environ["AUDIT_ONLY"] = "s23"
+            err = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    sys.argv = ["audit_settings_pairs.py", str(proto), str(win), str(out)]
+                    rc = self.mod.main()
+            finally:
+                if old is None:
+                    os.environ.pop("AUDIT_ONLY", None)
+                else:
+                    os.environ["AUDIT_ONLY"] = old
+            self.assertNotEqual(rc, 0)
+            self.assertIn("无法创建对比图输出目录", err.getvalue())
+
+    def test_save_failure_raises_clear_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "existing-dir.png"
+            out.mkdir()
+            with self.assertRaises(RuntimeError) as cm:
+                self.mod.compose_page("模型", None, None, str(out))
+            self.assertIn("无法保存对比图", str(cm.exception))
+
     def test_workflow_adds_settings_pairs_call_without_changing_existing(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("python tools/audit_settings_pairs.py audit-proto audit-win audit-cmp", text)

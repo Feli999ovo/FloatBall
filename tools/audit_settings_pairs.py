@@ -1,8 +1,8 @@
-"""审计：s23 设置每页「原型 | Windows 真机」同屏对拍（纯 Python + Pillow，离线合成）。
+"""审计：s23 设置每页「原型 | Windows CI」同屏对拍（纯 Python + Pillow，离线合成）。
 
 用法：python3 tools/audit_settings_pairs.py <原型目录> <Windows 目录> <输出目录> [字体]
 - 在 <目录>/shots（或直接在该目录）下找 s23_设置_* 截图，按页输出 cmp_s23_设置_<页名>.png：
-  左边「原型」、右边「Windows 真机」，两侧用中文标明。
+  左边「原型」、右边「Windows CI」，两侧用中文标明。
 - 不盲信文件名和编号：先看截图里设置窗口侧栏的高亮页签，确认实际可见页（原型 7 页，Windows 8 页），
   再按同一页配对。文件名标签只在重复页（如 0 与 1_模型 都显示模型页）里用来优先选带页名的截图；
   无法确认可见页的截图不参与配对。
@@ -31,7 +31,7 @@ PAGES = [
 PAGE_LABELS = dict(PAGES)
 PROTO_TAB_PAGES = ["model", "agents", "perm", "look", "keys", "sel", "voice"]
 WIN_TAB_PAGES = PROTO_TAB_PAGES + ["general"]
-SIDE_LABELS = {"proto": "原型", "win": "Windows 真机"}
+SIDE_LABELS = {"proto": "原型", "win": "Windows CI"}
 PREFIX = "s23_设置_"
 SCENE_ID = "s23_设置窗口打开"
 
@@ -367,10 +367,17 @@ def compose_page(page_label: str, proto_path: Optional[str], win_path: Optional[
             return os.path.basename(src) if src else ""
         return notes[key] or "缺少截图"
 
-    footer = f"原型：{source_text('proto')}    ｜    Windows 真机：{source_text('win')}    ｜    按实际可见页匹配"
+    footer = f"原型：{source_text('proto')}    ｜    Windows CI：{source_text('win')}    ｜    按实际可见页匹配"
     d.text((margin, title_h + label_h + ph + 6), footer, font=Ft, fill=(200, 196, 210))
-    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    sheet.save(out_path)
+    out_dir = os.path.dirname(os.path.abspath(out_path))
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError as e:
+        raise RuntimeError(f"无法创建对比图输出目录 {out_dir}：{e}") from e
+    try:
+        sheet.save(out_path)
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f"无法保存对比图 {out_path}：{e}") from e
 
 
 def build(proto_root: str, win_root: str, out: str, font_path: Optional[str] = None):
@@ -378,7 +385,10 @@ def build(proto_root: str, win_root: str, out: str, font_path: Optional[str] = N
     proto_dir, win_dir = resolve_shots_dir(proto_root), resolve_shots_dir(win_root)
     proto_best, proto_ignored, proto_mismatch = scan_side(proto_dir, "proto")
     win_best, win_ignored, win_mismatch = scan_side(win_dir, "win")
-    os.makedirs(out, exist_ok=True)
+    try:
+        os.makedirs(out, exist_ok=True)
+    except OSError as e:
+        raise RuntimeError(f"无法创建对比图输出目录 {out}：{e}") from e
     results = []
     for key, label in PAGES:
         proto_shot = proto_best.get(key)
@@ -428,7 +438,11 @@ def main() -> int:
         return 2
     proto_root, win_root, out = sys.argv[1], sys.argv[2], sys.argv[3]
     font_path = sys.argv[4] if len(sys.argv) > 4 else None
-    build(proto_root, win_root, out, font_path)
+    try:
+        build(proto_root, win_root, out, font_path)
+    except RuntimeError as e:
+        print(f"失败：{e}", file=sys.stderr)
+        return 1
     return 0
 
 
