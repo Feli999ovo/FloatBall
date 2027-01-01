@@ -583,25 +583,26 @@ impl Manager {
         let cfg = cfg.clone();
         let timeouts = self.timeouts;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut g = self.inner.lock().unwrap();
-        if g.closing {
-            return Err("正在清除全部数据和密钥".into());
+        {
+            let mut g = self.inner.lock().unwrap();
+            if g.closing {
+                return Err("正在清除全部数据和密钥".into());
+            }
+            g.tests.retain(|h| !h.is_finished());
+            let handle = tokio::spawn(async move {
+                let ct = CancellationToken::new();
+                let r = tokio::time::timeout(timeouts.connect, async {
+                    let svc = open(&cfg, hook, ct.clone()).await?;
+                    let tools = list(&cfg, svc.peer()).await;
+                    let _ = svc.cancel().await;
+                    tools
+                })
+                .await;
+                ct.cancel();
+                let _ = tx.send(r);
+            });
+            g.tests.push(handle);
         }
-        g.tests.retain(|h| !h.is_finished());
-        let handle = tokio::spawn(async move {
-            let ct = CancellationToken::new();
-            let r = tokio::time::timeout(timeouts.connect, async {
-                let svc = open(&cfg, hook, ct.clone()).await?;
-                let tools = list(&cfg, svc.peer()).await;
-                let _ = svc.cancel().await;
-                tools
-            })
-            .await;
-            ct.cancel();
-            let _ = tx.send(r);
-        });
-        g.tests.push(handle);
-        drop(g);
         let r = rx.await.map_err(|_| "正在清除全部数据和密钥".to_string())?;
         self.inner
             .lock()

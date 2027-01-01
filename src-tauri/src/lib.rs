@@ -563,7 +563,8 @@ pub fn run() {
             if let tauri::RunEvent::Exit = ev {
                 cursor::shutdown();
                 let m = app.state::<AppState>().mcp.clone();
-                let _ = tauri::async_runtime::block_on(m.shutdown(std::time::Duration::from_secs(3)));
+                let _ =
+                    tauri::async_runtime::block_on(m.shutdown(std::time::Duration::from_secs(3)));
             }
         });
 }

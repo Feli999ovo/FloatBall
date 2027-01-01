@@ -446,8 +446,12 @@ fn shutdown_rejects_new_connections_and_tests() {
 fn shutdown_times_out_and_stays_failed_when_task_will_not_stop() {
     rt().block_on(async {
         let m = Manager::new(fast());
-        let blocker =
-            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(200)));
+        let (started, running) = tokio::sync::oneshot::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            let _ = started.send(());
+            std::thread::sleep(Duration::from_millis(200));
+        });
+        running.await.unwrap();
         m.inner.lock().unwrap().tests.push(blocker);
         assert!(!m.shutdown(Duration::from_millis(20)).await);
         assert!(!m.shutdown(Duration::from_secs(1)).await);

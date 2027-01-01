@@ -199,3 +199,28 @@ async def test_wipe_failure_can_retry_and_reports_residual(b, base_url):
         check(not errs, f"没有脚本错误 {errs}")
     finally:
         await ctx.close()
+
+
+async def test_wipe_errors_distinguish_not_started_from_stopped(b, base_url):
+    ctx, sp, errs = await open_general(
+        b,
+        base_url,
+        "window.__mock.wipeFail = '确认已过期，请重新确认';",
+    )
+    try:
+        await sp.click("#wipeGo"); await sp.wait_for_timeout(150)
+        await sp.click("#wipeConfirmGo"); await sp.wait_for_timeout(200)
+        res = await sp.inner_text("#wipeRes")
+        check("确认已过期" in res and "写入已停止" not in res, f"未开始的错误不能说已停写 {res!r}")
+        check(not await sp.is_visible("#wipeExitRow"), "未开始清除不显示退出应用")
+        check(await sp.is_visible("#wipeGo") and not await sp.is_disabled("#wipeGo"), "过期后可以重新确认")
+
+        await sp.evaluate("__mock.wipeFail = '写入已停止：MCP 子进程未能停止，应用数据尚未删除，请重试或重启应用'")
+        await sp.click("#wipeGo"); await sp.wait_for_timeout(150)
+        await sp.click("#wipeConfirmGo"); await sp.wait_for_timeout(200)
+        res = await sp.inner_text("#wipeRes")
+        check("MCP 子进程未能停止" in res and "写入已停止" in res, f"已停写的错误保留真实回执 {res!r}")
+        check(await sp.is_visible("#wipeExitRow"), "已停写后显示退出应用")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()

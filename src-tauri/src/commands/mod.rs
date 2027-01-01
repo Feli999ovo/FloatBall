@@ -9,5 +9,5 @@ pub mod routine;
 pub mod selection;
 pub mod update;
 pub mod voice;
-pub mod wipe;
 pub mod window;
+pub mod wipe;

@@ -1,6 +1,6 @@
 import { needOn } from "./agents.js";
-import { guardAskHistory } from "./ask-history-guard.js";
 import { msgsEl, needsSetup } from "./appearance.js";
+import { ASK_HISTORY_STOP_EVENT, canWriteAskHistory } from "./ask-history-guard.js";
 import { renderAttach, syncShare } from "./attach.js";
 import { autosize } from "./input.js";
 import { moreBtn, moreDd } from "./peek.js";
@@ -322,14 +322,18 @@ export function initConversation() {
     // 鼠标点完继续输入；键盘激活保留焦点，便于获知新状态或再次切换。
     if (e.detail) ask.focus();
   };
-  askHistory = guardAskHistory([]);
+  askHistory = [];
   mutable.historyDraft = "";
-  try {
-    const saved = JSON.parse(localStorage.getItem("fb.askHistory") || "[]");
-    if (Array.isArray(saved)) {
-      askHistory = guardAskHistory(saved.filter((text) => typeof text === "string").slice(0, 50));
-    }
-  } catch {}
+  if (canWriteAskHistory()) {
+    try {
+      const saved = JSON.parse(localStorage.getItem("fb.askHistory") || "[]");
+      if (Array.isArray(saved)) askHistory = saved.filter((text) => typeof text === "string").slice(0, 50);
+    } catch {}
+  }
+  window.addEventListener(ASK_HISTORY_STOP_EVENT, () => {
+    askHistory.length = 0;
+    mutable.historyIndex = -1;
+  });
   mutable.historyIndex = -1;
   tmpQ = $("#tmpQ");
   tmpOk = $("#tmpOk");

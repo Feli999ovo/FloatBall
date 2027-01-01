@@ -1,6 +1,6 @@
 //! 设置 → 通用「清除所有数据和密钥」：只接受受信设置窗口的两步确认。
 //! 先 wipe_prepare 拿一次性口令，再 wipe_all_data 校验口令后停写、清 localStorage、清理。
-//! 清完且没有缓存残留时自动退出；有残留或失败时留在界面显示，可重试或点退出应用。
+//! 运行中的 WebView 配置和界面缓存保留为残留，完成后留在界面显示，可重试或点退出应用。
 //! 不立即重启新建配置。
 
 use crate::*;
@@ -108,23 +108,23 @@ async fn clear_ask_history(app: &AppHandle) -> Result<(), String> {
     );
     if window.eval(&script).is_err() {
         wipe::local_ack_clear();
-        return Err("未能确认输入历史缓存已清除；应用数据尚未删除，请重试或重启应用".into());
+        return Err(
+            "未能确认输入历史已清除；应用数据尚未删除，输入历史可能已清除，请重试或重启应用".into(),
+        );
     }
     let deadline = Instant::now() + Duration::from_secs(2);
     while !wipe::local_ack_done(&token) {
         if Instant::now() >= deadline {
             wipe::local_ack_clear();
-            return Err("未能确认输入历史缓存已清除；应用数据尚未删除，请重试或重启应用".into());
+            return Err(
+                "未能确认输入历史已清除；应用数据尚未删除，输入历史可能已清除，请重试或重启应用"
+                    .into(),
+            );
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     wipe::local_ack_clear();
-    // 关闭主 WebView：之后没有前端代码能再写 fb.askHistory；不删除正在使用的 WebView profile。
-    if window.close().is_err() {
-        return Err(
-            "未能关闭小球窗口以停止输入历史写入；应用数据尚未删除，请重试或重启应用".into(),
-        );
-    }
+    // 停写守卫已阻止输入回忆回写；不关闭主 WebView，失败后仍可重试。
     wipe::mark_local_cleared();
     Ok(())
 }

@@ -2,7 +2,8 @@
 //! 不碰用户原文件、项目里的 `.floatball/handoff.md`、下载目录里的诊断包、自动启动和系统权限。
 //!
 //! 停写和确认由 commands/wipe.rs 管：先由设置窗口拿一次性确认口令，再凭口令执行；
-//! 执行前把写入挡住、关掉数据库和日志句柄。成功（缓存可能留有残留）后应用退出，不立即重启。
+//! 执行前把写入挡住、关掉数据库和日志句柄。运行中的 WebView 本地配置和界面缓存保留为残留，
+//! 由界面提示退出，不立即重启。
 //! 回收站和改动备份里是用户文件，尽量移到系统回收站；移不走就保留并报失败，不静默永久删除。
 
 use serde::Serialize;
@@ -21,7 +22,7 @@ static WIPING: AtomicBool = AtomicBool::new(false);
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 /// 等主 WebView 清完 localStorage 的确认
 static LOCAL_CLEAR: Mutex<Option<(String, bool)>> = Mutex::new(None);
-/// 本次进程已经确认清掉并关掉主 WebView，重试时不用再找主窗口
+/// 本次进程已经确认清掉 localStorage 并触发停写，重试时不用再找主窗口
 static LOCAL_CLEARED: AtomicBool = AtomicBool::new(false);
 
 /// 是否已经进入清除流程（停写保护，成功后进程退出；失败后保持停写，允许重试）
