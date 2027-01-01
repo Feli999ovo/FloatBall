@@ -993,7 +993,7 @@ try { if (-not $d2Only) {
     $script:cpu | ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')
   }
 
-  if ($script:c2StillFrame -or ($Only -and (Want 's37'))) {
+  if ($script:c2StillScene) {
     Ensure-Collapsed; MoveTo 120 700; Start-Sleep -Milliseconds 600
     # 显式 s37/c2still：球外近处（gap=92 < 120）静止 3 秒进入放慢档后再移回球上；不进入旧默认全录。
     Scene 's37_静止后回近' '球外近处静止 3 秒后移回球上：眼睛跟随与悬停恢复' 'orb' 30 1200 {

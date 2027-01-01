@@ -1,6 +1,15 @@
 ﻿# C2 实验探针：独立于 #160 的 CPU 测量函数与 Audit.W 类成员，避免合并时相互覆盖。
 # 仅显式 -Only 同时包含 cpu 与 c2still 时调用 C2StillAudit；s37 场景由显式 c2still 或 s37 触发。
-if (-not ('Audit.C2' -as [type])) {
+function C2ExtendOnly([string]$value) {
+  if (-not $value) { return $value }
+  $tokens = @($value.Split(',') | Where-Object { $_ })
+  if ($tokens -notcontains 'c2still') { return $value }
+  $hasScene = @($tokens | Where-Object { $_ -eq 's37' -or $_.StartsWith('s37_') }).Count -gt 0
+  if ($hasScene) { return $value }
+  return (($tokens + 's37') -join ',')
+}
+function C2EnsureType {
+  if ('Audit.C2' -as [type]) { return }
   Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -30,8 +39,17 @@ public static class C2 {
 $script:c2OnlyTokens = if ($Only) { @($Only.Split(',')) } else { @() }
 $script:c2Still = ($script:c2OnlyTokens -ccontains 'cpu') -and ($script:c2OnlyTokens -ccontains 'c2still')
 $script:c2StillFrame = $script:c2OnlyTokens -ccontains 'c2still'
+$script:c2StillScene = $script:c2StillFrame -or (@($script:c2OnlyTokens | Where-Object { $_ -eq 's37' -or $_.StartsWith('s37_') }).Count -gt 0)
+if ($Only) {
+  $extended = C2ExtendOnly $Only
+  if ($extended -ne $Only) {
+    $Only = $extended
+    $script:c2OnlyTokens = @($Only.Split(','))
+  }
+}
 
 function C2StillBall {
+  C2EnsureType
   $hw = [Audit.W]::NamedWindow([uint32]$script:appPid, '悬浮球')
   $r = New-Object Audit.W+RECT
   if ($script:proc.HasExited -or $hw -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($hw) -or

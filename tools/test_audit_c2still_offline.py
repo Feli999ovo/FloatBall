@@ -1,5 +1,8 @@
 """离线纯检查：C2 近静/远静探针、s37 双侧录帧与 compose 触发（不运行桌面/UI/网络）。"""
 
+import os
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -63,8 +66,12 @@ class C2StillAuditOfflineTests(unittest.TestCase):
         self.assertIn("$script:c2OnlyTokens = if ($Only) { @($Only.Split(',')) } else { @() }", c2)
         self.assertIn("$script:c2Still = ($script:c2OnlyTokens -ccontains 'cpu') -and ($script:c2OnlyTokens -ccontains 'c2still')", c2)
         self.assertIn("$script:c2StillFrame = $script:c2OnlyTokens -ccontains 'c2still'", c2)
+        self.assertIn("$script:c2StillScene = $script:c2StillFrame -or (@($script:c2OnlyTokens | Where-Object { $_ -eq 's37' -or $_.StartsWith('s37_') }).Count -gt 0)", c2)
+        self.assertIn("function C2ExtendOnly([string]$value) {", c2)
+        self.assertIn("if ($Only) {\n  $extended = C2ExtendOnly $Only", c2)
         self.assertIn("if ($script:c2Still) { C2StillAudit }", win)
-        self.assertIn("if ($script:c2StillFrame -or ($Only -and (Want 's37'))) {", win)
+        self.assertIn("if ($script:c2StillScene) {", win)
+        self.assertNotIn("Want 's37'", win)
         # 旧默认流程、旧 CPU 场景和旧断言保持原样
         for old in (
             "Scene 's01_待机呼吸' '待机：呼吸、漂浮、眨眼' 'orb' 30 3000 { MoveTo 120 700 }",
@@ -122,7 +129,7 @@ class C2StillAuditOfflineTests(unittest.TestCase):
 
     def test_s37_recorded_on_both_sides_under_same_trigger(self):
         win, proto, compose = self.win, self.proto, self.compose
-        block = win[win.index("if ($script:c2StillFrame -or ($Only -and (Want 's37'))) {") : win.index("Scene 's03_点击展开'")]
+        block = win[win.index("if ($script:c2StillScene) {") : win.index("Scene 's03_点击展开'")]
         self.assertIn("Scene 's37_静止后回近'", block)
         self.assertIn("'orb' 30 1200", block)
         self.assertIn("MoveTo ($BX - 140) $BY; Start-Sleep -Seconds 3", block)
@@ -147,6 +154,36 @@ class C2StillAuditOfflineTests(unittest.TestCase):
         self.assertNotIn("Start-Sleep -Seconds 2", s02)
         s17 = win[win.index("Scene 's17_悬停入口'") : win.index("MoveTo 120 700; Start-Sleep -Milliseconds 1200")]
         self.assertNotIn("Start-Sleep -Seconds 2", s17)
+
+    def test_scene_want_gate_offline(self):
+        # 只 dot-source 独立脚本里的纯函数/门控（不运行 audit-windows.ps1，不碰桌面/UI/网络）。
+        ps = shutil.which("pwsh") or shutil.which("powershell") or ""
+        if not ps:
+            self.skipTest("需要 PowerShell 做纯逻辑检查")
+        harness = r'''
+function Check([string]$onlyValue, [string]$expectOnly, [bool]$expectScene, [bool]$expectStill, [bool]$expectWant) {
+  $Only = $onlyValue
+  . $env:C2_SCRIPT
+  . $env:C2_SCRIPT   # 防重：二次加载不得重复追加 s37
+  if ($Only -ne $expectOnly) { throw "Only=$Only expected=$expectOnly" }
+  if ($script:c2StillScene -ne $expectScene) { throw "scene=$($script:c2StillScene) expected=$expectScene" }
+  if ($script:c2Still -ne $expectStill) { throw "still=$($script:c2Still) expected=$expectStill" }
+  $want = if (-not $Only) { $true } else { ($Only.Split(',') | Where-Object { 's37_静止后回近'.StartsWith($_) }).Count -gt 0 }
+  if ($want -ne $expectWant) { throw "Want=$want expected=$expectWant Only=$Only" }
+}
+Check '' '' $false $false $true
+Check 's3' 's3' $false $false $true
+Check 'cpu' 'cpu' $false $false $false
+Check 'c2still' 'c2still,s37' $true $false $true
+Check 'cpu,c2still' 'cpu,c2still,s37' $true $true $true
+Check 's37' 's37' $true $false $true
+Check 'cpu,c2still,s37' 'cpu,c2still,s37' $true $true $true
+Write-Output 'gate-ok'
+'''
+        env = dict(os.environ, C2_SCRIPT=str(C2_SCRIPT))
+        r = subprocess.run([ps, "-NoProfile", "-Command", harness], capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("gate-ok", r.stdout)
 
 
 if __name__ == "__main__":

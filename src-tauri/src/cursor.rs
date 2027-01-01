@@ -342,8 +342,13 @@ impl Rest {
         if self.cursor.is_none() || self.win.is_none() || moved || shifted || active {
             self.since = Some(now);
         }
-        self.cursor = Some(cursor);
-        self.win = Some(win);
+        // 只在首次或真的越过 0.5px 时移动锚点，连续小步慢动才能累计到阈值。
+        if self.cursor.is_none() || moved {
+            self.cursor = Some(cursor);
+        }
+        if self.win.is_none() || shifted {
+            self.win = Some(win);
+        }
         self.since
             .is_some_and(|t| now.saturating_duration_since(t) >= NEAR_IDLE)
     }
@@ -1118,6 +1123,22 @@ mod tests {
         assert!(idle_at.is_some_and(|d| d >= NEAR_IDLE && d <= NEAR_IDLE + NEAR_POLL));
         // 原来 10 秒约 3334 次（3ms）；前 2 秒 3ms、后 8 秒 25ms，约 987 次
         assert!((950..=1020).contains(&reads), "reads={reads}");
+    }
+
+    #[test]
+    fn subpixel_slow_motion_accumulates_to_restore_fast() {
+        let t0 = Instant::now();
+        let mut rest = Rest::default();
+        let mut x = 0.0;
+        assert!(!rest.observe(t0, (x, 0.0), (0.0, 0.0), false));
+        let mut t = t0;
+        // 每 100ms 移 0.2px，持续 2.4 秒：每累计 0.6px 才重置活动时刻。
+        // 若逐帧重置锚点，0.2px 的单步永远不达 0.5px，2 秒后会被误判为静止。
+        for i in 1..=24 {
+            t += Duration::from_millis(100);
+            x += 0.2;
+            assert!(!rest.observe(t, (x, 0.0), (0.0, 0.0), false), "step {i}");
+        }
     }
 
     #[test]
