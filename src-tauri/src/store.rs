@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod favorites;
+
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConvSummary {
@@ -17,6 +19,8 @@ pub struct ConvSummary {
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Msg {
+    /// messages 表的稳定行 id，收藏等按消息关联的功能用它定位这一条
+    pub id: i64,
     pub role: String,
     pub content: String,
     #[serde(default)]
@@ -24,6 +28,26 @@ pub struct Msg {
     /// 产生这条回复的任务 id（前端发起 chat 时的 id）；这一轮改过文件才有，界面用它取改动清单
     #[serde(default)]
     pub task: Option<String>,
+}
+
+#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[allow(dead_code)] // 本 PR 只落数据库与命令层，接入 IPC 后移除
+pub struct Favorite {
+    pub id: i64,
+    pub conv_id: i64,
+    pub msg_id: i64,
+    pub conv_title: String,
+    pub content: String,
+    pub created: i64,
+}
+
+#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[allow(dead_code)] // 本 PR 只落数据库与命令层，接入 IPC 后移除
+pub struct Appended {
+    pub conv_id: i64,
+    pub msg_id: i64,
 }
 
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
@@ -67,7 +91,9 @@ fn make_title(text: &str) -> String {
 /// 当前的表结构版本（PRAGMA user_version）。
 /// 0 → 1：最初的对话、消息、Agent 记忆表（老版本没记版本号，表都是 IF NOT EXISTS，重复执行无害）。
 /// 1 → 2：消息记下产生它的任务 id；新增 file_changes 表，持久保存文件改动清单（重启后仍能撤回）。
-pub const SCHEMA_VERSION: i64 = 2;
+/// 2 → 3：新增 favorites 收藏快照表（按会话 id + 消息 id 唯一；普通删对话后快照仍在）和
+/// deleted_conversations 墓碑表（删对话/转临时/全清后拦住迟到写入重建历史）。
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// 打开连接后先调用：设好 WAL、外键、忙等待，再把表结构升级到 SCHEMA_VERSION。
 /// Store 和 changes::Changes 各开一个连接，都会调用；已是最新版本时什么也不做。
@@ -128,6 +154,25 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              CREATE INDEX IF NOT EXISTS file_changes_task ON file_changes(task_id);",
         )?;
     }
+    if version < 3 {
+        // favorites 故意不设外键：普通删除对话后要保留回答快照，界面回退只读卡。
+        // 转临时和全部清空由对应方法显式删除；消息身份用 messages.id（稳定，不靠标题/正文匹配）。
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS favorites(
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               conv_id INTEGER NOT NULL,
+               msg_id INTEGER NOT NULL,
+               conv_title TEXT NOT NULL,
+               content TEXT NOT NULL,
+               created INTEGER NOT NULL,
+               UNIQUE(conv_id, msg_id));
+             CREATE INDEX IF NOT EXISTS idx_favorites_created ON favorites(created DESC, id DESC);
+             CREATE INDEX IF NOT EXISTS idx_favorites_conv ON favorites(conv_id);
+             CREATE TABLE IF NOT EXISTS deleted_conversations(
+               id INTEGER PRIMARY KEY,
+               deleted_at INTEGER NOT NULL);",
+        )?;
+    }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()
 }
@@ -164,6 +209,19 @@ impl Store {
         task: Option<&str>,
         title: Option<&str>,
     ) -> rusqlite::Result<i64> {
+        Ok(self.append_with_title_ref(conv_id, role, content, task, title)?.conv_id)
+    }
+
+    /// 追加一条消息并返回对话 id 和这条消息的稳定 id（messages.id）。
+    /// 已删除的对话（普通删除/转临时/全部清空留下的墓碑）不能再由迟到任务重建。
+    pub fn append_with_title_ref(
+        &self,
+        conv_id: Option<i64>,
+        role: &str,
+        content: &str,
+        task: Option<&str>,
+        title: Option<&str>,
+    ) -> rusqlite::Result<Appended> {
         let t = now();
         let exists = match conv_id {
             Some(id) => self
@@ -179,6 +237,12 @@ impl Store {
         let id = match exists {
             Some(id) => id,
             None => {
+                if let Some(id) = conv_id {
+                    if self.is_deleted_conversation(id)? {
+                        // 命令层把这个错误映射成「对话已删除」，不新建对话。
+                        return Err(rusqlite::Error::QueryReturnedNoRows);
+                    }
+                }
                 // 非空卡片标题的空白已经是显示内容的一部分，不再像正文那样折叠。
                 let title = title
                     .filter(|s| !s.trim().is_empty())
@@ -194,11 +258,24 @@ impl Store {
             "INSERT INTO messages(conv_id,role,content,created,task) VALUES(?1,?2,?3,?4,?5)",
             params![id, role, content, t, task],
         )?;
+        let msg_id = self.conn.last_insert_rowid();
         self.conn.execute(
             "UPDATE conversations SET updated=?2 WHERE id=?1",
             params![id, t],
         )?;
-        Ok(id)
+        Ok(Appended { conv_id: id, msg_id })
+    }
+
+    fn is_deleted_conversation(&self, id: i64) -> rusqlite::Result<bool> {
+        self
+            .conn
+            .query_row(
+                "SELECT 1 FROM deleted_conversations WHERE id=?1",
+                params![id],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|row| row.is_some())
     }
 
     pub fn list(&self, limit: i64) -> rusqlite::Result<Vec<ConvSummary>> {
@@ -219,23 +296,32 @@ impl Store {
 
     pub fn load(&self, conv_id: i64) -> rusqlite::Result<Vec<Msg>> {
         let mut st = self.conn.prepare(
-            "SELECT role, content, created, task FROM messages WHERE conv_id=?1 ORDER BY id",
+            "SELECT id, role, content, created, task FROM messages WHERE conv_id=?1 ORDER BY id",
         )?;
         let rows = st.query_map(params![conv_id], |r| {
             Ok(Msg {
-                role: r.get(0)?,
-                content: r.get(1)?,
-                created: r.get(2)?,
-                task: r.get(3)?,
+                id: r.get(0)?,
+                role: r.get(1)?,
+                content: r.get(2)?,
+                created: r.get(3)?,
+                task: r.get(4)?,
             })
         })?;
         rows.collect()
     }
 
+    /// 普通删除对话：只删对话和消息（file_changes 随外键级联），收藏快照保留，供界面回退只读卡。
+    /// 同时记下墓碑，之后到达的迟到写入不能再用这个 id 重建历史。
     pub fn delete(&self, conv_id: i64) -> rusqlite::Result<()> {
-        self.conn
-            .execute("DELETE FROM conversations WHERE id=?1", params![conv_id])?;
-        Ok(())
+        let tx = self.conn.unchecked_transaction()?;
+        let removed = tx.execute("DELETE FROM conversations WHERE id=?1", params![conv_id])?;
+        if removed > 0 {
+            tx.execute(
+                "INSERT OR IGNORE INTO deleted_conversations(id,deleted_at) VALUES(?1,?2)",
+                params![conv_id, now()],
+            )?;
+        }
+        tx.commit()
     }
 
     pub fn memory(&self, agent_id: &str, limit: u32) -> rusqlite::Result<Vec<Memory>> {
@@ -283,9 +369,16 @@ impl Store {
         Ok(())
     }
 
+    /// 全部清空：对话历史和收藏快照一起清空；留下墓碑拦住迟到写入重建历史。
     pub fn clear(&self) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM conversations", [])?;
-        Ok(())
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO deleted_conversations(id,deleted_at) SELECT id, ?1 FROM conversations",
+            params![now()],
+        )?;
+        tx.execute("DELETE FROM favorites", [])?;
+        tx.execute("DELETE FROM conversations", [])?;
+        tx.commit()
     }
 }
 
@@ -427,8 +520,43 @@ mod tests {
         assert_eq!(msgs[0].task, None);
         s.append(Some(1), "assistant", "好的", Some("c9")).unwrap();
         assert_eq!(s.load(1).unwrap()[1].task.as_deref(), Some("c9"));
+        assert!(s.list_favorites().unwrap().is_empty());
         // 再迁移一次什么也不做
         migrate(&s.conn).unwrap();
         s.remember("lead", "记一条").unwrap();
+    }
+
+    /// 已经是 v2 的数据库升级到 v3：旧对话和消息 id 原样保留，新表可用
+    #[test]
+    fn migrates_v2_database_and_adds_favorites() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversations(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+               created INTEGER NOT NULL, updated INTEGER NOT NULL);
+             CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT,
+               conv_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+               role TEXT NOT NULL, content TEXT NOT NULL, created INTEGER NOT NULL, task TEXT);
+             INSERT INTO conversations(title,created,updated) VALUES('旧对话',1,1);
+             INSERT INTO messages(conv_id,role,content,created) VALUES(1,'user','你好',1);
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        let s = Store::from_conn(conn).unwrap();
+        let version: i64 = s
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let loaded = s.load(1).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].content, "你好");
+        let appended = s
+            .append_with_title_ref(Some(1), "assistant", "回答", None, None)
+            .unwrap();
+        assert_eq!(appended.conv_id, 1);
+        let favorite = s.add_favorite(1, appended.msg_id).unwrap().unwrap();
+        assert_eq!(favorite.content, "回答");
+        assert_eq!(s.list_favorites().unwrap().len(), 1);
+        migrate(&s.conn).unwrap();
     }
 }
