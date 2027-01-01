@@ -13,6 +13,7 @@ import {
   peekBox,
   pendingPeekBusy,
   placeMore,
+  releasePendingPeek,
   syncPendingCards,
 } from "./peek.js";
 import * as stage from "./stage.js";
@@ -603,6 +604,7 @@ async function expandNow(view, from, releasedAt) {
   if (pendingPeekBusy()) await hidePeek();
   const t0 = releasedAt ?? performance.now();
   const peek = !stage.host && !from && !S.open ? peekBox?.take() : null;
+  if (peek?.kind === "pending") releasePendingPeek();
   // 形变的头一段 —— 压扁 + 腮红 + 眯眼，只动小球本身，
   // 和往哪边长、版面都无关 —— 在这里就开始，不等下面取窗口位置、显示器、换版面这几次程序调用（真机上约 20–35ms）；
   // 换好版面后 morphTo(true, dir) 只校正方向，同一个时钟走到 900ms

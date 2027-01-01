@@ -74,7 +74,6 @@ function takePeek() {
   el.style.top = `${el.offsetTop}px`;
   el.style.bottom = "auto";
   el.classList.remove("on");
-  if (box.kind === "pending") cleanupPendingShown();
   peekBox = null;
   return box;
 }
@@ -154,6 +153,11 @@ export function pendingPeekBusy() {
 export function dismissPendingPeek() {
   pendingWanted = null;
   cancelPendingRetry();
+}
+
+// 展开时 takePeek 已把待确认小泡从 peekBox 拿走，清掉它的样式和状态。
+export function releasePendingPeek() {
+  cleanupPendingShown();
 }
 
 async function growPending(req) {
