@@ -13,6 +13,7 @@ use serde_json::Value;
 pub(crate) const MARKER: &str = "fb_auto_share";
 const EPS: f64 = 1e-9;
 const AUTO_LIMIT_CNY: f64 = 1.0;
+const AUTO_MAX_OUTPUT_TOKENS: u64 = 512;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AutoShareRequest {
@@ -27,7 +28,7 @@ pub(crate) struct AutoSharePlan {
 }
 
 /// 从最后一条用户消息里取出自动提问标记并从 messages 中剥离；没有标记返回 None（手动路径不动）。
-pub(crate) fn take_auto_share(messages: &mut Vec<Value>) -> Result<Option<AutoShareRequest>, String> {
+pub(crate) fn take_auto_share(messages: &mut [Value]) -> Result<Option<AutoShareRequest>, String> {
     let Some(pos) = messages
         .iter()
         .rposition(|m| m.get("role").and_then(Value::as_str) == Some("user"))
@@ -80,8 +81,10 @@ pub(crate) fn validate_auto_share(
     if !model.vision {
         return Err("当前模型不支持图片，不能自动提问".into());
     }
-    if req.max_output_tokens == 0 {
-        return Err("自动提问缺少有效的输出上限".into());
+    if req.max_output_tokens == 0 || req.max_output_tokens > AUTO_MAX_OUTPUT_TOKENS {
+        return Err(format!(
+            "自动提问输出上限必须在 1–{AUTO_MAX_OUTPUT_TOKENS} 之间"
+        ));
     }
     if !req.remaining_cny.is_finite()
         || req.remaining_cny < 0.0
@@ -92,28 +95,20 @@ pub(crate) fn validate_auto_share(
     let Some(price) = catalog.price(&model.base_url, &model.model, &model.provider) else {
         return Err("当前模型没有可靠价格资料，不能自动提问".into());
     };
-    // 只用模型自己保存的上下文上限，或目录里 exact/lab 明确查到的上限；推断/缺失都不算可靠值。
-    let ctx = if let Some(v) = model.ctx.filter(|v| *v > 0) {
-        v
-    } else {
-        let caps = catalog.lookup(&model.provider, &model.base_url, &model.model);
-        match (caps.src, caps.ctx) {
-            ("exact" | "lab", Some(v)) if v > 0 => v,
-            _ => return Err("模型缺少可靠的上下文上限，算不出自动提问费用".into()),
-        }
+    // 只信目录里 exact/lab 明确查到的完整上下文上限，且必须与模型保存的值一致；
+    // 手工/推断/随意填的小 ctx 都不算可靠值。
+    let caps = catalog.lookup(&model.provider, &model.base_url, &model.model);
+    let ctx = match (caps.src, caps.ctx) {
+        ("exact" | "lab", Some(v)) if v > 0 => v,
+        _ => return Err("模型缺少可靠的上下文上限，算不出自动提问费用".into()),
     };
-    if ctx <= req.max_output_tokens {
-        return Err("模型上下文上限不足以设置自动提问输出上限".into());
+    let source_ok = model.caps_src == "exact" || model.caps_src == "lab";
+    if !source_ok || model.ctx != Some(ctx) {
+        return Err("模型上下文上限不可靠或与资料不一致，不能自动提问".into());
     }
-    // 上下文上限含输入与输出；最坏输入就是 ctx - max_output_tokens，已覆盖图片/历史/记忆。
-    let prompt_upper = ctx - req.max_output_tokens;
-    let estimate = catalog::estimate_cny(
-        Some(price),
-        prompt_upper,
-        req.max_output_tokens,
-        cfg.usd_cny,
-    )
-    .ok_or_else(|| "费用估算失败，不能自动提问".to_string())?;
+    // 最坏输入直接用完整 ctx（输入可能独立受限/输入单价更高），输出再另算 max_output_tokens。
+    let estimate = catalog::estimate_cny(Some(price), ctx, req.max_output_tokens, cfg.usd_cny)
+        .ok_or_else(|| "费用估算失败，不能自动提问".to_string())?;
     if estimate > req.remaining_cny + EPS {
         return Err(format!(
             "自动提问预估约 ¥{:.2}，超过本次剩余额度 ¥{:.2}",
@@ -142,6 +137,7 @@ mod tests {
                         "m": {
                             "modalities": {"input": ["text", "image"], "output": ["text"]},
                             "tool_call": true,
+                            "limit": {"context": 128000},
                             "cost": {"input": 0.15, "output": 0.6}
                         }
                     }
@@ -160,6 +156,7 @@ mod tests {
             provider: "OpenAI".into(),
             vision: true,
             ctx,
+            caps_src: "exact".into(),
             ..Model::default()
         }
     }
@@ -200,14 +197,15 @@ mod tests {
     fn priced_model_estimates_and_rejects_over_budget() {
         let cat = priced_catalog();
         let c = cfg();
-        let m = model(Some(2000));
+        let m = model(Some(128000));
         let req = AutoShareRequest {
             remaining_cny: 1.0,
             max_output_tokens: 512,
         };
         let plan = validate_auto_share(&c, &cat, &m, &req).unwrap();
         assert_eq!(plan.max_output_tokens, 512);
-        assert!(plan.estimate_cny > 0.0 && plan.estimate_cny < 1.0);
+        let expected = ((128000.0 * 0.15 + 512.0 * 0.6) / 1_000_000.0) * 7.2;
+        assert!((plan.estimate_cny - expected).abs() < 1e-12);
         let low = AutoShareRequest {
             remaining_cny: 0.0001,
             max_output_tokens: 512,
@@ -224,10 +222,19 @@ mod tests {
             max_output_tokens: 512,
         };
         assert!(validate_auto_share(&c, &cat, &model(None), &req).is_err());
-        let mut no_price = model(Some(2000));
+        assert!(validate_auto_share(&c, &cat, &model(Some(2000)), &req).is_err());
+        let mut manual = model(Some(128000));
+        manual.caps_src = "manual".into();
+        assert!(validate_auto_share(&c, &cat, &manual, &req).is_err());
+        let mut no_price = model(Some(128000));
         no_price.base_url = "https://unknown.example/v1".into();
         no_price.provider.clear();
         assert!(validate_auto_share(&c, &cat, &no_price, &req).is_err());
+        let too_big = AutoShareRequest {
+            remaining_cny: 1.0,
+            max_output_tokens: 513,
+        };
+        assert!(validate_auto_share(&c, &cat, &model(Some(128000)), &too_big).is_err());
         let bad_marker = json!({"role": "user", "content": [
             {"type": "fb_auto_share", "remaining_cny": 2.0, "max_output_tokens": 512}
         ]});

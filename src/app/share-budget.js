@@ -5,12 +5,12 @@
 // - 每次自动提问前必须先算出一个可靠的「最坏情况」人民币估算；
 //   未知价格、缺少输出上限、可能工具多轮、图片/音频估不出、备用模型无价等，
 //   都在发请求之前拦下并停止自动提问，不能先发出去再靠事后 cost 事件补。
-// - 首请求输入优先用模型明确支持的上下文上限（ctx - 输出上限）做保守上界，
-//   这样系统提示词、历史、图片/音频都在上界内；没有可靠 ctx 时必须有明确的分项估算，
-//   禁止用拍脑袋的图片/上下文数值凑数。
+// - 首请求输入用完整可靠上下文上限（ctx）做保守上界，再加输出上限；有些服务按输入
+//   独立限或输入单价更高，不能用 ctx - 输出上限缩小输入。没有可靠 ctx 时必须有明确
+//   分项估算，禁止用拍脑袋的图片/上下文数值凑数。
 // - 估算只覆盖调用方明确声明的请求数（含已知重试次数）；它是客户端预算保护，
 //   不是服务商账单硬限，实际扣费仍以服务商为准。
-// - 取消 / 出错 / 没收到费用回报时，按预留估算保守计入；达到次数/金额上限才停。
+// - 取消 / 出错 / 没收到费用回报时，按预留估算保守计入并立即停止自动提问。
 // - 同一份共享同时只允许一次自动提问在途；换共享或旧回调迟到时按预留 id 忽略。
 
 export const AUTO_LIMIT = Object.freeze({
@@ -125,6 +125,9 @@ export function estimateAutoAsk(input) {
   if (out == null || out <= 0 || !Number.isInteger(out)) {
     return fail("output_unbounded", "没有强制输出上限，估不出这次自动提问最多花多少");
   }
+  if (out > AUTO_MAX_OUTPUT_TOKENS) {
+    return fail("output_too_large", `自动提问输出上限不能超过 ${AUTO_MAX_OUTPUT_TOKENS}`);
+  }
   const price = modelPrice(model, usdCny);
   if (!price) return fail("unknown_price", "当前模型没有可靠价格资料，不能自动提问");
   if (!Number.isInteger(retries) || retries < 0) {
@@ -133,11 +136,11 @@ export function estimateAutoAsk(input) {
   let promptTotal;
   if (contextTokens != null) {
     const ctx = finiteNumber(contextTokens);
-    if (ctx == null || !Number.isInteger(ctx) || ctx <= out) {
+    if (ctx == null || !Number.isInteger(ctx) || ctx <= 0) {
       return fail("context_missing", "模型缺少可靠的上下文上限，算不出自动提问费用");
     }
-    // 上下文上限包含输入与输出；最坏输入就是 ctx - 输出上限，已覆盖图片/音频。
-    promptTotal = ctx - out;
+    // 最坏输入直接用完整 ctx（输入可能独立受限/输入单价更高），输出再另算 maxOut。
+    promptTotal = ctx;
   } else {
     const prompt = finiteNumber(promptTokens);
     if (prompt == null || prompt < 0) {
@@ -255,7 +258,7 @@ export function reserveAutoAsk(state, input) {
 }
 
 // 回答结束 / 取消 / 出错时结算。info.cost 是后端 cost 事件折算后的人民币；
-// 缺失（null / undefined / 非有限数 / 负数）时按预留估算保守计入（不停止，继续受 20 次/¥1 约束）。
+// 缺失（null / undefined / 非有限数 / 负数）时按预留估算保守计入并立即停止自动提问。
 // 旧共享或已换绑的迟到回调传进来的 id 与当前 pending 不一致，直接忽略。
 export function settleAutoAsk(state, id, info) {
   if (!state || !state.pending || state.pending.id !== id) {
@@ -276,6 +279,8 @@ export function settleAutoAsk(state, id, info) {
   }
   if (!actualKnown) {
     state.spentCny = (state.spentCny || 0) + estimate;
+    const r = stopAuto(state, "unreported", "自动提问已停：没拿到这次回答的费用，无法继续严格限额");
+    notice = notice || r.notice;
   }
   const limit = autoLimitReason(state);
   if (limit) {

@@ -123,3 +123,16 @@ fn non_streaming_usage_uses_the_same_table() {
         None
     );
 }
+
+#[test]
+fn incomplete_usage_is_not_treated_as_zero() {
+    for v in [
+        serde_json::json!({"usage": {"total_tokens": 9}}),
+        serde_json::json!({"usage": {"prompt_tokens": 3}}),
+        serde_json::json!({"usage": {"completion_tokens": 4}}),
+        serde_json::json!({"usage": {"prompt_tokens": 3, "completion_tokens": null}}),
+        serde_json::json!({"usage": {}}),
+    ] {
+        assert_eq!(usage_event(&v, &OPENAI_COMPAT), None, "{v}");
+    }
+}

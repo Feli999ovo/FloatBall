@@ -90,7 +90,7 @@ pub fn chat(
     } else {
         (state.cfg.lock().unwrap().clone(), messages, None)
     };
-    let lead = match review_agent {
+    let mut lead = match review_agent {
         Some(id) => review_agent_for(&cfg, &id)?,
         None => cfg.lead().clone(),
     };
@@ -102,17 +102,16 @@ pub fn chat(
             let model = cfg
                 .effective_model_for(&lead)
                 .ok_or_else(|| "还没有设置模型。右键小球 → 设置，添加一个模型。".to_string())?;
-            Some(agent::share_budget::validate_auto_share(
-                &cfg, &catalog, model, req,
-            )?)
+            Some(agent::share_budget::validate_auto_share(&cfg, &catalog, model, req)?)
         }
         None => None,
     };
     if let Some(plan) = &auto_plan {
         js_log(format!("自动提问预估约 ¥{:.2}", plan.estimate_cny));
+        // 自动提问不换备用模型（即使配置了备用也不偷偷重试）。
+        lead.fallback = 0;
     }
     let auto_max = auto_plan.as_ref().map(|p| p.max_output_tokens);
-    let allow_fallback = auto_plan.is_none();
     let got = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (g2, ch) = (got.clone(), on_event.clone());
     // 每轮的 Done / Usage 不转给界面，整个任务结束时发一次
@@ -200,11 +199,10 @@ pub fn chat(
         let mut prompt = t.prompt.load(std::sync::atomic::Ordering::Relaxed);
         let mut completion = t.completion.load(std::sync::atomic::Ordering::Relaxed);
         let mut estimate = t.estimate();
-        let has_fallback = allow_fallback
-            && cfg
-                .models
-                .iter()
-                .any(|m| m.id == lead.fallback && Some(m.id) != cfg.model_for(&lead).map(|x| x.id));
+        let has_fallback = cfg
+            .models
+            .iter()
+            .any(|m| m.id == lead.fallback && Some(m.id) != cfg.model_for(&lead).map(|x| x.id));
         if let (Err(e), true, false) = (
             &r,
             has_fallback,

@@ -120,16 +120,13 @@ pub fn provider_for(endpoint: &str) -> &'static Provider {
         .unwrap_or(&FALLBACK)
 }
 
-/// 顶层的 usage → Usage 事件
+/// 顶层的 usage → Usage 事件。
+/// 输入/输出 Token 必须都明确给出；缺失或只有 total_tokens 时返回 None（不能把未知用量当 0）。
 pub fn usage_event(v: &Value, d: &Dialect) -> Option<ChatEvent> {
     let u = v.pointer(d.usage).filter(|u| u.is_object())?;
-    Some(ChatEvent::Usage {
-        prompt: u.get(d.prompt_tokens).and_then(Value::as_u64).unwrap_or(0),
-        completion: u
-            .get(d.completion_tokens)
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-    })
+    let prompt = u.get(d.prompt_tokens).and_then(Value::as_u64)?;
+    let completion = u.get(d.completion_tokens).and_then(Value::as_u64)?;
+    Some(ChatEvent::Usage { prompt, completion })
 }
 
 /// delta.tool_calls / message.tool_calls → ToolCall 事件

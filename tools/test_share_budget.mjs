@@ -80,7 +80,7 @@ test("未知价格一律先拦，不占次数、不发请求，只提示一次",
   assert.equal(modelPrice(priced, 7.2).input, 0.15);
 });
 
-test("输出上限缺失或未强制执行时先拦；输出上限有效时计入费用", () => {
+test("输出上限缺失、未强制执行或超过 512 时先拦；有效时计入费用", () => {
   for (const input of [
     { ...baseInput, outputCapEnforced: false },
     { ...baseInput, maxOutputTokens: undefined },
@@ -93,8 +93,11 @@ test("输出上限缺失或未强制执行时先拦；输出上限有效时计�
     assert.equal(r.code, "output_unbounded");
     assert.equal(state.pending, null);
   }
+  const tooBig = reserveAutoAsk(createAutoBudget(), { ...baseInput, maxOutputTokens: 513 });
+  assert.equal(tooBig.ok, false);
+  assert.equal(tooBig.code, "output_too_large");
   const cheapOut = estimateAutoAsk({ ...baseInput, maxOutputTokens: 100 });
-  const richOut = estimateAutoAsk({ ...baseInput, maxOutputTokens: 1000 });
+  const richOut = estimateAutoAsk({ ...baseInput, maxOutputTokens: 512 });
   assert.equal(cheapOut.ok && richOut.ok, true);
   assert.ok(richOut.cost > cheapOut.cost);
 });
@@ -176,12 +179,12 @@ test("20 次上限：第 20 次仍可发，之后停并只提示一次", () => {
 });
 
 test("¥1 上限：发送前按预估拦截，刚好到上限可发，超过不发", () => {
-  // 构造每次约 ¥0.432 的估算（10 万输出 Token）
-  const unit = { ...baseInput, promptTokens: 0, imageCount: 0, maxOutputTokens: 100_000 };
+  // 构造每次约 ¥0.434 的估算（完整 ctx 40 万输入上限 + 512 输出）
+  const unit = { ...baseInput, promptTokens: undefined, imageCount: 0, contextTokens: 400_000, maxOutputTokens: 512 };
   const est = estimateAutoAsk(unit);
   assert.equal(est.ok, true);
   const per = est.cost;
-  assert.ok(per > 0.3 && per < 0.5, `每次约 ${per}`);
+  assert.ok(per > 0.4 && per < 0.5, `每次约 ${per}`);
   const state = createAutoBudget();
   const r1 = reserveAutoAsk(state, unit);
   assert.equal(r1.ok, true);
@@ -211,29 +214,24 @@ test("¥1 上限：发送前按预估拦截，刚好到上限可发，超过不�
   assert.equal(exact.stopped.code, "cny");
 });
 
-test("取消/出错/没收到费用回报：按预留估算保守计入，不凭空当作免费", () => {
-  for (const info of [null, undefined, {}, { cost: null }, { cost: NaN }, { cost: -1 }]) {
+test("取消/出错/没收到费用回报：按预留估算保守计入并立即停车，只提示一次", () => {
+  for (const info of [null, undefined, {}, { cost: null }, { tokens: 100 }, { cost: NaN }, { cost: -1 }]) {
     const state = createAutoBudget();
     const r = reserveAutoAsk(state, baseInput);
     assert.equal(r.ok, true);
     const s = settleAutoAsk(state, r.id, info);
     assert.equal(s.ok, true);
     assert.equal(s.actualKnown, false);
-    assert.equal(s.notice, false);
+    assert.equal(s.notice, true);
     assert.ok(Math.abs(state.spentCny - r.cost) < 1e-12);
-    assert.equal(state.stopped, null);
-    // 继续受总额度约束：按预留估算重复扣到上限会停
-    let guard = 0;
-    while (!state.stopped && guard++ < 10_000) {
-      const n = reserveAutoAsk(state, baseInput);
-      if (!n.ok) break;
-      settleAutoAsk(state, n.id, info);
-    }
-    assert.ok(["asks", "cny"].includes(state.stopped?.code));
+    assert.equal(state.stopped?.code, "unreported");
+    const blocked = reserveAutoAsk(state, baseInput);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.notice, false, "停车提示只出一次");
   }
 });
 
-test("可靠上下文上限可直接作为输入上界，图片无需另造 token 数", () => {
+test("可靠上下文上限作为完整输入上界再加输出，图片无需另造 token 数", () => {
   const ctxInput = {
     ...baseInput,
     contextTokens: 2000,
@@ -242,19 +240,24 @@ test("可靠上下文上限可直接作为输入上界，图片无需另造 toke
   };
   const est = estimateAutoAsk(ctxInput);
   assert.equal(est.ok, true);
-  assert.equal(est.promptTokens, 2000 - AUTO_MAX_OUTPUT_TOKENS);
+  assert.equal(est.promptTokens, 2000);
   assert.equal(est.outputTokens, AUTO_MAX_OUTPUT_TOKENS);
-  // 输入 (ctx-out) + 输出 out 的最坏费用
-  const expected = (((2000 - AUTO_MAX_OUTPUT_TOKENS) * 0.15 + AUTO_MAX_OUTPUT_TOKENS * 0.6) / 1_000_000) * 7.2;
+  // 输入用完整 ctx + 输出另算，不从 ctx 里扣输出
+  const expected = ((2000 * 0.15 + AUTO_MAX_OUTPUT_TOKENS * 0.6) / 1_000_000) * 7.2;
   assert.ok(Math.abs(est.cost - expected) < 1e-12);
 
-  for (const contextTokens of [undefined, 0, 100, AUTO_MAX_OUTPUT_TOKENS, 1.5]) {
+  for (const contextTokens of [undefined, 0, -1, 1.5]) {
     const input = { ...ctxInput, contextTokens };
     if (contextTokens == null) input.promptTokens = undefined;
     const r = reserveAutoAsk(createAutoBudget(), input);
     assert.equal(r.ok, false, `ctx=${contextTokens} 不能靠伪造值走通`);
     assert.ok(["context_missing", "prompt_missing"].includes(r.code));
   }
+  // ctx 小于输出上限仍可估（输入独立限场景），输入/输出各自计入
+  const smallCtx = estimateAutoAsk({ ...ctxInput, contextTokens: 100 });
+  assert.equal(smallCtx.ok, true);
+  assert.equal(smallCtx.promptTokens, 100);
+  assert.equal(smallCtx.outputTokens, AUTO_MAX_OUTPUT_TOKENS);
   assert.equal(AUTO_SHARE_MARKER, "fb_auto_share");
   assert.equal(remainingBeforeAsk(createAutoBudget()), 1);
 });

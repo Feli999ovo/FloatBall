@@ -139,6 +139,11 @@ pub struct Task {
 }
 
 impl Task {
+    /// 仅共享自动提问：设置强制输出上限，并据此在 run 里禁用工具/重试。
+    pub fn set_auto_max_tokens(&self, max: u64) {
+        self.auto_max_tokens.store(max, Ordering::Relaxed);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         cfg: Config,
@@ -200,16 +205,6 @@ impl Task {
         self.cfg.effective_model_for(a).cloned()
     }
 
-    /// 仅共享自动提问：设置强制输出上限，并据此在 run 里禁用工具/重试。
-    pub fn set_auto_max_tokens(&self, max: u64) {
-        self.auto_max_tokens.store(max, Ordering::Relaxed);
-    }
-
-    fn auto_max_tokens(&self) -> Option<u64> {
-        let n = self.auto_max_tokens.load(Ordering::Relaxed);
-        (n > 0).then_some(n)
-    }
-
     /// 让一个 Agent 跑完：请求模型 → 执行工具 → 再请求，直到它不再调用工具。
     /// lead：主控的正文流给界面；子 Agent 的正文只作为 delegate 的结果。
     pub fn run<'a>(
@@ -240,6 +235,7 @@ impl Task {
                     if m.name.is_empty() { &m.model } else { &m.name }
                 ));
             }
+            let auto_max = self.auto_max_tokens.load(Ordering::Relaxed);
             // 不认 tools 的服务 / 模型：去掉工具再问
             let mut no_tools = false;
             let mut prompt = self.cfg.agent_prompt(agent);
@@ -272,7 +268,6 @@ impl Task {
                 }
             }
             msgs = crate::prepare_messages(&prompt, m.vision, msgs);
-            let auto_max = self.auto_max_tokens().unwrap_or(0);
             loop {
                 self.budget().await?;
                 if !self.routine_current() {
@@ -312,11 +307,9 @@ impl Task {
                 )
                 .await;
                 let t = match r {
-                    // 有的服务 / 模型不认 tools：去掉工具再问一次（自动提问禁止重试）
+                    // 有的服务 / 模型不认 tools：去掉工具再问一次
                     Err(e)
-                        if auto_max == 0
-                            && !tools.is_empty()
-                            && (e.contains("tool") || e.contains("function")) =>
+                        if !tools.is_empty() && (e.contains("tool") || e.contains("function")) =>
                     {
                         no_tools = true;
                         continue;

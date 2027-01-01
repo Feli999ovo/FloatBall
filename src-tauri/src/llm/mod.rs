@@ -132,7 +132,17 @@ fn is_local(endpoint: &str) -> bool {
 }
 
 pub fn client(endpoint: &str) -> reqwest::Client {
+    request_client(endpoint, true)
+}
+
+fn request_client(endpoint: &str, allow_retry: bool) -> reqwest::Client {
     let mut b = reqwest::Client::builder().connect_timeout(Duration::from_secs(15));
+    if !allow_retry {
+        // 本轮图片只授权给选定模型，不能自动重发或随重定向转发。
+        b = b
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never());
+    }
     if is_local(endpoint) {
         b = b.no_proxy();
     }
@@ -292,7 +302,9 @@ pub async fn stream_chat_with(
         body[k] = v.clone();
     }
     let request = |body: &Value| {
-        let mut req = client(endpoint).post(endpoint).json(body);
+        let mut req = request_client(endpoint, allow_retry)
+            .post(endpoint)
+            .json(body);
         for (k, v) in provider.headers {
             req = req.header(*k, *v);
         }
@@ -319,7 +331,7 @@ pub async fn stream_chat_with(
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
-        // 有的服务不认 stream_options，去掉后重试一次；共享自动提问禁止重试。
+        // 有的服务不认 stream_options，去掉后重试一次
         if allow_retry
             && dialect.stream_usage
             && status.as_u16() == 400
@@ -454,9 +466,15 @@ pub async fn turn(
     mut emit: impl FnMut(ChatEvent),
 ) -> Result<Turn, String> {
     let mut b = TurnBuilder::default();
-    stream_chat_with(endpoint, api_key, model, messages, extra, allow_retry, |ev| {
-        b.push(ev, &mut emit)
-    })
+    stream_chat_with(
+        endpoint,
+        api_key,
+        model,
+        messages,
+        extra,
+        allow_retry,
+        |ev| b.push(ev, &mut emit),
+    )
     .await;
     b.finish()
 }

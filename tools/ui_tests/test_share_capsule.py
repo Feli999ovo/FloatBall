@@ -8,15 +8,19 @@ from ui_support import (
 
 async def _enable_share_model(pg):
     await enable_model(pg)
-    # 严格金额模式的可信假价格与明确上下文上限（离线 mock，不连真实模型）。
+    # 严格金额模式的可信假价格、目录来源的完整上下文上限与费用回报（离线 mock，不连真实模型）。
     await pg.evaluate('''() => {
         const m = __mock.cfg.models[0];
-        m.input_cost = 0.15;
-        m.output_cost = 0.6;
-        m.ctx = 2000;
+        m.input_cost = 0.01;
+        m.output_cost = 0.02;
+        m.ctx = 128000;
+        m.caps_src = "exact";
+        __mock.mockCost = 0.01;
         __emit("config");
     }''')
-    await pg.wait_for_function("S.cfg.models[0].ctx === 2000 && S.cfg.models[0].input_cost === 0.15")
+    await pg.wait_for_function(
+        "S.cfg.models[0].ctx === 128000 && S.cfg.models[0].input_cost === 0.01 && S.cfg.models[0].caps_src === 'exact'"
+    )
 
 
 async def _start_share(pg):
@@ -328,9 +332,12 @@ async def test_share_auto_default_and_limits(orb_page):
         delete m.input_cost;
         delete m.output_cost;
         delete m.ctx;
+        delete m.caps_src;
         __emit("config");
     }''')
-    await pg.wait_for_function("S.cfg.models[0].input_cost === undefined && S.cfg.models[0].ctx === undefined")
+    await pg.wait_for_function(
+        "S.cfg.models[0].input_cost === undefined && S.cfg.models[0].ctx === undefined && S.cfg.models[0].caps_src === undefined"
+    )
     await pg.evaluate("__mock.mockCost = null; __mock.mockUsage = { prompt: 30000, completion: 10000 }")
     chats = "__mock.calls.filter(x => x === 'chat').length"
     caps = "__mock.calls.filter(x => x === 'capture_shared').length"

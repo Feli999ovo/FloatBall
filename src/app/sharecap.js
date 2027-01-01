@@ -8,12 +8,10 @@
 // 画面变了并且停稳了，就按你写的指令自动问一次（截一张，和手动提问同一条路）；最多 5 秒一次。
 import { msgsEl } from "./appearance.js";
 import { activeShare, pauseShare, shareElapsed, sharingConvs, stopSharing } from "./attach.js";
-import { run } from "./chat.js";
-import { addUserBubble, askHistory, saveMsg } from "./conversation.js";
 import { hv } from "./hover.js";
 import { mood } from "./orb.js";
 import { peekBox, showPeek } from "./peek.js";
-import { buildContent, historyText } from "./receipt.js";
+import { submitPrompt } from "./send.js";
 import {
   AUTO_LIMIT,
   AUTO_MAX_OUTPUT_TOKENS,
@@ -23,10 +21,9 @@ import {
   remainingBeforeAsk,
   reserveAutoAsk,
   settleAutoAsk,
-  stopAuto,
 } from "./share-budget.js";
 import * as stage from "./stage.js";
-import { $, appWin, chatTitle, invoke, LogicalPosition, LogicalSize, mutable, orb, orbScale, S, T } from "./state.js";
+import { appWin, invoke, LogicalPosition, LogicalSize, orb, orbScale, S, T } from "./state.js";
 import { toast } from "./toast.js";
 import { monitorArea, winPos } from "./window.js";
 
@@ -141,11 +138,12 @@ function autoEstimateInput() {
   const cfg = S.cfg || {};
   const model = autoModel();
   const ctx = Number(model?.ctx);
+  const ctxSource = model?.caps_src === "exact" || model?.caps_src === "lab";
   return {
     model,
     usdCny: Number(cfg.usd_cny),
-    // 用模型明确支持的上下文上限做最坏输入上界；没有可靠 ctx 时由模块拦下，不伪造图片/上下文数字。
-    contextTokens: Number.isFinite(ctx) && ctx > 0 ? ctx : undefined,
+    // 只信 models.dev 明确查到（exact/lab）的完整 ctx；手工/推断的小 ctx 或缺失一律拦下。
+    contextTokens: ctxSource && Number.isFinite(ctx) && ctx > 0 ? ctx : undefined,
     maxOutputTokens: AUTO_MAX_OUTPUT_TOKENS,
     outputCapEnforced: true, // 后端自动路径会真正写入 max_tokens
     toolsEnabled: false, // 后端自动路径不带工具、不重试、不换备用模型
@@ -164,48 +162,12 @@ function stopAutoMode(share, result) {
 function recordAutoSettlement(conv, share, budget, id, info) {
   const result = settleAutoAsk(budget, id, info);
   if (sharingConvs.get(conv) !== share || result.stale) return;
-  // info === null 是取消/出错（chat.js 只有正常 done 才传对象）；费用无法确认，保守计入后停止自动提问。
-  if (info === null && !budget.stopped) {
-    const stopped = stopAuto(budget, "cancelled", "自动提问已停：这次自动提问被取消或出错，无法确认费用");
-    result.notice = result.notice || stopped.notice;
-    result.reason = result.reason || stopped.reason;
-  }
   if (result.notice && result.reason) say(result.reason, true);
   if (budget.stopped && share.mode !== "ask") {
     share.mode = "ask";
     cap.sent = "";
     syncCap();
   }
-}
-
-// 自动提问沿用 submitPrompt 的界面/历史流程，但请求里带 fb_auto_share 标记：
-// 后端据此只对这条请求强制输出上限、禁用工具/重试/备用，并在真正发请求前复核最终 payload 费用。
-function submitAutoPrompt(conv, share, budget, reserved, { text, shared, plan, temporary }) {
-  const shown = [shared];
-  addUserBubble(text, shown, conv);
-  conv.msgs.push({ role: "user", content: buildContent(text, []) });
-  if (!temporary && !conv.tmp && !conv.tmpChanging && text) {
-    askHistory.unshift(text);
-    askHistory.length = Math.min(askHistory.length, 50);
-    mutable.historyIndex = -1;
-    try {
-      localStorage.setItem("fb.askHistory", JSON.stringify(askHistory));
-    } catch {}
-  }
-  const first = conv.msgs.length === 1;
-  if (first) {
-    conv.title = chatTitle(text) || "截图提问";
-    if (conv === S.conv) $("#title").textContent = conv.title;
-  }
-  saveMsg(conv, "user", historyText(text, shown), null, first ? conv.title : null).catch(() => {});
-  const content = buildContent(text, shown);
-  const marker = {
-    type: AUTO_SHARE_MARKER,
-    remaining_cny: remainingBeforeAsk(budget),
-    max_output_tokens: AUTO_MAX_OUTPUT_TOKENS,
-  };
-  const marked = Array.isArray(content) ? [...content, marker] : [{ type: "text", text: content }, marker];
-  run(marked, conv, plan, null, null, (info) => recordAutoSettlement(conv, share, budget, reserved.id, info));
 }
 
 export function syncCap() {
@@ -634,11 +596,19 @@ export async function autoAsk(conv, share) {
   tag.className = "shauto";
   tag.textContent = "自动 · 画面变化";
   (conv === S.conv ? msgsEl : conv.dom).appendChild(tag);
-  submitAutoPrompt(conv, share, budget, reserved, {
+  // 沿用 submitPrompt 的界面/历史流程；标记只临时附加到本轮请求，不写进 conv.msgs/历史。
+  submitPrompt(conv, {
     text: share.instr || DEF_INSTR,
+    attach: [],
     shared: { kind: "image", url },
     plan: conv.plan,
     temporary: conv.tmp || conv.tmpChanging,
+    marker: {
+      type: AUTO_SHARE_MARKER,
+      remaining_cny: remainingBeforeAsk(budget),
+      max_output_tokens: AUTO_MAX_OUTPUT_TOKENS,
+    },
+    onDone: (info) => recordAutoSettlement(conv, share, budget, reserved.id, info),
   });
 }
 
