@@ -5,7 +5,7 @@
 //! 一次选区证据只绑定一次替换请求；撤销只允许栈顶，且写入前必须复核目标、正文版本和范围。
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::ops::Range;
 use std::sync::{Mutex, OnceLock};
@@ -24,6 +24,7 @@ pub(crate) const MAX_BODY_UNITS: usize = 2_000_000;
 /// 选区与候选文本上限（UTF-16 码元，约 2 万字）。
 pub(crate) const MAX_SELECTION_UNITS: usize = 40_000;
 pub(crate) const MAX_CANDIDATE_UNITS: usize = 40_000;
+const MAX_REQUESTS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ControlKind {
@@ -147,6 +148,13 @@ pub(crate) struct SelectionToken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReplaceReceipt {
     pub(crate) undo_id: u64,
+    pub(crate) expires_in_ms: u64,
+}
+
+/// 一次改写请求绑定到的选区句柄：只有编号和有效期，不含原文。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RewriteHandle {
+    pub(crate) id: u64,
     pub(crate) expires_in_ms: u64,
 }
 
@@ -293,6 +301,7 @@ pub(crate) struct ReplaceManager<B, C> {
     own_pid: u32,
     next_id: u64,
     pending: Option<PendingSelection>,
+    requests: HashMap<u64, PendingSelection>,
     undo: VecDeque<UndoEntry>,
 }
 
@@ -304,6 +313,7 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
             own_pid,
             next_id: 1,
             pending: None,
+            requests: HashMap::new(),
             undo: VecDeque::new(),
         }
     }
@@ -326,6 +336,7 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         {
             self.pending = None;
         }
+        self.requests.retain(|_, r| r.expires_at_ms > now_ms);
         self.undo.retain(|e| e.expires_at_ms > now_ms);
     }
 
@@ -335,6 +346,7 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
 
     pub(crate) fn clear_all(&mut self) {
         self.pending = None;
+        self.requests.clear();
         self.undo.clear();
     }
 
@@ -391,6 +403,90 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         })
     }
 
+    /// 把当前未绑定的选区证据绑定到一次改写请求；之后新选区/点聊天清 pending 都不会影响它。
+    pub(crate) fn begin_rewrite(
+        &mut self,
+        expected_text: &str,
+    ) -> Result<RewriteHandle, ReplaceError> {
+        let now_ms = self.now_ms();
+        self.prune(now_ms);
+        let Some(pending) = self.pending.take() else {
+            return Err(ReplaceError::Unsupported);
+        };
+        if pending.expires_at_ms <= now_ms {
+            return Err(ReplaceError::Expired);
+        }
+        if pending.original != encode_utf16(expected_text) {
+            return Err(ReplaceError::SelectionChanged);
+        }
+        let id = self.next_id();
+        let expires_at_ms = now_ms.saturating_add(SELECTION_TTL_MS);
+        let request = PendingSelection {
+            token_id: id,
+            identity: pending.identity,
+            body_hash: pending.body_hash,
+            range: pending.range,
+            original: pending.original,
+            expires_at_ms,
+            staged: None,
+        };
+        while self.requests.len() >= MAX_REQUESTS {
+            let Some((&oldest, _)) = self
+                .requests
+                .iter()
+                .min_by_key(|(_, r)| r.expires_at_ms)
+            else {
+                break;
+            };
+            self.requests.remove(&oldest);
+        }
+        self.requests.insert(id, request);
+        Ok(RewriteHandle {
+            id,
+            expires_in_ms: SELECTION_TTL_MS,
+        })
+    }
+
+    /// 只登记某次改写请求的候选文本；不写目标，也不碰别的请求或新选区。
+    pub(crate) fn stage_request(
+        &mut self,
+        request_id: u64,
+        candidate: &str,
+    ) -> Result<(), ReplaceError> {
+        let now_ms = self.now_ms();
+        self.prune(now_ms);
+        let units = encode_utf16(candidate);
+        validate_candidate_units(&units)?;
+        let Some(request) = self.requests.get_mut(&request_id) else {
+            return Err(ReplaceError::NoSelection);
+        };
+        if request.expires_at_ms <= now_ms {
+            return Err(ReplaceError::Expired);
+        }
+        request.staged = Some(units);
+        Ok(())
+    }
+
+    /// 明确用户点击后，按绑定好的请求执行替换；请求一次性消耗。
+    pub(crate) fn commit_request(
+        &mut self,
+        request_id: u64,
+    ) -> Result<ReplaceReceipt, ReplaceError> {
+        let now_ms = self.now_ms();
+        self.prune(now_ms);
+        let Some(mut request) = self.requests.remove(&request_id) else {
+            return Err(ReplaceError::NoSelection);
+        };
+        if request.expires_at_ms <= now_ms {
+            return Err(ReplaceError::Expired);
+        }
+        let Some(candidate) = request.staged.take() else {
+            self.requests.insert(request_id, request);
+            return Err(ReplaceError::NotStaged);
+        };
+        self.commit_evidence(request, candidate, now_ms)
+    }
+
     /// 只登记候选改写文本，不写目标控件；必须等明确的用户点击再调用 `commit_replace`。
     pub(crate) fn stage_candidate(
         &mut self,
@@ -439,6 +535,15 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
             self.pending = Some(pending);
             return Err(ReplaceError::NotStaged);
         };
+        self.commit_evidence(pending, candidate, now_ms)
+    }
+
+    fn commit_evidence(
+        &mut self,
+        pending: PendingSelection,
+        candidate: Vec<u16>,
+        now_ms: u64,
+    ) -> Result<ReplaceReceipt, ReplaceError> {
         let expect = ExpectedState {
             identity: pending.identity.clone(),
             body_hash: pending.body_hash,
@@ -538,6 +643,24 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         Ok(top.expires_at_ms.saturating_sub(now_ms))
     }
 
+    /// 把栈顶撤销窗口对齐到「从现在起 remaining_ms 毫秒」；悬停暂停/恢复时用。
+    pub(crate) fn refresh_undo(
+        &mut self,
+        undo_id: u64,
+        remaining_ms: u64,
+    ) -> Result<u64, ReplaceError> {
+        let now_ms = self.now_ms();
+        self.prune(now_ms);
+        let Some(top) = self.undo.back_mut() else {
+            return Err(ReplaceError::NothingToUndo);
+        };
+        if top.id != undo_id {
+            return Err(ReplaceError::NotTop);
+        }
+        top.expires_at_ms = now_ms.saturating_add(remaining_ms);
+        Ok(remaining_ms)
+    }
+
     #[cfg(test)]
     fn undo_len(&self) -> usize {
         self.undo.len()
@@ -573,6 +696,46 @@ pub(crate) fn capture_current_selection(expected_text: &str) {
 /// 后续 IPC 接入时取当前选区令牌（不含原文）；过期或没有可替换选区时返回 None。
 pub(crate) fn latest_selection_token() -> Option<SelectionToken> {
     production().lock().ok().and_then(|mut m| m.current_selection())
+}
+
+/// 后续 IPC 接入：把当前选区证据绑定到一次改写请求（点击工具栏「改写」时调用）。
+pub(crate) fn begin_rewrite(expected_text: &str) -> Result<RewriteHandle, ReplaceError> {
+    production()
+        .lock()
+        .map_err(|_| ReplaceError::Internal)?
+        .begin_rewrite(expected_text)
+}
+
+/// 后续 IPC 接入：只登记某次改写请求的候选文本，不写目标。
+pub(crate) fn stage_request_rewrite(
+    request_id: u64,
+    candidate: &str,
+) -> Result<(), ReplaceError> {
+    production()
+        .lock()
+        .map_err(|_| ReplaceError::Internal)?
+        .stage_request(request_id, candidate)
+}
+
+/// 后续 IPC 接入：明确用户点击后执行绑定请求的替换。
+pub(crate) fn commit_request_rewrite(
+    request_id: u64,
+) -> Result<ReplaceReceipt, ReplaceError> {
+    production()
+        .lock()
+        .map_err(|_| ReplaceError::Internal)?
+        .commit_request(request_id)
+}
+
+/// 后续 IPC 接入：悬停暂停时把栈顶撤销窗口对齐到从现在起 remaining_ms 毫秒。
+pub(crate) fn refresh_undo_rewrite(
+    undo_id: u64,
+    remaining_ms: u64,
+) -> Result<u64, ReplaceError> {
+    production()
+        .lock()
+        .map_err(|_| ReplaceError::Internal)?
+        .refresh_undo(undo_id, remaining_ms)
 }
 
 /// 后续 IPC 接入：只登记候选改写文本，不写目标；必须由明确的用户点击调用。
@@ -978,6 +1141,55 @@ mod tests {
         state.lock().unwrap().corrupt_write = true;
         assert_eq!(m.commit_replace(token.id), Err(ReplaceError::PostVerifyFailed));
         assert_eq!(m.undo_len(), 0);
+    }
+
+    #[test]
+    fn begin_rewrite_binds_request_and_survives_clear_pending() {
+        let (mut m, state, _now) = manager("hello world", 0..5);
+        let _token = m.capture_current("hello").unwrap();
+        let handle = m.begin_rewrite("hello").unwrap();
+        assert!(m.current_selection().is_none());
+        m.clear_pending();
+        m.stage_request(handle.id, "hi").unwrap();
+        let receipt = m.commit_request(handle.id).unwrap();
+        assert_eq!(state.lock().unwrap().full_text, encode_utf16("hi world"));
+        assert!(m.undo(receipt.undo_id).is_ok());
+        assert_eq!(state.lock().unwrap().full_text, encode_utf16("hello world"));
+    }
+
+    #[test]
+    fn bound_request_does_not_use_latest_selection() {
+        let (mut m, state, _now) = manager("hello world", 0..5);
+        let _token = m.capture_current("hello").unwrap();
+        let handle = m.begin_rewrite("hello").unwrap();
+        state.lock().unwrap().selection = 6..11;
+        let _new_token = m.capture_current("world").unwrap();
+        m.clear_pending();
+        m.stage_request(handle.id, "hi").unwrap();
+        assert_eq!(m.commit_request(handle.id), Err(ReplaceError::SelectionChanged));
+        assert_eq!(state.lock().unwrap().full_text, encode_utf16("hello world"));
+        assert_eq!(m.commit_request(handle.id), Err(ReplaceError::NoSelection));
+    }
+
+    #[test]
+    fn begin_rewrite_rejects_unsupported_and_mismatched_text() {
+        let (mut m, _state, _now) = manager("hello", 0..5);
+        assert_eq!(m.begin_rewrite("hello"), Err(ReplaceError::Unsupported));
+        let _token = m.capture_current("hello").unwrap();
+        assert_eq!(m.begin_rewrite("other"), Err(ReplaceError::SelectionChanged));
+        assert_eq!(m.begin_rewrite("hello"), Err(ReplaceError::Unsupported));
+    }
+
+    #[test]
+    fn refresh_undo_sets_remaining_window() {
+        let (mut m, _state, now) = manager("hello", 0..5);
+        let token = m.capture_current("hello").unwrap();
+        m.stage_candidate(token.id, "hi").unwrap();
+        let receipt = m.commit_replace(token.id).unwrap();
+        now.store(1_000 + 5_000, Ordering::SeqCst);
+        assert_eq!(m.refresh_undo(receipt.undo_id, 2_000), Ok(2_000));
+        now.store(1_000 + 6_999, Ordering::SeqCst);
+        assert!(m.undo(receipt.undo_id).is_ok());
     }
 
     #[test]

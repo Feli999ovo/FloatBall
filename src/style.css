@@ -548,6 +548,17 @@ body:not(.collapsed) #peek { display: none; }
 .m.ai .meta button:hover { color: var(--txt); }
 .m.ai .meta { flex-wrap: wrap; }
 .m.ai .meta button { white-space: nowrap; }
+.m.ai .meta .rw-replace { color: #fff1dc; font-weight: var(--weight-medium); }
+.m.ai .meta .rw-replace:disabled { opacity: 0.5; cursor: default; }
+.m.ai .meta .rw-replace:focus-visible { outline: 2px solid rgba(255, 241, 220, 0.8); outline-offset: 2px; border-radius: 4px; }
+.rw-hint { flex-basis: 100%; font: var(--type-caption); color: rgba(255, 241, 220, 0.78); }
+/* 替换原文撤销条：放在对话卡片底部（原型 .x-utoast） */
+.x-utoast { flex: none; display: flex; align-items: center; gap: 10px; min-height: 32px; margin: 0 10px 10px; padding: 4px 6px 4px 14px; border-radius: var(--r-pill); font: var(--type-small); color: var(--txt); background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); }
+.x-utoast[hidden] { display: none; }
+.x-utoast.x-ut-plain { padding-right: 14px; }
+.x-utoast .x-sb { min-height: 24px; padding: 0 10px; border-radius: var(--r-pill); font: var(--type-caption); }
+.x-utoast kbd { font: var(--type-caption); color: rgba(255, 255, 255, 0.7); }
+@media (prefers-reduced-motion: reduce) { .x-utoast { transition: none; } }
 .receipt-summary { flex-basis: 100%; }
 .m.ai .receipt { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; margin: 6px 0 0; padding: 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.06); font-size: 12px; }
 .m.ai .receipt[hidden] { display: none; }
