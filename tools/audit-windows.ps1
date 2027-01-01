@@ -20,6 +20,9 @@ $ErrorActionPreference = 'Stop'
 # s32 专用驱动：只认显式 Only 别名 d1undo（内部按 s32 场景）；默认和其他过滤不会触发。
 . (Join-Path $PSScriptRoot 'audit_s32_undo.ps1')
 Initialize-S32UndoAlias $Only $Wallpaper $PSScriptRoot
+# s34b 专用驱动：只认显式 Only 别名 d1fav（内部按 s34b 场景）；默认和其他过滤不会触发。
+. (Join-Path $PSScriptRoot 'audit_s34b_fav.ps1')
+Initialize-S34bFavAlias $Only $Wallpaper $PSScriptRoot
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
 using System;
@@ -406,7 +409,12 @@ $REG = @{
 
 function Log([string]$m) { Write-Host "$([DateTimeOffset]::Now.ToUnixTimeMilliseconds()) $m" }
 function Note([string]$id, [string]$m) { Log "备注 $id：$m"; $script:notes += [pscustomobject]@{ id = $id; note = $m } }
-function Want([string]$id) { if ($script:S32UndoOnly -and $id.StartsWith('s32')) { return $true }; if (-not $Only) { return $true }; return ($Only.Split(',') | Where-Object { $id.StartsWith($_) }).Count -gt 0 }
+function Want([string]$id) {
+  if ($script:S32UndoOnly -and $id.StartsWith('s32')) { return $true }
+  if ($script:S34bOnly -and $id.StartsWith('s34b')) { return $true }
+  if (-not $Only) { return $true }
+  return ($Only.Split(',') | Where-Object { $id.StartsWith($_) }).Count -gt 0
+}
 
 # ── 鼠标、键盘（真实输入：mouse_event / keybd_event 走系统输入队列，和真人操作一样） ──
 function MoveTo([int]$x, [int]$y) {
@@ -928,6 +936,7 @@ $env:FLOATBALL_LENS_PROBE = '1'
 # 专门调度补录时，旧前缀的动作和未加 Want 的旧截图也不执行；混录时旧行为原样保留。
 $d2Only = $Only -and -not ($Only.Split(',') | Where-Object { $_ -notin 's25', 's26', 's27', 's28', 's30' })
 if ($script:S32UndoOnly) { $d2Only = $true }
+if ($script:S34bOnly) { $d2Only = $true }
 try { if (-not $d2Only) {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
@@ -1208,6 +1217,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 }
   D2Audits
   if ($script:S32UndoOnly) { Invoke-S32UndoAudit }
+  if ($script:S34bOnly) { Invoke-S34bFavAudit }
 } catch {
   Write-Host "::error::审计脚本出错：$($_.Exception.Message)"
   Write-Host $_.InvocationInfo.PositionMessage

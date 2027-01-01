@@ -11,6 +11,7 @@ import asyncio, base64, io, json, os, sys, time
 from PIL import Image
 from playwright.async_api import CDPSession, Locator, Page, async_playwright
 from audit_s32_scene import S32_PREP, S32_SCENE
+from audit_s34b_scene import S34B_PREP, S34B_SCENE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VW, VH = 1024, 768
@@ -42,6 +43,7 @@ EV_MARK = {"click": ("pointerdown", 0), "down": ("pointerdown", 0), "rclick": ("
            "release": ("pointerup", 0), "up": ("pointerup", 0), "open_skill": ("pointerup", 0),
            "esc": ("keydown", "Escape"), "enter": ("keydown", "Enter"),
            "moreDown": ("pointerdown", 0), "moreOpen": ("pointerup", 0), "againDown": ("pointerdown", 0), "moreClose": ("pointerup", 0)}
+EV_MARK.update({"star": ("pointerup", 0), "history": ("pointerup", 0), "favorites": ("pointerup", 0), "read_fav": ("pointerup", 0)})
 
 
 def fix_marks(run, ev):
@@ -315,12 +317,21 @@ async def record(out, only, url):
     s32_only = only_clean == ["d1undo"]
     if "d1undo" in only_clean and not s32_only:
         raise ValueError("d1undo 必须单独调度，不能与旧场景混拼")
+    s34b_only = only_clean == ["d1fav"]
+    if "d1fav" in only_clean and not s34b_only:
+        raise ValueError("d1fav 必须单独调度，不能与旧场景混拼")
     scenes = SCENES
     if s32_only:
         # 即使以后合入旧的 s32 原型场景，也只用本专用场景，避免同名叠加录制。
         scenes = [s for s in SCENES if s[0].split("_")[0] != "s32"] + [S32_SCENE]
+    if s34b_only:
+        # 只走本专用场景；s34/s3/默认流程不会触发 s34b。
+        scenes = [s for s in scenes if s[0].split("_")[0] != "s34b"] + [S34B_SCENE]
     args = ["--disable-gpu-vsync"]
     if s32_only:
+        args += ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
+    if s34b_only:
+        # 只允许本次 HTTP 原型源；外部字体/preconnect 不联网。
         args += ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
     async with async_playwright() as p:
         b = await p.chromium.launch(args=args)
@@ -328,9 +339,17 @@ async def record(out, only, url):
         cdp: CDPSession | None = None
         for sid, reg, tail, act, cont in scenes:
             key = sid.split("_")[0]
-            prep = D2_PREP.get(key) or (S32_PREP.get(key) if s32_only else None)
+            if s32_only:
+                prep = D2_PREP.get(key) or (S32_PREP.get(key) if s32_only else None)
+            elif s34b_only:
+                prep = D2_PREP.get(key) or (S34B_PREP.get(key) if s34b_only else None)
+            else:
+                prep = D2_PREP.get(key)
             if s32_only:
                 if key != "s32":
+                    continue
+            elif s34b_only:
+                if key != "s34b":
                     continue
             elif (only and not any(sid.startswith(o) for o in only)) or (prep and not only):
                 continue
@@ -338,10 +357,23 @@ async def record(out, only, url):
                 if page is not None:
                     await page.context.close()
                 ctx = await b.new_context(viewport={"width": VW, "height": VH}, device_scale_factor=1)
+                if s34b_only:
+                    origin = url.rsplit("/", 1)[0] + "/"
+
+                    async def s34b_route(route):
+                        if route.request.url.startswith(origin):
+                            await route.continue_()
+                        else:
+                            await route.abort()
+
+                    await ctx.route("**/*", s34b_route)
                 await ctx.add_init_script(CURSOR)
                 page = await ctx.new_page()
                 await page.goto(url); await page.wait_for_timeout(1800)
-                await page.evaluate("document.getElementById('pnlTog').click()")   # 收起状态预览
+                if s34b_only:
+                    await page.locator("#pnlTog").click(timeout=5000)   # 收起状态预览
+                else:
+                    await page.evaluate("document.getElementById('pnlTog').click()")   # 收起状态预览
                 await page.mouse.move(120, 700); await page.wait_for_timeout(800)
                 cdp = await ctx.new_cdp_session(page)
             if cdp is None or page is None:
@@ -350,6 +382,8 @@ async def record(out, only, url):
             err = None
             if prep:
                 try:
+                    if s34b_only:
+                        await page.wait_for_function("document.querySelector('#wall').naturalWidth > 0", timeout=5000)
                     target = await asyncio.wait_for(prep(run), 30)
                     await target.scroll_into_view_if_needed(timeout=5000)
                     await target.hover(timeout=5000)
@@ -373,6 +407,8 @@ async def record(out, only, url):
             try:
                 fix_marks(run, await page.evaluate("window.__ev.splice(0)"))
             except Exception as e:
+                if s34b_only and not err:
+                    err = f"标记没校正：{e}"[:300]
                 print("  标记没校正", sid, str(e)[:120])
             await cdp.send("Page.stopScreencast")
             await asyncio.sleep(0.2)
