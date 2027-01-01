@@ -23,6 +23,17 @@ _BACKDROP = """() => {
   g.fillStyle = gr; g.fillRect(0, 0, 40, 30);
   __mock.backdrop = c.toDataURL('image/jpeg');
 }"""
+# Chromium 的 computedStyle 会把 rgba alpha 量化（如 0.348 → 0.35）：
+# 在同一页面用独立参考元素写入原型常量的 rgba()，再取 getComputedStyle 序列化后的值做等式核对。
+_COLOR_REF = """(css) => {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:fixed;left:-10px;top:-10px;width:1px;height:1px;pointer-events:none;visibility:hidden';
+  el.style.backgroundColor = css;
+  document.body.appendChild(el);
+  const got = getComputedStyle(el).backgroundColor;
+  el.remove();
+  return got;
+}"""
 
 
 def _edge_and_shadow(shadow):
@@ -71,6 +82,10 @@ async def _expand(pg, glassy):
     )
 
 
+async def _expected_bg(pg, css):
+    return await pg.evaluate(_COLOR_REF, css)
+
+
 async def test_more_menu_glass_window(orb_page):
     pg, _, errors = orb_page
     await pg.evaluate("__mock.cfg.glass = 0; __mock.backdrop = null; __emit('config')")
@@ -87,25 +102,43 @@ async def test_more_menu_glass_window(orb_page):
     await _expand(pg, True)
     await _open_menu(pg)
     f = await pg.evaluate(_STYLE)
+    # 原型 .x-glassy 墨层常量为 rgba(14,12,40,.58)。
+    expect = await _expected_bg(pg, 'rgba(14, 12, 40, 0.58)')
     check(
-        f['glassy'] and f['bg'] == 'rgba(14, 12, 40, 0.58)' and f['img'] == 'none',
-        f'有底图：更多菜单用原型 .x-glassy 的 rgba(14,12,40,.58) 墨层，文字白 {f}',
+        f['glassy'] and f['bg'] == expect and f['img'] == 'none',
+        f'有底图：更多菜单用原型 .x-glassy 的 rgba(14,12,40,.58) 墨层，文字白 {f}（参考 {expect}）',
     )
     check(_blurred(f['blur']), f'有底图：菜单模糊 24px、饱和度 165%，背景可见且文字可读 {f["blur"]}')
     check(_edge_and_shadow(f['shadow']) and f['items'] == _ITEMS, f'菜单细边、投影和四项入口保持原样 {f}')
 
+    # 外观玻璃通透度：--tint = 0.58 * (1 - glass/100)，glass=40 时为 0.348（见 appearance.js）。
     await pg.evaluate("__mock.cfg.glass = 40; __emit('config')")
     await pg.wait_for_function("getComputedStyle(document.documentElement).getPropertyValue('--tint').trim() === '0.348'")
     f = await pg.evaluate(_STYLE)
-    check(f['bg'] == 'rgba(14, 12, 40, 0.348)' and _blurred(f['blur']), f'外观更通透：墨层跟着 --tint 减到 0.348 {f}')
+    expect = await _expected_bg(pg, 'rgba(14, 12, 40, 0.348)')
+    check(
+        f['bg'] == expect and _blurred(f['blur']),
+        f'外观更通透：--tint 精确为 0.348，墨层跟着减到 rgba(14,12,40,.348) {f}（参考 {expect}）',
+    )
 
+    # 深色跟随系统：原型 .x-dark .x-glassy = rgba(8,6,26,.74)，即墨层 .58 + .16（与卡片 html.dark 一致）。
     await pg.emulate_media(color_scheme='dark')
     await pg.evaluate("__mock.cfg.follow_system = true; __mock.cfg.glass = 0; __emit('config')")
     await pg.wait_for_function("document.documentElement.classList.contains('dark')")
     f = await pg.evaluate(_STYLE)
+    expect = await _expected_bg(pg, 'rgba(8, 6, 26, 0.74)')
     check(
-        f['bg'] == 'rgba(8, 6, 26, 0.74)' and _blurred(f['blur']) and _edge_and_shadow(f['shadow']),
-        f'跟随系统深色：照原型 .x-dark .x-glassy 用 rgba(8,6,26,.74) {f}',
+        f['bg'] == expect and _blurred(f['blur']) and _edge_and_shadow(f['shadow']),
+        f'跟随系统深色：照原型 .x-dark .x-glassy 用 rgba(8,6,26,.74) {f}（参考 {expect}）',
+    )
+    # 深色下也继续跟 --tint：0.348 + 0.16 = 0.508。
+    await pg.evaluate("__mock.cfg.glass = 40; __emit('config')")
+    await pg.wait_for_function("getComputedStyle(document.documentElement).getPropertyValue('--tint').trim() === '0.348'")
+    f = await pg.evaluate(_STYLE)
+    expect = await _expected_bg(pg, 'rgba(8, 6, 26, 0.508)')
+    check(
+        f['bg'] == expect and _blurred(f['blur']) and _edge_and_shadow(f['shadow']),
+        f'深色更通透：墨层按 .58+.16 比例减到 rgba(8,6,26,.508) {f}（参考 {expect}）',
     )
     await _close_menu(pg)
     assert not errors
@@ -130,9 +163,10 @@ async def test_more_menu_glass_stage_fallback(orb_page):
     await _expand(pg, True)
     await _open_menu(pg)
     f = await pg.evaluate(_STYLE)
+    expect = await _expected_bg(pg, 'rgba(14, 12, 40, 0.58)')
     check(
-        f['glassy'] and f['bg'] == 'rgba(14, 12, 40, 0.58)' and _blurred(f['blur']) and _edge_and_shadow(f['shadow']),
-        f'舞台有底图：更多菜单也走同一种 .x-glassy 玻璃 {f}',
+        f['glassy'] and f['bg'] == expect and _blurred(f['blur']) and _edge_and_shadow(f['shadow']),
+        f'舞台有底图：更多菜单也走同一种 .x-glassy 玻璃 {f}（参考 {expect}）',
     )
     await _close_menu(pg)
     assert not errors
