@@ -11,10 +11,10 @@ import {
   moreDd,
   moreOpen,
   peekBox,
-  pendingPeekBusy,
   placeMore,
   releasePendingPeek,
   syncPendingCards,
+  waitPendingPeek,
 } from "./peek.js";
 import * as stage from "./stage.js";
 import {
@@ -601,7 +601,7 @@ export async function expand(view, from, releasedAt) {
 async function expandNow(view, from, releasedAt) {
   if (dragRestore) await dragRestore;
   dismissPendingPeek();
-  if (pendingPeekBusy()) await hidePeek();
+  await waitPendingPeek();
   const t0 = releasedAt ?? performance.now();
   const peek = !stage.host && !from && !S.open ? peekBox?.take() : null;
   if (peek?.kind === "pending") releasePendingPeek();
