@@ -349,18 +349,50 @@ async def test_share_auto_default_and_limits(orb_page):
           f"无价格资料：开启自动提问前就拦截并说明原因 {st} {tt!r}")
     check(await pg.evaluate(chats) == c0 and await pg.evaluate(caps) == n0,
           "无价格资料：拦截后不截图也不发模型请求")
-    for k in range(2):
-        await pg.fill("#ask", f"手动大 Token {k}")
+    # 中间 3 次是纯手动提问：每次都要等真正完成，且 chat / capture_shared 各严格 +1、请求不带自动标记。
+    for k in range(3):
+        text = f"手动大 Token {k}"
+        bchat, bcap = await pg.evaluate(chats), await pg.evaluate(caps)
+        await pg.fill("#ask", text)
         await pg.press("#ask", "Enter")
-        await pg.wait_for_function("!S.busy", timeout=8000)
-    check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "ask", "手动提问累计 80k 不计入自动提问，也不会放行无价自动请求")
-    await pg.fill("#ask", "手动大 Token 2")
-    await pg.press("#ask", "Enter")
-    await pg.wait_for_function("!S.busy", timeout=8000)
+        await pg.wait_for_function(
+            """([text, wantChat]) => {
+                const c = __mock.lastMessages?.at(-1)?.content;
+                const t = typeof c === 'string' ? c : c?.[0]?.text;
+                return !S.busy && t === text && __mock.calls.filter(x => x === 'chat').length === wantChat;
+            }""",
+            arg=[text, bchat + 1],
+            timeout=8000,
+        )
+        marker_free = await pg.evaluate(
+            """([text]) => {
+                const last = __mock.lastMessages?.at(-1);
+                const c = last?.content;
+                const parts = Array.isArray(c) ? c : [{ type: 'text', text: c }];
+                return last?.role === 'user' && parts.some(p => p?.type === 'text' && p.text === text) &&
+                    parts.every(p => p?.type !== 'fb_auto_share');
+            }""",
+            [text],
+        )
+        check(await pg.evaluate(chats) == bchat + 1,
+              f"手动第 {k + 1} 次：chat 严格 +1（{bchat}→{bchat + 1}）")
+        check(await pg.evaluate(caps) == bcap + 1,
+              f"手动第 {k + 1} 次：capture_shared 严格 +1（{bcap}→{bcap + 1}）")
+        check(marker_free, f"手动第 {k + 1} 次：请求是手动路径，不带 fb_auto_share 标记")
+        if k == 1:
+            check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "ask",
+                  "手动提问累计 80k 不计入自动提问，也不会放行无价自动请求")
+    check(await pg.evaluate(chats) == c0 + 3 and await pg.evaluate(caps) == n0 + 3,
+          "三次手动提问后总增量严格为 3 次手动 chat 与 3 次手动 capture_shared")
+    c_before, n_before = await pg.evaluate(chats), await pg.evaluate(caps)
     await _act(pg, "auto", "自动 Token 测试 2")
     st = await pg.evaluate(f"{_sent('cap:state')}.at(-1)")
     check(st["mode"] == "ask", "手动提问累计超过 100k 仍不计入自动提问，无价自动请求继续被拦")
-    check(await pg.evaluate(chats) == c0 and await pg.evaluate(caps) == n0,
-          "无价自动请求始终没有发出，也没有截图")
+    check(await pg.evaluate(chats) == c_before and await pg.evaluate(caps) == n_before,
+          "无价自动尝试（紧邻点击前基线）：没有新增 chat 或 capture_shared")
+    check(await pg.evaluate(chats) == c0 + 3 and await pg.evaluate(caps) == n0 + 3,
+          "总增量严格等于那 3 次手动提问，没有额外自动发送或自动截图")
+    check(await pg.evaluate("!JSON.stringify(__mock.lastMessages?.at(-1)?.content).includes('fb_auto_share')"),
+          "最后一次请求仍是手动提问，自动标记为空（无自动请求发出）")
     await pg.evaluate("delete __mock.mockCost; delete __mock.mockUsage; __mock.replyText = ''")
     check(not errs, "自动提问上限测试无 JS 错误 " + "; ".join(errs))
