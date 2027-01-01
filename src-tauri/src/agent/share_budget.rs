@@ -165,9 +165,7 @@ mod tests {
     }
 
     fn cfg() -> Config {
-        let mut c = Config::default();
-        c.usd_cny = 7.2;
-        c
+        Config::default()
     }
 
     #[test]
@@ -200,6 +198,7 @@ mod tests {
     fn priced_model_estimates_and_rejects_over_budget() {
         let cat = priced_catalog();
         let c = cfg();
+        assert_eq!(c.usd_cny, 7.2);
         let m = model(Some(128000));
         let req = AutoShareRequest {
             remaining_cny: 1.0,
