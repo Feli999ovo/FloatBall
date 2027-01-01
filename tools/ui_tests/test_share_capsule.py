@@ -353,7 +353,7 @@ async def test_share_auto_default_and_limits(orb_page):
         await pg.fill("#ask", f"手动大 Token {k}")
         await pg.press("#ask", "Enter")
         await pg.wait_for_function("!S.busy", timeout=8000)
-    check(await pg.evaluate(f"{_sent('cap:state')}.at(-1)")["mode"] == "ask", "手动提问累计 80k 不计入自动提问，也不会放行无价自动请求")
+    check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "ask", "手动提问累计 80k 不计入自动提问，也不会放行无价自动请求")
     await pg.fill("#ask", "手动大 Token 2")
     await pg.press("#ask", "Enter")
     await pg.wait_for_function("!S.busy", timeout=8000)

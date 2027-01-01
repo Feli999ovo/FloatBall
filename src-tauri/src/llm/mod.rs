@@ -33,6 +33,12 @@ pub enum ChatEvent {
         prompt: u64,
         completion: u64,
     },
+    /// 用量字段不全：只给 Rust 内部保留单边统计，不发给界面，也不作为计费依据
+    #[serde(skip)]
+    UsagePartial {
+        prompt: u64,
+        completion: u64,
+    },
     Done,
     Error {
         message: String,
@@ -440,6 +446,8 @@ pub struct Turn {
     pub tokens: u64,
     pub prompt: u64,
     pub completion: u64,
+    /// 这一轮拿到的 usage 缺输入或输出 Token（含只有 total）；统计保留，费用不能按 0 估。
+    pub usage_incomplete: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -453,6 +461,14 @@ pub(crate) fn record_usage(turn: &mut Turn, prompt: u64, completion: u64) {
     turn.prompt = prompt;
     turn.completion = completion;
     turn.tokens = prompt.saturating_add(completion);
+    turn.usage_incomplete = false;
+}
+
+pub(crate) fn record_partial_usage(turn: &mut Turn, prompt: u64, completion: u64) {
+    turn.prompt = prompt;
+    turn.completion = completion;
+    turn.tokens = prompt.saturating_add(completion);
+    turn.usage_incomplete = true;
 }
 
 /// 请求一轮（可带工具）。正文和思考过程照常通过 emit 流给界面；工具调用拼好后放在返回值里

@@ -76,9 +76,11 @@ const sameModel = (a, b) => {
   if (!a) return false;
   if (a === b) return true;
   if (a.id != null && b.id != null && a.id === b.id) return true;
-  return String(a.model || "") === String(b.model || "") &&
+  return (
+    String(a.model || "") === String(b.model || "") &&
     String(a.base_url || "") === String(b.base_url || "") &&
-    String(a.provider || "") === String(b.provider || "");
+    String(a.provider || "") === String(b.provider || "")
+  );
 };
 
 const fail = (code, reason) => ({ ok: false, code, reason });

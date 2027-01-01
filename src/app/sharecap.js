@@ -29,9 +29,11 @@ import { monitorArea, winPos } from "./window.js";
 
 const LABEL = "sharecap";
 const DEF_INSTR = "画面变了，看看有没有要提醒我的";
+
 // 单次共享的自动提问硬上限（只累计自动提问触发的回答，不计用户手动提问）
 // 严格金额模式：20 次 / ¥1；无价格或估算不可靠时在发送前拦截，不再用 100k Token 兜底。
 export { AUTO_LIMIT };
+
 const M = 36, // 窗口比胶囊大出的一圈，放得下 0 18px 44px 的影子
   NEAR = 8; // 朝小球那一边只留 8px，窗口的透明边不能盖到球上（会挡住点击和拖动）
 // hark.css --ease-out: cubic-bezier(.23, 1, .32, 1)

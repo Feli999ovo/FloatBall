@@ -109,6 +109,39 @@ fn every_provider_in_the_settings_window_is_in_the_table() {
 }
 
 #[test]
+fn incomplete_usage_keeps_partial_stats_but_marks_cost_incomplete() {
+    for (v, want_prompt, want_completion) in [
+        (serde_json::json!({"usage": {"total_tokens": 9}}), 0, 0),
+        (serde_json::json!({"usage": {"prompt_tokens": 3}}), 3, 0),
+        (serde_json::json!({"usage": {"completion_tokens": 4}}), 0, 4),
+        (serde_json::json!({"usage": {"prompt_tokens": 3, "completion_tokens": null}}), 3, 0),
+        (serde_json::json!({"usage": {}}), 0, 0),
+    ] {
+        assert_eq!(
+            usage_event(&v, &OPENAI_COMPAT),
+            Some(ChatEvent::UsagePartial {
+                prompt: want_prompt,
+                completion: want_completion
+            }),
+            "{v}"
+        );
+    }
+    let mut b = TurnBuilder::default();
+    let mut emitted = Vec::new();
+    b.push(
+        ChatEvent::UsagePartial {
+            prompt: 3,
+            completion: 0,
+        },
+        &mut |ev| emitted.push(ev),
+    );
+    let t = b.finish().unwrap();
+    assert_eq!((t.prompt, t.completion, t.tokens), (3, 0, 3));
+    assert!(t.usage_incomplete);
+    assert!(emitted.is_empty());
+}
+
+#[test]
 fn non_streaming_usage_uses_the_same_table() {
     let v = serde_json::json!({"usage": {"prompt_tokens": 3, "completion_tokens": 4}});
     assert_eq!(
@@ -122,17 +155,4 @@ fn non_streaming_usage_uses_the_same_table() {
         usage_event(&serde_json::json!({"usage": null}), &OPENAI_COMPAT),
         None
     );
-}
-
-#[test]
-fn incomplete_usage_is_not_treated_as_zero() {
-    for v in [
-        serde_json::json!({"usage": {"total_tokens": 9}}),
-        serde_json::json!({"usage": {"prompt_tokens": 3}}),
-        serde_json::json!({"usage": {"completion_tokens": 4}}),
-        serde_json::json!({"usage": {"prompt_tokens": 3, "completion_tokens": null}}),
-        serde_json::json!({"usage": {}}),
-    ] {
-        assert_eq!(usage_event(&v, &OPENAI_COMPAT), None, "{v}");
-    }
 }

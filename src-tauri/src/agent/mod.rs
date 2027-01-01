@@ -336,7 +336,7 @@ impl Task {
                 let local = crate::catalog::is_local_host(
                     &crate::catalog::host_of(&m.base_url).unwrap_or_default(),
                 );
-                let cost = if !local && t.tokens > 0 {
+                let cost = if !local && t.tokens > 0 && !t.usage_incomplete {
                     self.price_for(&m.base_url, &m.model, &m.provider, t.prompt, t.completion)
                 } else {
                     None

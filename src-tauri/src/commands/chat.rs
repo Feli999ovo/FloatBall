@@ -118,7 +118,10 @@ pub fn chat(
     let emit: Arc<dyn Fn(ChatEvent) + Send + Sync> = Arc::new(move |ev: ChatEvent| {
         if matches!(
             ev,
-            ChatEvent::Done | ChatEvent::Usage { .. } | ChatEvent::ToolCall { .. }
+            ChatEvent::Done
+                | ChatEvent::Usage { .. }
+                | ChatEvent::UsagePartial { .. }
+                | ChatEvent::ToolCall { .. }
         ) {
             return;
         }
