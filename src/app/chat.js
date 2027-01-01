@@ -84,8 +84,8 @@ export function run(
       syncPendingCards(pendingCards, S.conv);
     }
   };
-  const addPending = (ev, card, desc) => {
-    pendingCards.set(ev.ask, { conv, card, desc, call: ev.call, go: () => goConv(conv) });
+  const addPending = (ev, card, desc, safe) => {
+    pendingCards.set(ev.ask, { conv, card, desc, call: ev.call, safe, go: () => goConv(conv) });
     if (S.open && conv === S.conv) showCard(); // 只开了胶囊时有等你确认的事：卡片出来
     syncPending();
     mood("wait");
@@ -154,7 +154,7 @@ export function run(
       showBudgetWarning(ev.kind);
     } else if (ev.type === "budget") {
       const card = budgetCard(el, ev, task, () => clearPending(ev.ask));
-      addPending(ev, card, "预算用完，已暂停");
+      addPending(ev, card, "预算用完，已暂停", "预算用完，已暂停");
       if (!S.open || !here()) showPeek(`预算用完，已暂停：${task.title}`, false, () => goConv(conv));
       scrollEnd();
     } else if (ev.type === "ask") {
@@ -163,7 +163,7 @@ export function run(
         confirmations.set(ev.ask, allow);
         clearPending(ev.ask);
       });
-      addPending(ev, card, ev.desc);
+      addPending(ev, card, ev.desc, [ev.hi ? "高风险" : "", ev.kind || "操作"].filter(Boolean).join(" · "));
       syncPendingCards(pendingCards, S.conv);
       scrollEnd();
     } else if (ev.type === "usage") {

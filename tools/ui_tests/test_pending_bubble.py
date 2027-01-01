@@ -51,7 +51,7 @@ async def test_pending_bubble_collapse_toggle_click_and_cleanup(pending_page):
     await pg.wait_for_function("!S.open && !morphing && document.body.classList.contains('collapsed')")
     await pg.wait_for_selector("#peek.on", timeout=5000)
     s = await peek_state(pg)
-    check(s["text"] == "需要你确认：写入周报.txt" and "x-pkc" in s["cls"],
+    check(s["text"] == "需要你确认：写入" and "x-pkc" in s["cls"],
           f"[{mode}] 收起后球上方出现确认气泡 {s['text']!r} {s['cls']}")
     check(s["above"] and s["timer"] == 0 and s["clamp"] == "3" and s["white"] == "normal",
           f"[{mode}] 气泡在球上方、常驻、最多 3 行换行 {s}")
@@ -98,7 +98,7 @@ async def test_pending_arrives_during_collapse(pending_page):
     await pg.wait_for_function("!S.open && !morphing && document.body.classList.contains('collapsed')")
     await pg.wait_for_selector("#peek.on", timeout=5000)
     s = await peek_state(pg)
-    check("需要你确认：写入周报.txt" in s["text"] and s["above"] and s["timer"] == 0,
+    check("需要你确认：写入" in s["text"] and s["above"] and s["timer"] == 0,
           f"[{mode}] 收起途中进入待确认，收完后仍出常驻气泡 {s}")
 
 
@@ -121,7 +121,7 @@ async def test_pending_yields_to_normal_bubble(pending_page):
 
     await pg.evaluate("hidePeek()")
     await pg.wait_for_selector("#peek.on", timeout=3000)
-    await pg.wait_for_function("document.querySelector('#peek').textContent.includes('需要你确认：写入周报.txt')")
+    await pg.wait_for_function("document.querySelector('#peek').textContent.includes('需要你确认：写入')")
     p = await peek_state(pg)
     check("x-pkc" in p["cls"] and p["timer"] == 0, f"[{mode}] 普通气泡消失后待确认气泡回来并常驻 {p}")
 
@@ -130,7 +130,7 @@ async def test_pending_yields_to_normal_bubble(pending_page):
     n3 = await peek_state(pg)
     check("x-pkc" not in n3["cls"] and n3["timer"] != 0, f"[{mode}] 普通气泡到来时待确认让位 {n3}")
     await pg.evaluate("hidePeek()")
-    await pg.wait_for_function("document.querySelector('#peek').textContent.includes('需要你确认：写入周报.txt') && document.querySelector('#peek').classList.contains('on')", timeout=3000)
+    await pg.wait_for_function("document.querySelector('#peek').textContent.includes('需要你确认：写入') && document.querySelector('#peek').classList.contains('on')", timeout=3000)
 
 
 async def test_pending_chooses_current_then_latest_and_returns_correct_conv(pending_page):
@@ -141,12 +141,12 @@ async def test_pending_chooses_current_then_latest_and_returns_correct_conv(pend
         a.title = '甲对话'; b.title = '乙对话';
         S.conv = a; S.convId = a.id; S.msgs = a.msgs;
         const card = () => document.createElement('div');
-        pendingCards.set(901, { conv: a, card: card(), desc: '当前确认甲', call: 'a', go: () => goConv(a) });
-        pendingCards.set(902, { conv: b, card: card(), desc: '最新确认乙', call: 'b', go: () => goConv(b) });
+        pendingCards.set(901, { conv: a, card: card(), desc: '当前确认甲', safe: '当前确认甲', call: 'a', go: () => goConv(a) });
+        pendingCards.set(902, { conv: b, card: card(), desc: '最新确认乙', safe: '最新确认乙', call: 'b', go: () => goConv(b) });
         await syncPendingCards(pendingCards, S.conv);
     }""")
     await pg.wait_for_selector("#peek.on", timeout=3000)
-    check("当前确认甲" in await pg.inner_text("#peek"), f"[{mode}] 当前对话有待确认先展示当前")
+    check(await pg.inner_text("#peek") == "需要你确认：当前确认甲", f"[{mode}] 当前对话有待确认先展示当前")
 
     await pg.evaluate("""async () => {
         const { syncPendingCards } = await import('./app/peek.js');
@@ -154,7 +154,7 @@ async def test_pending_chooses_current_then_latest_and_returns_correct_conv(pend
         await syncPendingCards(pendingCards, S.conv);
     }""")
     await pg.wait_for_function("document.querySelector('#peek').textContent.includes('最新确认乙')")
-    check("最新确认乙" in await pg.inner_text("#peek"), f"[{mode}] 当前没有时展示最新一条")
+    check(await pg.inner_text("#peek") == "需要你确认：最新确认乙", f"[{mode}] 当前没有时展示最新一条")
 
     await pg.click("#peek")
     await pg.wait_for_function("S.open && !morphing")
@@ -175,21 +175,23 @@ async def test_pending_chooses_current_then_latest_and_returns_correct_conv(pend
 async def test_pending_text_is_bounded_and_safe(pending_page):
     pg, _, _, mode = pending_page
     secret = "工资卡尾号 6217 余额 38200"
-    await pg.evaluate("""async (secret) => {
+    path = "C:\\Users\\runner\\AppData\\Local\\Temp\\bank\\dup.txt"
+    await pg.evaluate("""async ([secret, path]) => {
         const { syncPendingCards } = await import('./app/peek.js');
         const c = Conv(null);
         S.conv = c; S.convId = c.id; S.msgs = c.msgs;
         pendingCards.set(903, {
             conv: c, card: document.createElement('div'),
-            desc: '这次读过本地内容，参数里有读到的本地内容。调用 MCP 工具「bank」的参数：' + secret + ' ' + secret,
+            desc: '这次读过本地内容，参数里有读到的本地内容。调用 MCP 工具「bank」的参数：' + path + ' ' + secret,
+            safe: '外发',
             call: 'mcp', go: () => goConv(c),
         });
         await syncPendingCards(pendingCards, S.conv);
-    }""", secret)
+    }""", [secret, path])
     await pg.wait_for_selector("#peek.on", timeout=3000)
     s = await peek_state(pg)
-    check("需要你确认：" in s["text"] and secret not in s["text"] and s["text"].endswith("…"),
-          f"[{mode}] 气泡只显示有上限的摘要，不暴露敏感全文 {s['text']!r}")
+    check(s["text"] == "需要你确认：外发" and secret not in s["text"] and path not in s["text"],
+          f"[{mode}] 气泡只显示安全摘要，不暴露路径或敏感全文 {s['text']!r}")
     check(s["clamp"] == "3" and s["white"] == "normal", f"[{mode}] 长摘要换行并限制 3 行 {s}")
 
     await pg.click("#peek")
