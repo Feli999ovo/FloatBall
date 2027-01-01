@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noFunctionAssign: 保留 #156 的 showPeek/hidePeek 原文，普通气泡优先的包装在文件末尾
 import { askTmp, newChat } from "./conversation.js";
 import { hoOpen, openConversationSkillDraft } from "./handoff.js";
 import { hv } from "./hover.js";
@@ -9,12 +10,19 @@ import { expand, fitNow, focusAsk, monitorArea, reshape, winPos } from "./window
 
 export let PEEK_W, PEEK_H, peekTimer, peekBox, peekFull, peekGo, moreDd, moreBtn;
 
+let showing = null;
+
 // 点小泡时要回到的对话（后台任务的提示）
 export async function showPeek(text, err, go) {
   const t = String(text).replace(/\s+/g, " ").trim();
   if (!t || S.open || mutable.morphing || peekBox || hv.shown) return;
   peekFull = err && t.length > 20 ? t : "";
   peekGo = go || null;
+  showing = growPeek(t);
+  return showing;
+}
+
+async function growPeek(t) {
   mutable.morphing = true;
   try {
     const p = await winPos(),
@@ -49,6 +57,7 @@ export async function showPeek(text, err, go) {
     el.classList.add("on");
   } finally {
     mutable.morphing = false;
+    showing = null;
   }
   clearTimeout(peekTimer);
   peekTimer = setTimeout(hidePeek, 6000);
@@ -65,6 +74,7 @@ function takePeek() {
   el.style.top = `${el.offsetTop}px`;
   el.style.bottom = "auto";
   el.classList.remove("on");
+  if (box.kind === "pending") cleanupPendingShown();
   peekBox = null;
   return box;
 }
@@ -75,9 +85,16 @@ function clearPeekLayout() {
 }
 
 export async function hidePeek() {
+  // 窗口可能已经变大但还没定位完；等本次扩窗结束，再收起它。
+  if (showing) await showing;
   clearTimeout(peekTimer);
-  const box = peekBox;
-  if (!box) return;
+  if (!peekBox) return;
+  // 自动收起与快捷键可能重叠：复用正在进行的缩窗，不能让第二次收起因 morphing 提前返回。
+  if (!peekBox.hiding) peekBox.hiding = shrinkPeek(peekBox);
+  return peekBox.hiding;
+}
+
+async function shrinkPeek(box) {
   $("#peek").classList.remove("on");
   await new Promise((r) => setTimeout(r, 220));
   if (peekBox !== box) return;
@@ -92,6 +109,193 @@ export async function hidePeek() {
     mutable.morphing = false;
     peekBox = null;
   }
+}
+
+/* ───────── 待确认气泡（原型 design-reference/index.html:3196-3214 的 sticky x-pkc） ─────────
+   常驻在球上方，不自动消失；当前对话有待确认先显示它，否则显示最新一条。普通气泡优先，不让位；
+   内容只放安全摘要（最多 60 字，换行后最多 3 行），点击回到对应的待确认对话，不弹出完整说明。 */
+const PENDING_W = 300,
+  PENDING_H = 88,
+  PENDING_MAX = 60;
+let pendingWanted = null, // 期望显示的 { text, go }
+  pendingShown = null, // 当前正在显示的待确认请求
+  pendingRetry = 0,
+  pendingRetries = 0;
+
+function pendingText(desc) {
+  const raw = String(desc ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const s = "需要你确认：" + raw;
+  const chars = Array.from(s);
+  return chars.length <= PENDING_MAX ? s : chars.slice(0, PENDING_MAX).join("") + "…";
+}
+
+function cancelPendingRetry() {
+  clearTimeout(pendingRetry);
+  pendingRetry = 0;
+  pendingRetries = 0;
+}
+
+function cleanupPendingShown() {
+  pendingShown = null;
+  const el = $("#peek");
+  if (el) el.classList.remove("x-pkc");
+}
+
+function pendingIsShowing() {
+  return !!pendingShown || peekBox?.kind === "pending";
+}
+
+export function pendingPeekBusy() {
+  return !!(pendingShown && showing) || !!(peekBox?.kind === "pending" && peekBox.hiding);
+}
+
+export function dismissPendingPeek() {
+  pendingWanted = null;
+  cancelPendingRetry();
+}
+
+async function growPending(req) {
+  mutable.morphing = true;
+  try {
+    const p = await winPos(),
+      a = await monitorArea();
+    const toL = p.x + mutable.SMALL / 2 > a.x + a.w / 2,
+      below = p.y - PENDING_H < a.y + 8;
+    const w = mutable.SMALL + PENDING_W,
+      h = mutable.SMALL + PENDING_H;
+    const x = toL ? p.x - PENDING_W : p.x,
+      y = below ? p.y : p.y - PENDING_H;
+    const el = $("#peek");
+    el.classList.add("x-pkc");
+    el.textContent = req.text;
+    const box = { p, toL, below, take: takePeek, relayout: clearPeekLayout, kind: "pending", req };
+    peekBox = box;
+    await reshape(w, h, x, y, toL || !below, () => {
+      body.classList.add("peeking");
+      $("#app").style.padding =
+        `${below ? PAD : PAD + PENDING_H}px ${toL ? PAD : PAD + PENDING_W}px ${below ? PAD + PENDING_H : PAD}px ${toL ? PAD + PENDING_W : PAD}px`;
+      el.style.left = toL ? "auto" : mutable.SMALL - 4 + "px";
+      el.style.right = toL ? mutable.SMALL - 4 + "px" : "auto";
+      el.style.top = below ? mutable.SMALL - 4 + "px" : "auto";
+      el.style.bottom = below ? "auto" : mutable.SMALL - 4 + "px";
+      el.style.borderRadius = below
+        ? toL
+          ? "14px 4px 14px 14px"
+          : "4px 14px 14px 14px"
+        : toL
+          ? "14px 14px 4px 14px"
+          : "14px 14px 14px 4px";
+      el.style.transformOrigin = (toL ? "100% " : "0 ") + (below ? "0" : "100%");
+    });
+    const wanted = pendingWanted;
+    if (!wanted) return; // 扩窗途中被清掉：等 hidePeek 收回去
+    if (wanted !== req) {
+      pendingShown = wanted;
+      box.req = wanted;
+      peekGo = wanted.go || null;
+      peekFull = "";
+      el.textContent = wanted.text;
+      stage.schedule();
+    }
+    el.classList.add("on");
+    clearTimeout(peekTimer);
+    peekTimer = 0;
+  } catch {
+    if (pendingShown === req) cleanupPendingShown();
+  } finally {
+    mutable.morphing = false;
+    showing = null;
+  }
+}
+
+function showPendingNow(req) {
+  if (!req || S.open || mutable.morphing || peekBox || hv.shown || showing) return;
+  cancelPendingRetry();
+  peekFull = "";
+  peekGo = req.go || null;
+  pendingShown = req;
+  showing = growPending(req);
+}
+
+function flushPending() {
+  if (!pendingWanted) return;
+  if (S.open) return;
+  if (hv.shown) {
+    queuePendingRetry();
+    return;
+  }
+  if (showing) {
+    queuePendingRetry();
+    return;
+  }
+  if (peekBox) {
+    if (peekBox.kind !== "pending" || peekBox.hiding || !pendingShown) return; // 普通气泡/收起中：等它结束
+    if (pendingShown !== pendingWanted) {
+      peekBox.req = pendingWanted;
+      pendingShown = pendingWanted;
+      peekGo = pendingWanted.go || null;
+      peekFull = "";
+      const el = $("#peek");
+      el.textContent = pendingWanted.text;
+      stage.schedule();
+    }
+    return;
+  }
+  if (mutable.morphing) {
+    queuePendingRetry();
+    return;
+  }
+  showPendingNow(pendingWanted);
+}
+
+function queuePendingRetry() {
+  if (pendingRetry || pendingRetries >= 80) return;
+  pendingRetry = setTimeout(() => {
+    pendingRetry = 0;
+    pendingRetries++;
+    flushPending();
+  }, 120);
+}
+
+export function syncPendingPeek(desc, go) {
+  if (S.open) {
+    dismissPendingPeek();
+    return Promise.resolve();
+  }
+  const text = pendingText(desc);
+  if (!text) return clearPendingPeek();
+  const next = { text, go: go || null };
+  if (!pendingWanted || pendingWanted.text !== next.text || pendingWanted.go !== next.go) pendingWanted = next;
+  flushPending();
+  return showing || Promise.resolve();
+}
+
+export function syncPendingCards(cards, currentConv) {
+  if (S.open) {
+    dismissPendingPeek();
+    if (pendingIsShowing()) return hidePeek();
+    return Promise.resolve();
+  }
+  let cur = null,
+    latest = null;
+  if (cards) {
+    for (const p of cards.values()) {
+      latest = p;
+      if (p.conv === currentConv) cur = p;
+    }
+  }
+  const p = cur || latest;
+  if (!p) return clearPendingPeek();
+  return syncPendingPeek(p.desc, p.go);
+}
+
+export function clearPendingPeek() {
+  pendingWanted = null;
+  cancelPendingRetry();
+  if (pendingIsShowing()) return hidePeek();
+  return Promise.resolve();
 }
 
 export function setPin(v) {
@@ -157,8 +361,13 @@ export function initPeek() {
   peekGo = null;
   $("#peek").onclick = async () => {
     const box = peekBox;
+    const pendingClick = box?.kind === "pending";
     clearTimeout(peekTimer);
     $("#peek").classList.remove("on");
+    if (pendingClick) {
+      dismissPendingPeek();
+      cleanupPendingShown();
+    }
     // 无自定义操作时 expand 自己接手小泡，不要先缩一次窗。
     if (box && peekGo) {
       mutable.morphing = true;
@@ -201,3 +410,31 @@ export function initPeek() {
     if (b.dataset.cm === "skill") openConversationSkillDraft(moreBtn);
   });
 }
+
+// 普通气泡优先：待确认气泡让出位置；普通气泡消失后待确认气泡再回来。
+// 用包装保持 08ada83 / #156 的 showPeek / hidePeek 竞态修复原文不动，合并时可直接复用。
+const baseShowPeek = showPeek;
+const baseHidePeek = hidePeek;
+
+showPeek = async (text, err, go) => {
+  if (pendingIsShowing()) {
+    try {
+      await baseHidePeek();
+    } finally {
+      cleanupPendingShown();
+    }
+  }
+  const el = $("#peek");
+  if (el) el.classList.remove("x-pkc");
+  return baseShowPeek(text, err, go);
+};
+
+hidePeek = async () => {
+  const wasPending = pendingIsShowing();
+  try {
+    await baseHidePeek();
+  } finally {
+    if (wasPending) cleanupPendingShown();
+    if (!S.open && pendingWanted) flushPending();
+  }
+};

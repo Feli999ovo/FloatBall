@@ -6,7 +6,7 @@ import { addSkillAction, hoOpen } from "./handoff.js";
 import { autosize } from "./input.js";
 import { md } from "./markdown.js";
 import { mood, poke } from "./orb.js";
-import { showPeek } from "./peek.js";
+import { showPeek, syncPendingCards } from "./peek.js";
 import { showBudgetWarning, syncProgress } from "./progress.js";
 import { agentModel, renderChanges, renderReceipt, setMeta } from "./receipt.js";
 import { HO_RE, renderQueue, submitPrompt } from "./send.js";
@@ -79,10 +79,13 @@ export function run(
     renderChanges(el, changes, conv);
   };
   const clearPending = (ask) => {
-    if (pendingCards.delete(ask)) syncPending();
+    if (pendingCards.delete(ask)) {
+      syncPending();
+      syncPendingCards(pendingCards, S.conv);
+    }
   };
   const addPending = (ev, card, desc) => {
-    pendingCards.set(ev.ask, { conv, card, desc, call: ev.call });
+    pendingCards.set(ev.ask, { conv, card, desc, call: ev.call, go: () => goConv(conv) });
     if (S.open && conv === S.conv) showCard(); // 只开了胶囊时有等你确认的事：卡片出来
     syncPending();
     mood("wait");
@@ -161,7 +164,7 @@ export function run(
         clearPending(ev.ask);
       });
       addPending(ev, card, ev.desc);
-      if (!S.open || !here()) showPeek("需要你确认：" + ev.desc, false, () => goConv(conv));
+      syncPendingCards(pendingCards, S.conv);
       scrollEnd();
     } else if (ev.type === "usage") {
       usage = ev;
@@ -267,6 +270,7 @@ export function run(
       agSync();
     }
     needOn(pendingCards.size > 0);
+    syncPendingCards(pendingCards, S.conv);
     if (task.st === "run") {
       task.st = st;
       task.t1 = Date.now();

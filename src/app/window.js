@@ -5,7 +5,16 @@ import { calm, jellyDragStart, jellyGrab, jellyKick, jellyNow, jellyRelease, jel
 import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
 import { barWidth, morph, morphing as morphRunning, morphTo } from "./morph.js";
 import { mood, poke } from "./orb.js";
-import { hidePeek, moreDd, moreOpen, peekBox, placeMore } from "./peek.js";
+import {
+  dismissPendingPeek,
+  hidePeek,
+  moreDd,
+  moreOpen,
+  peekBox,
+  pendingPeekBusy,
+  placeMore,
+  syncPendingCards,
+} from "./peek.js";
 import * as stage from "./stage.js";
 import {
   $,
@@ -590,6 +599,8 @@ export async function expand(view, from, releasedAt) {
 
 async function expandNow(view, from, releasedAt) {
   if (dragRestore) await dragRestore;
+  dismissPendingPeek();
+  if (pendingPeekBusy()) await hidePeek();
   const t0 = releasedAt ?? performance.now();
   const peek = !stage.host && !from && !S.open ? peekBox?.take() : null;
   // 形变的头一段 —— 压扁 + 腮红 + 眯眼，只动小球本身，
@@ -785,7 +796,11 @@ function restMood() {
 export async function collapse() {
   moreOpen(false);
   if (!S.open || (!stage.host && mutable.morphing && !morphRunning())) return;
-  if (stage.host) return changeStage(false);
+  if (stage.host) {
+    await changeStage(false);
+    if (!S.open && !mutable.morphing) await syncPendingCards(pendingCards, S.conv);
+    return;
+  }
   mutable.morphing = true;
   S.open = false;
   S.bdTok = null; // 还没到的底图不再用
@@ -849,6 +864,7 @@ export async function collapse() {
     S.redock = 0;
     settle(false);
   } // 展开前贴着边：缩回后贴回去
+  if (!S.open && !morphRunning() && pendingCards) await syncPendingCards(pendingCards, S.conv);
 }
 
 /* ───────── 卡片随内容长高（照原型 placeChat） ─────────
