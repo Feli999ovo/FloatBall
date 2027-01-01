@@ -4,8 +4,10 @@ import { toast } from "./toast.js";
 // 收藏快照：以后端返回的 { id, conv_id, msg_id, conv_title, content, created, conv_exists, msg_exists } 为准。
 // 星标按会话 id + 稳定消息 id（messages.id）定位，不按标题或正文匹配。
 let favorites = [];
-const favRows = new Set();
-let observer = null;
+let favoritesEpoch = 0;
+let clearEpoch = 0;
+let favoritesRevision = 0;
+let loadSeq = 0;
 
 function svgEl(tag) {
   return typeof document.createElementNS === "function"
@@ -32,6 +34,8 @@ export function starSvg() {
 
 export function dropFavoritesForConv(convId) {
   favorites = favorites.filter((f) => f.conv_id !== convId);
+  favoritesEpoch++;
+  favoritesRevision++;
   syncFavRows();
 }
 
@@ -54,16 +58,28 @@ export function getFavorites() {
 
 export function clearFavoritesCache() {
   favorites = [];
+  favoritesEpoch++;
+  clearEpoch++;
+  favoritesRevision++;
   syncFavRows();
 }
 
 export async function loadFavorites() {
+  const seq = ++loadSeq;
+  const epoch = favoritesEpoch;
+  const revision = favoritesRevision;
+  let list;
   try {
-    const list = await invoke("favorite_list");
-    favorites = Array.isArray(list) ? list.slice() : [];
+    list = await invoke("favorite_list");
   } catch {
     // 命令层未接入或读取失败时保留已有缓存，避免把界面上已有的星标一次清空。
+    if (seq === loadSeq) syncFavRows();
+    return favorites;
   }
+  if (seq !== loadSeq) return favorites;
+  // 读取期间临时转换/清空或本地增删过收藏：丢弃旧列表，按当前状态重读。
+  if (epoch !== favoritesEpoch || revision !== favoritesRevision) return loadFavorites();
+  favorites = Array.isArray(list) ? list.slice() : [];
   syncFavRows();
   return favorites;
 }
@@ -114,13 +130,18 @@ export function syncFavRow(row) {
   star.setAttribute("aria-pressed", on);
   star.setAttribute("aria-disabled", disabled);
   const span = star.querySelector("span");
-  if (span) span.textContent = on ? "已收藏" : "收藏";
-  star.title = tmp ? "临时对话不能收藏" : missing ? "回答还没有存入历史" : on ? "取消收藏" : "收藏";
+  const label = on ? "已收藏" : "收藏";
+  if (span && span.textContent !== label) span.textContent = label;
+  const title = tmp ? "临时对话不能收藏" : missing ? "回答还没有存入历史" : on ? "取消收藏" : "收藏";
+  if (star.title !== title) star.title = title;
   row.classList.toggle("on", on);
 }
 
+// 只刷新当前对话 DOM 里的收藏行；切走/删除/清空后的行随会话 DOM 一起释放，不另做强引用。
 export function syncFavRows() {
-  for (const row of favRows) syncFavRow(row);
+  const msgs = $("#msgs");
+  if (!msgs || typeof msgs.querySelectorAll !== "function") return;
+  for (const row of msgs.querySelectorAll(".fvr")) syncFavRow(row);
 }
 
 async function toggleFavorite(row) {
@@ -138,17 +159,25 @@ async function toggleFavorite(row) {
     return false;
   }
   row._busy = true;
+  const clear = clearEpoch;
   try {
     const existing = findFavorite(convId, msgId);
     if (existing) {
       await invoke("favorite_remove", { convId, msgId });
-      favorites = favorites.filter((f) => f !== existing);
+      favorites = favorites.filter((f) => !(f.conv_id === convId && f.msg_id === msgId));
+      favoritesRevision++;
       toast("已取消收藏");
     } else {
       const fav = await invoke("favorite_add", { convId, msgId });
-      if (fav) {
+      if (clear !== clearEpoch || conv?.tmp || conv?.tmpChanging || conv?.detached || conv?.id !== convId) {
+        syncFavRows();
+        syncFavRow(row);
+        return false;
+      }
+      if (fav && fav.conv_id === convId && fav.msg_id === msgId) {
         favorites = favorites.filter((f) => !(f.conv_id === convId && f.msg_id === msgId));
         favorites.push(fav);
+        favoritesRevision++;
       }
       toast("已收藏");
       const star = row.querySelector(".fvs");
@@ -159,6 +188,7 @@ async function toggleFavorite(row) {
       }
     }
     syncFavRows();
+    syncFavRow(row);
     return !existing;
   } catch (e) {
     toast(String(e));
@@ -202,7 +232,6 @@ export function attachFavRow(el, conv, msg) {
     const meta = el.querySelector(".meta");
     if (meta && typeof meta.after === "function") meta.after(row);
     else el.appendChild(row);
-    favRows.add(row);
   }
   row._conv = conv;
   row._msg = msg;
@@ -215,21 +244,11 @@ export async function removeFavorite(fav) {
   try {
     await invoke("favorite_remove", { convId: fav.conv_id, msgId: fav.msg_id });
     favorites = favorites.filter((f) => !(f.conv_id === fav.conv_id && f.msg_id === fav.msg_id));
+    favoritesRevision++;
     syncFavRows();
     return true;
   } catch (e) {
     toast(String(e));
     return false;
   }
-}
-
-// 临时切换、切走会话后刷新星标；后续 conversation.js 也可直接调用 syncFavRows。
-export function initFavorites() {
-  if (observer) return;
-  if (typeof MutationObserver === "undefined") return;
-  observer = new MutationObserver(() => syncFavRows());
-  const card = $("#card");
-  if (card) observer.observe(card, { attributes: true, attributeFilter: ["class"] });
-  const msgs = $("#msgs");
-  if (msgs) observer.observe(msgs, { childList: true, subtree: true });
 }

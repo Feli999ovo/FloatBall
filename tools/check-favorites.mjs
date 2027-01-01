@@ -208,11 +208,21 @@ let copied = "";
 let failFavorites = false;
 let tmpDeleteFail = null;
 let blocked = null;
+let favoriteListHold = null;
+let favoriteAddHold = null;
 function pause(name) {
   const started = Promise.withResolvers(),
     gate = Promise.withResolvers();
   blocked = { name, started, gate };
   return { started: started.promise, resume: gate.resolve, fail: () => gate.reject(new Error("模拟失败")) };
+}
+function holdResponse(kind) {
+  const started = Promise.withResolvers(),
+    gate = Promise.withResolvers();
+  const hold = { started, gate };
+  if (kind === "favorite_list") favoriteListHold = hold;
+  else favoriteAddHold = hold;
+  return { started: started.promise, resume: gate.resolve };
 }
 function addConv(title, rows) {
   const id = nextConv++;
@@ -277,13 +287,21 @@ async function invoke(name, args = {}) {
       return null;
     case "list_changes":
       return [];
-    case "favorite_list":
+    case "favorite_list": {
       if (failFavorites) throw new Error("收藏读取失败");
-      return [...favoritesDb.values()].map((f) => ({
+      const result = [...favoritesDb.values()].map((f) => ({
         ...f,
         conv_exists: db.has(f.conv_id),
         msg_exists: !!db.get(f.conv_id)?.msgs.some((m) => m.id === f.msg_id && m.role === "assistant"),
       }));
+      if (favoriteListHold) {
+        const hold = favoriteListHold;
+        favoriteListHold = null;
+        hold.started.resolve();
+        await hold.gate.promise;
+      }
+      return result;
+    }
     case "favorite_add": {
       const c = db.get(args.convId);
       const m = c?.msgs.find((x) => x.id === args.msgId && x.role === "assistant");
@@ -301,7 +319,14 @@ async function invoke(name, args = {}) {
         };
         favoritesDb.set(key, f);
       }
-      return { ...f, conv_exists: true, msg_exists: true };
+      const snapshot = { ...f, conv_exists: true, msg_exists: true };
+      if (favoriteAddHold) {
+        const hold = favoriteAddHold;
+        favoriteAddHold = null;
+        hold.started.resolve();
+        await hold.gate.promise;
+      }
+      return snapshot;
     }
     case "favorite_remove":
       favoritesDb.delete(`${args.convId}:${args.msgId}`);
@@ -555,5 +580,131 @@ convMod.newChat();
 read.resume();
 await opening;
 assert.notEqual(S.conv.id, race.id);
+
+// 切走再切回，星标由当前缓存重新同步；取消按稳定 conv_id+msg_id，不依赖对象引用
+const switchConv = addConv("切回星标", [
+  { role: "user", content: "切回问题" },
+  { role: "assistant", content: "切回回答" },
+]);
+const switchMsg = switchConv.msgs[1].id;
+favoritesDb.set(`${switchConv.id}:${switchMsg}`, {
+  id: nextFav++,
+  conv_id: switchConv.id,
+  msg_id: switchMsg,
+  conv_title: switchConv.title,
+  content: "切回回答",
+  created: 9100,
+});
+await hist.loadHistory();
+await fav.loadFavorites();
+await hist.openConv({ id: switchConv.id, title: switchConv.title });
+assert.equal(starOf(switchMsg).getAttribute("aria-pressed"), "true");
+convMod.newChat();
+assert.equal(S.conv.id, null);
+await hist.openConv({ id: switchConv.id, title: switchConv.title });
+assert.equal(starOf(switchMsg).getAttribute("aria-pressed"), "true", "切走再切回星标保持");
+const removeHold = pause("favorite_remove");
+const removing = click(starOf(switchMsg));
+await removeHold.started;
+await fav.loadFavorites();
+removeHold.resume();
+await removing;
+assert.equal(fav.getFavorites().length, 0, "取消按稳定 id 删除，缓存对象被替换也清干净");
+assert.equal(favoritesDb.size, 0);
+assert.equal(starOf(switchMsg).getAttribute("aria-pressed"), "false");
+
+// 迟到 favorite_add 不能在转临时/清空后把快照塞回缓存
+const lateAddConv = addConv("迟到收藏", [
+  { role: "user", content: "迟到问题" },
+  { role: "assistant", content: "迟到回答" },
+]);
+const lateAddMsg = lateAddConv.msgs[1].id;
+await hist.loadHistory();
+await fav.loadFavorites();
+await hist.openConv({ id: lateAddConv.id, title: lateAddConv.title });
+const lateStar = starOf(lateAddMsg);
+const addHold = holdResponse("favorite_add");
+const adding = click(lateStar);
+await addHold.started;
+await convMod.setTmp(S.conv, true);
+assert.equal(S.conv.tmp, true);
+assert.equal(S.conv.id, null);
+addHold.resume();
+await adding;
+assert.equal(fav.getFavorites().some((f) => f.conv_id === lateAddConv.id), false, "迟到 favorite_add 不复活临时已删快照");
+assert.equal(favoritesDb.size, 0);
+assert.equal(lateStar.getAttribute("aria-pressed"), "false");
+assert.equal(lateStar.getAttribute("aria-disabled"), "true");
+
+const clearAddConv = addConv("清空迟到收藏", [
+  { role: "user", content: "清空迟到问题" },
+  { role: "assistant", content: "清空迟到回答" },
+]);
+const clearAddMsg = clearAddConv.msgs[1].id;
+await hist.loadHistory();
+await hist.openConv({ id: clearAddConv.id, title: clearAddConv.title });
+const clearAddStar = starOf(clearAddMsg);
+const clearAddHold = holdResponse("favorite_add");
+const clearAdding = click(clearAddStar);
+await clearAddHold.started;
+favoritesDb.clear();
+fav.clearFavoritesCache();
+clearAddHold.resume();
+await clearAdding;
+assert.equal(fav.getFavorites().length, 0, "迟到 favorite_add 不复活清空后的快照");
+assert.equal(clearAddStar.getAttribute("aria-pressed"), "false");
+
+// 迟到 favorite_list 不能在转临时/清空后复活旧快照
+const lateListConv = addConv("迟到列表", [
+  { role: "user", content: "列表问题" },
+  { role: "assistant", content: "列表回答" },
+]);
+const lateListMsg = lateListConv.msgs[1].id;
+favoritesDb.set(`${lateListConv.id}:${lateListMsg}`, {
+  id: nextFav++,
+  conv_id: lateListConv.id,
+  msg_id: lateListMsg,
+  conv_title: lateListConv.title,
+  content: "列表回答",
+  created: 9200,
+});
+await hist.loadHistory();
+await fav.loadFavorites();
+assert.equal(fav.getFavorites().length, 1);
+await hist.openConv({ id: lateListConv.id, title: lateListConv.title });
+const listHold = holdResponse("favorite_list");
+const loading = fav.loadFavorites();
+await listHold.started;
+await convMod.setTmp(S.conv, true);
+assert.equal(S.conv.tmp, true);
+listHold.resume();
+await loading;
+assert.equal(fav.getFavorites().length, 0, "迟到 favorite_list 不在转临时后复活快照");
+assert.equal(favoritesDb.size, 0);
+assert.equal(starOf(lateListMsg).getAttribute("aria-pressed"), "false");
+
+const clearListConv = addConv("清空迟到列表", [
+  { role: "user", content: "清空列表问题" },
+  { role: "assistant", content: "清空列表回答" },
+]);
+const clearListMsg = clearListConv.msgs[1].id;
+favoritesDb.set(`${clearListConv.id}:${clearListMsg}`, {
+  id: nextFav++,
+  conv_id: clearListConv.id,
+  msg_id: clearListMsg,
+  conv_title: clearListConv.title,
+  content: "清空列表回答",
+  created: 9300,
+});
+await fav.loadFavorites();
+const clearListHold = holdResponse("favorite_list");
+const clearingLoad = fav.loadFavorites();
+await clearListHold.started;
+db.clear();
+favoritesDb.clear();
+fav.clearFavoritesCache();
+clearListHold.resume();
+await clearingLoad;
+assert.equal(fav.getFavorites().length, 0, "迟到 favorite_list 不在清空后复活快照");
 
 console.log("Favorites snapshot, stable id, switching, highlight, temp disable, read-only fallback and async guards passed.");

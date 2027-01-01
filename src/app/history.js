@@ -16,7 +16,6 @@ import {
   copyText,
   favWhen,
   getFavorites,
-  initFavorites,
   loadFavorites,
   previewFavoriteText,
   removeFavorite,
@@ -430,7 +429,6 @@ export async function openConv(c) {
 }
 
 export function initHistory() {
-  initFavorites();
   ensureFavUi();
   $("#clearHist").onclick = async () => {
     const b = $("#clearHist");
