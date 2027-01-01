@@ -139,7 +139,7 @@ assert.equal(meta2.children.length, 1);
 assert.match(meta2.children[0].textContent, /跨行/);
 
 // 点击前绝不自动替换
-results.set("sel_replace", ({ requestId }) => ({ undoId: requestId === 9 ? 101 : 102, expiresInMs: 60000 }));
+results.set("sel_replace", ({ requestId }) => ({ undo_id: requestId === 9 ? 101 : 102, expires_in_ms: 60000 }));
 results.set("sel_undo_replace", () => null);
 results.set("sel_extend_undo", () => null);
 const meta3 = new FakeElement("div");
@@ -189,7 +189,7 @@ assert.equal(button2.disabled, true);
 assert.equal(button1.disabled, false);
 
 // 倒计时悬停暂停/恢复；过期后按钮失效
-results.set("sel_replace", () => ({ undoId: 103, expiresInMs: 80 }));
+results.set("sel_replace", () => ({ undo_id: 103, expires_in_ms: 80 }));
 const meta5 = new FakeElement("div");
 addRewriteAction(meta5, { supported: true, requestId: 11 }, "第三段改写");
 const button3 = meta5.children.find((c) => c.className === "rw-replace");

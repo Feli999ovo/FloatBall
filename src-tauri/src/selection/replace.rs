@@ -431,10 +431,7 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
             staged: None,
         };
         while self.requests.len() >= MAX_REQUESTS {
-            let Some((&oldest, _)) = self
-                .requests
-                .iter()
-                .min_by_key(|(_, r)| r.expires_at_ms)
+            let Some((&oldest, _)) = self.requests.iter().min_by_key(|(_, r)| r.expires_at_ms)
             else {
                 break;
             };
@@ -695,7 +692,10 @@ pub(crate) fn capture_current_selection(expected_text: &str) {
 
 /// 后续 IPC 接入时取当前选区令牌（不含原文）；过期或没有可替换选区时返回 None。
 pub(crate) fn latest_selection_token() -> Option<SelectionToken> {
-    production().lock().ok().and_then(|mut m| m.current_selection())
+    production()
+        .lock()
+        .ok()
+        .and_then(|mut m| m.current_selection())
 }
 
 /// 后续 IPC 接入：把当前选区证据绑定到一次改写请求（点击工具栏「改写」时调用）。
@@ -707,10 +707,7 @@ pub(crate) fn begin_rewrite(expected_text: &str) -> Result<RewriteHandle, Replac
 }
 
 /// 后续 IPC 接入：只登记某次改写请求的候选文本，不写目标。
-pub(crate) fn stage_request_rewrite(
-    request_id: u64,
-    candidate: &str,
-) -> Result<(), ReplaceError> {
+pub(crate) fn stage_request_rewrite(request_id: u64, candidate: &str) -> Result<(), ReplaceError> {
     production()
         .lock()
         .map_err(|_| ReplaceError::Internal)?
@@ -718,9 +715,7 @@ pub(crate) fn stage_request_rewrite(
 }
 
 /// 后续 IPC 接入：明确用户点击后执行绑定请求的替换。
-pub(crate) fn commit_request_rewrite(
-    request_id: u64,
-) -> Result<ReplaceReceipt, ReplaceError> {
+pub(crate) fn commit_request_rewrite(request_id: u64) -> Result<ReplaceReceipt, ReplaceError> {
     production()
         .lock()
         .map_err(|_| ReplaceError::Internal)?
@@ -728,10 +723,7 @@ pub(crate) fn commit_request_rewrite(
 }
 
 /// 后续 IPC 接入：悬停暂停时把栈顶撤销窗口对齐到从现在起 remaining_ms 毫秒。
-pub(crate) fn refresh_undo_rewrite(
-    undo_id: u64,
-    remaining_ms: u64,
-) -> Result<u64, ReplaceError> {
+pub(crate) fn refresh_undo_rewrite(undo_id: u64, remaining_ms: u64) -> Result<u64, ReplaceError> {
     production()
         .lock()
         .map_err(|_| ReplaceError::Internal)?
@@ -975,7 +967,10 @@ mod tests {
         let token = m.capture_current("hello").unwrap();
         m.stage_candidate(token.id, "hi").unwrap();
         state.lock().unwrap().password = true;
-        assert_eq!(m.commit_replace(token.id), Err(ReplaceError::PasswordProtected));
+        assert_eq!(
+            m.commit_replace(token.id),
+            Err(ReplaceError::PasswordProtected)
+        );
 
         let (mut m, state, _now) = manager("hello", 0..5);
         let token = m.capture_current("hello").unwrap();
@@ -1009,10 +1004,22 @@ mod tests {
         let (mut m, state, _now) = manager("hello", 0..5);
         let token = m.capture_current("hello").unwrap();
         m.stage_candidate(token.id, "hi").unwrap();
-        assert_eq!(m.commit_replace(token.id + 99), Err(ReplaceError::SelectionMismatch));
+        assert_eq!(
+            m.commit_replace(token.id + 99),
+            Err(ReplaceError::SelectionMismatch)
+        );
         assert!(m.commit_replace(token.id).is_ok());
         assert_eq!(m.commit_replace(token.id), Err(ReplaceError::NoSelection));
-        assert_eq!(state.lock().unwrap().calls.iter().filter(|c| **c == "replace").count(), 1);
+        assert_eq!(
+            state
+                .lock()
+                .unwrap()
+                .calls
+                .iter()
+                .filter(|c| **c == "replace")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1027,13 +1034,19 @@ mod tests {
         let token = m.capture_current("hello").unwrap();
         m.stage_candidate(token.id, "hi").unwrap();
         state.lock().unwrap().selection = 0..4;
-        assert_eq!(m.commit_replace(token.id), Err(ReplaceError::SelectionChanged));
+        assert_eq!(
+            m.commit_replace(token.id),
+            Err(ReplaceError::SelectionChanged)
+        );
 
         let (mut m, state, _now) = manager("hello world", 0..5);
         let token = m.capture_current("hello").unwrap();
         m.stage_candidate(token.id, "hi").unwrap();
         state.lock().unwrap().foreground = Foreground::ThirdParty;
-        assert_eq!(m.commit_replace(token.id), Err(ReplaceError::FocusElsewhere));
+        assert_eq!(
+            m.commit_replace(token.id),
+            Err(ReplaceError::FocusElsewhere)
+        );
 
         let (mut m, state, _now) = manager("hello world", 0..5);
         let token = m.capture_current("hello").unwrap();
@@ -1049,7 +1062,10 @@ mod tests {
         let token = m.capture_current("hello").unwrap();
         m.stage_candidate(token.id, "hi").unwrap();
         state.lock().unwrap().identity.pid = 77;
-        assert_eq!(m.commit_replace(token.id), Err(ReplaceError::TargetMismatch));
+        assert_eq!(
+            m.commit_replace(token.id),
+            Err(ReplaceError::TargetMismatch)
+        );
         assert!(state.lock().unwrap().calls.iter().all(|c| *c != "replace"));
     }
 
@@ -1057,9 +1073,18 @@ mod tests {
     fn rejects_candidate_newline_nul_and_empty() {
         let (mut m, _state, _now) = manager("hello", 0..5);
         let token = m.capture_current("hello").unwrap();
-        assert_eq!(m.stage_candidate(token.id, ""), Err(ReplaceError::InvalidCandidate));
-        assert_eq!(m.stage_candidate(token.id, "a\nb"), Err(ReplaceError::InvalidCandidate));
-        assert_eq!(m.stage_candidate(token.id, "a\0b"), Err(ReplaceError::InvalidCandidate));
+        assert_eq!(
+            m.stage_candidate(token.id, ""),
+            Err(ReplaceError::InvalidCandidate)
+        );
+        assert_eq!(
+            m.stage_candidate(token.id, "a\nb"),
+            Err(ReplaceError::InvalidCandidate)
+        );
+        assert_eq!(
+            m.stage_candidate(token.id, "a\0b"),
+            Err(ReplaceError::InvalidCandidate)
+        );
     }
 
     #[test]
@@ -1068,7 +1093,10 @@ mod tests {
         let token = m.capture_current("hello").unwrap();
         now.store(1_000 + SELECTION_TTL_MS, Ordering::SeqCst);
         assert!(m.current_selection().is_none());
-        assert_eq!(m.stage_candidate(token.id, "hi"), Err(ReplaceError::NoSelection));
+        assert_eq!(
+            m.stage_candidate(token.id, "hi"),
+            Err(ReplaceError::NoSelection)
+        );
 
         let (mut m, state, now) = manager("hello", 0..5);
         let token = m.capture_current("hello").unwrap();
@@ -1089,7 +1117,16 @@ mod tests {
         assert!(m.undo(receipt.undo_id).is_ok());
         assert_eq!(state.lock().unwrap().full_text, encode_utf16("hello world"));
         assert_eq!(m.undo(receipt.undo_id), Err(ReplaceError::NothingToUndo));
-        assert_eq!(state.lock().unwrap().calls.iter().filter(|c| **c == "replace").count(), 2);
+        assert_eq!(
+            state
+                .lock()
+                .unwrap()
+                .calls
+                .iter()
+                .filter(|c| **c == "replace")
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -1123,7 +1160,16 @@ mod tests {
         assert_eq!(m.undo(receipts[0].undo_id), Err(ReplaceError::NotTop));
         assert!(m.undo(receipts[10].undo_id).is_ok());
         assert!(m.undo(receipts[9].undo_id).is_ok());
-        assert_eq!(state.lock().unwrap().calls.iter().filter(|c| **c == "replace").count(), 13);
+        assert_eq!(
+            state
+                .lock()
+                .unwrap()
+                .calls
+                .iter()
+                .filter(|c| **c == "replace")
+                .count(),
+            13
+        );
     }
 
     #[test]
@@ -1139,7 +1185,10 @@ mod tests {
         let token = m.capture_current("hello").unwrap();
         m.stage_candidate(token.id, "hi").unwrap();
         state.lock().unwrap().corrupt_write = true;
-        assert_eq!(m.commit_replace(token.id), Err(ReplaceError::PostVerifyFailed));
+        assert_eq!(
+            m.commit_replace(token.id),
+            Err(ReplaceError::PostVerifyFailed)
+        );
         assert_eq!(m.undo_len(), 0);
     }
 
@@ -1166,7 +1215,10 @@ mod tests {
         let _new_token = m.capture_current("world").unwrap();
         m.clear_pending();
         m.stage_request(handle.id, "hi").unwrap();
-        assert_eq!(m.commit_request(handle.id), Err(ReplaceError::SelectionChanged));
+        assert_eq!(
+            m.commit_request(handle.id),
+            Err(ReplaceError::SelectionChanged)
+        );
         assert_eq!(state.lock().unwrap().full_text, encode_utf16("hello world"));
         assert_eq!(m.commit_request(handle.id), Err(ReplaceError::NoSelection));
     }
@@ -1176,8 +1228,30 @@ mod tests {
         let (mut m, _state, _now) = manager("hello", 0..5);
         assert_eq!(m.begin_rewrite("hello"), Err(ReplaceError::Unsupported));
         let _token = m.capture_current("hello").unwrap();
-        assert_eq!(m.begin_rewrite("other"), Err(ReplaceError::SelectionChanged));
+        assert_eq!(
+            m.begin_rewrite("other"),
+            Err(ReplaceError::SelectionChanged)
+        );
         assert_eq!(m.begin_rewrite("hello"), Err(ReplaceError::Unsupported));
+    }
+
+    #[test]
+    fn expired_request_is_not_revived_by_new_selection() {
+        let (mut m, state, now) = manager("hello", 0..5);
+        let _token = m.capture_current("hello").unwrap();
+        let handle = m.begin_rewrite("hello").unwrap();
+        now.store(1_000 + SELECTION_TTL_MS, Ordering::SeqCst);
+        assert_eq!(
+            m.stage_request(handle.id, "hi"),
+            Err(ReplaceError::NoSelection)
+        );
+        let _new = m.capture_current("hello").unwrap();
+        assert_eq!(
+            m.stage_request(handle.id, "hi"),
+            Err(ReplaceError::NoSelection)
+        );
+        assert_eq!(m.commit_request(handle.id), Err(ReplaceError::NoSelection));
+        assert_eq!(state.lock().unwrap().full_text, encode_utf16("hello"));
     }
 
     #[test]

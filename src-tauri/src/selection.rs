@@ -567,7 +567,8 @@ fn watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             }
             rec.down(p.x, p.y, now);
             press_ibeam = p.ibeam;
-            replace::clear_pending_selection();
+            // 不在这里清选区证据：点工具栏会先经过 mousedown，sel_act 才把 pending 绑成请求；
+            // 新选区读完后、feed、sel_hide/sel_copy、关闭划词或过期时再清。
         } else if !p.down && was_down {
             if let Some(_g) = rec.up(p.x, p.y, now) {
                 // Windows 不再要求 I 形光标才读：先走无障碍接口，光标只决定要不要退到模拟复制

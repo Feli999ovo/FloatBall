@@ -36,6 +36,12 @@ export const commands = {
 	/**  工具栏上点了某个动作：交给小球（展开对话并发出去） */
 	selAct: (act: string, text: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("sel_act", { act, text }, options),
 	selCopy: (text: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("sel_copy", { text }, options),
+	/**  用户点「替换原文」后调用：按绑定的改写请求核验目标并只替换那一段。 */
+	selReplace: (requestId: number, candidate: string, options?: InvokeOptions) => __TAURI_INVOKE<SelReplaceReceipt>("sel_replace", { requestId, candidate }, options),
+	/**  用户点撤销条或栈顶按钮：只撤销最近一次替换。 */
+	selUndoReplace: (undoId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("sel_undo_replace", { undoId }, options),
+	/**  撤销条悬停暂停/移开恢复：把栈顶撤销窗口对齐到剩余时间。 */
+	selExtendUndo: (undoId: number, remainingMs: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("sel_extend_undo", { undoId, remainingMs }, options),
 	/**  用默认浏览器打开网页（只许 http/https） */
 	openUrl: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_url", { url }, options),
 	/**  macOS：打开 系统设置 → 隐私与安全性 → 辅助功能 */
@@ -886,6 +892,11 @@ export type SelBackdrop = {
 	url: string,
 	w: number | null,
 	h: number | null,
+};
+
+export type SelReplaceReceipt = {
+	undo_id: number,
+	expires_in_ms: number,
 };
 
 export type SelStatus = {

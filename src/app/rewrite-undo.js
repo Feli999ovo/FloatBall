@@ -1,4 +1,4 @@
-import { $, S, invoke } from "./state.js";
+import { $, invoke, S } from "./state.js";
 import { toast } from "./toast.js";
 
 const MAX_STACK = 10;
@@ -215,8 +215,7 @@ function pauseCountdown() {
   active.timer = 0;
   pausedLeft = Math.max(800, active.expiresAt - performance.now());
   const entry = active;
-  const refresh = () =>
-    invoke("sel_extend_undo", { undoId: entry.undoId, remainingMs: 60000 }).catch(() => {});
+  const refresh = () => invoke("sel_extend_undo", { undoId: entry.undoId, remainingMs: 60000 }).catch(() => {});
   refresh();
   clearInterval(keepalive);
   keepalive = setInterval(refresh, 20000);

@@ -52,17 +52,17 @@ impl Default for WinEditBackend {
 
 #[cfg(windows)]
 mod win {
-    use super::{control_kind, style_rejection};
     use super::super::replace::{
         verify_expected, CapturedSelection, ControlSnapshot, ExpectedState, ReplaceError,
         TargetIdentity, MAX_BODY_UNITS, MAX_SELECTION_UNITS,
     };
+    use super::{control_kind, style_rejection};
     use std::ops::Range;
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW,
         GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowEnabled, IsWindowVisible,
-        SendMessageTimeoutW, GWL_STYLE, GUITHREADINFO, SMTO_ABORTIFHUNG, WM_GETTEXT,
+        SendMessageTimeoutW, GUITHREADINFO, GWL_STYLE, SMTO_ABORTIFHUNG, WM_GETTEXT,
         WM_GETTEXTLENGTH,
     };
 
@@ -264,8 +264,7 @@ mod win {
         .ok_or(ReplaceError::WriteFailed)?;
         let mut buf = replacement.to_vec();
         buf.push(0);
-        send(control, EM_REPLACESEL, 0, buf.as_ptr() as isize)
-            .ok_or(ReplaceError::WriteFailed)?;
+        send(control, EM_REPLACESEL, 0, buf.as_ptr() as isize).ok_or(ReplaceError::WriteFailed)?;
         Ok(())
     }
 }
@@ -333,13 +332,19 @@ mod tests {
 
     #[test]
     fn rejects_password_readonly_and_disabled_styles() {
-        assert_eq!(style_rejection(ES_PASSWORD), Some(ReplaceError::PasswordProtected));
+        assert_eq!(
+            style_rejection(ES_PASSWORD),
+            Some(ReplaceError::PasswordProtected)
+        );
         assert_eq!(
             style_rejection(ES_PASSWORD | ES_READONLY),
             Some(ReplaceError::PasswordProtected)
         );
         assert_eq!(style_rejection(ES_READONLY), Some(ReplaceError::ReadOnly));
-        assert_eq!(style_rejection(WS_DISABLED), Some(ReplaceError::TargetUnavailable));
+        assert_eq!(
+            style_rejection(WS_DISABLED),
+            Some(ReplaceError::TargetUnavailable)
+        );
         assert_eq!(style_rejection(0), None);
     }
 }
