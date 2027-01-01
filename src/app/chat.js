@@ -10,7 +10,7 @@ import { showPeek } from "./peek.js";
 import { showBudgetWarning, syncProgress } from "./progress.js";
 import { agentModel, renderChanges, renderReceipt, setMeta } from "./receipt.js";
 import { HO_RE, renderQueue, submitPrompt } from "./send.js";
-import { $, ask, Channel, invoke, mutable, S } from "./state.js";
+import { $, ask, Channel, invoke, mutable, orb, S } from "./state.js";
 import { pendingCards, renderTasks, syncPending } from "./tasks.js";
 import { fmtCny, handoffRow, teamRow } from "./team.js";
 import { vcSpeak } from "./voice-finish.js";
@@ -142,7 +142,11 @@ export function run(
         txt = t2;
       }
       el.insertBefore(txt, el.querySelector(".meta"));
-      if (here()) mood("work");
+      if (here()) {
+        if (!S.open) {
+          if (/\bs-(idle|think)\b/.test(orb.className)) mood("work");
+        } else if (/\bs-(think|work)\b/.test(orb.className)) mood("idle");
+      }
       scrollEnd();
     } else if (ev.type === "handoff") {
       handoffRow(el, ev);
