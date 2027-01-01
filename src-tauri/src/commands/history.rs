@@ -101,24 +101,10 @@ fn append_history(
     Ok(appended)
 }
 
-#[tauri::command]
-#[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn history_append(
-    state: State<'_, AppState>,
-    conv_id: Option<i64>,
-    role: String,
-    content: String,
-    task: Option<String>,
-    title: Option<String>,
-) -> Result<i64, String> {
-    Ok(append_history(&state, conv_id, role, content, task, title)?.conv_id)
-}
-
 /// 追加消息并返回对话 id 和新消息 id；前端收藏助手回答时用返回的 msg_id 作为稳定消息标识。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-#[allow(dead_code)] // 本 PR 暂不注册到 lib.rs，接入后移除
-pub fn history_append_message(
+pub fn history_append(
     state: State<'_, AppState>,
     conv_id: Option<i64>,
     role: String,
@@ -141,19 +127,21 @@ pub fn history_load(state: State<'_, AppState>, conv_id: i64) -> Result<Vec<stor
     with_store(&state, |s| s.load(conv_id))
 }
 
-/// 普通删除：只删对话历史，收藏快照保留（界面回退只读卡）；之后迟到写入不会重建该对话。
+/// 删除对话：普通删除只删对话历史，收藏快照保留（界面回退只读卡）；
+/// 转临时（temporary=true）在同一个事务里删该会话历史和该会话收藏，失败时两者都保留。
+/// 之后迟到写入不会重建该对话。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn history_delete(state: State<'_, AppState>, conv_id: i64) -> Result<(), String> {
-    with_store(&state, |s| s.delete(conv_id))
-}
-
-/// 转临时：同一个事务里删该会话历史和该会话收藏；失败时两者都保留。
-#[tauri::command]
-#[cfg_attr(feature = "gen-ipc", specta::specta)]
-#[allow(dead_code)] // 本 PR 暂不注册到 lib.rs，接入后移除
-pub fn history_delete_temporary(state: State<'_, AppState>, conv_id: i64) -> Result<(), String> {
-    with_store(&state, |s| s.delete_temporary(conv_id))
+pub fn history_delete(
+    state: State<'_, AppState>,
+    conv_id: i64,
+    temporary: Option<bool>,
+) -> Result<(), String> {
+    if temporary.unwrap_or(false) {
+        with_store(&state, |s| s.delete_temporary(conv_id))
+    } else {
+        with_store(&state, |s| s.delete(conv_id))
+    }
 }
 
 /// 全部清空：对话历史和收藏快照一起清空。

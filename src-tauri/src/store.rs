@@ -48,7 +48,6 @@ pub struct Favorite {
 
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[allow(dead_code)] // 本 PR 只落数据库与命令层，接入 IPC 后移除
 pub struct Appended {
     pub conv_id: i64,
     pub msg_id: i64,

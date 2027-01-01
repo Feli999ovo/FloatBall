@@ -229,6 +229,29 @@ const conv2 = addConv("会话二", [
   { role: "assistant", content: "相同的回答" },
 ]);
 
+function appendHistory(args) {
+  let convId = args.convId;
+  if (convId == null) {
+    convId = nextConv++;
+    db.set(convId, { title: args.title || String(args.content).slice(0, 16), updated: Date.now(), msgs: [] });
+  }
+  const c = db.get(convId);
+  if (!c) throw new Error("这个对话已不存在，不能再写入历史");
+  const msg = { id: nextMsg++, role: args.role, content: args.content };
+  c.msgs.push(msg);
+  c.updated = Date.now();
+  return { conv_id: convId, msg_id: msg.id };
+}
+
+function deleteHistory(args) {
+  if (args.temporary === true) {
+    if (tmpDeleteFail) throw new Error(tmpDeleteFail);
+    for (const [key, f] of favoritesDb) if (f.conv_id === args.convId) favoritesDb.delete(key);
+  }
+  db.delete(args.convId);
+  return null;
+}
+
 async function invoke(name, args = {}) {
   calls.push([name, args]);
   if (blocked?.name === name) {
@@ -244,27 +267,15 @@ async function invoke(name, args = {}) {
       return [...db.entries()].map(([id, c]) => ({ id, title: c.title, updated: c.updated, count: c.msgs.length }));
     case "history_load":
       return structuredClone(db.get(args.convId)?.msgs || []);
-    case "history_append_message": {
-      let convId = args.convId;
-      if (convId == null) {
-        convId = nextConv++;
-        db.set(convId, { title: args.title || String(args.content).slice(0, 16), updated: Date.now(), msgs: [] });
-      }
-      const c = db.get(convId);
-      if (!c) throw new Error("这个对话已不存在，不能再写入历史");
-      const msg = { id: nextMsg++, role: args.role, content: args.content };
-      c.msgs.push(msg);
-      c.updated = Date.now();
-      return { conv_id: convId, msg_id: msg.id };
-    }
+    case "history_append":
+      return appendHistory(args);
     case "history_delete":
-      db.delete(args.convId);
-      return null;
+      return deleteHistory(args);
+    // conversation.js 下一段切到 history_append / history_delete(temporary:true) 前临时兼容；切换后删除。
+    case "history_append_message":
+      return appendHistory(args);
     case "history_delete_temporary":
-      if (tmpDeleteFail) throw new Error(tmpDeleteFail);
-      db.delete(args.convId);
-      for (const [key, f] of favoritesDb) if (f.conv_id === args.convId) favoritesDb.delete(key);
-      return null;
+      return deleteHistory({ ...args, temporary: true });
     case "history_clear":
       db.clear();
       favoritesDb.clear();
@@ -484,6 +495,25 @@ await Promise.resolve();
 assert.equal(db.size, 0);
 assert.equal(favoritesDb.size, 0);
 assert.equal(fav.getFavorites().length, 0);
+
+// 新契约：history_append 返回 {conv_id,msg_id}；history_delete 普通删除保留收藏，temporary:true 同事务清收藏
+const contractConv = await invoke("history_append", { convId: null, role: "user", content: "契约问题" });
+assert.ok(contractConv.conv_id && contractConv.msg_id);
+const contractReply = await invoke("history_append", {
+  convId: contractConv.conv_id,
+  role: "assistant",
+  content: "契约回答",
+});
+assert.equal(contractReply.conv_id, contractConv.conv_id);
+const contractFav = await invoke("favorite_add", {
+  convId: contractConv.conv_id,
+  msgId: contractReply.msg_id,
+});
+assert.equal(contractFav.msg_id, contractReply.msg_id);
+await invoke("history_delete", { convId: contractConv.conv_id });
+assert.equal(favoritesDb.size, 1, "普通 history_delete 保留收藏快照");
+await invoke("history_delete", { convId: contractConv.conv_id, temporary: true });
+assert.equal(favoritesDb.size, 0, "temporary:true 同事务清掉该会话收藏");
 
 // 回答保存后绑定稳定 msg id；转临时同事务清收藏，失败保留 UI/快照
 const convMod = await import("../src/app/conversation.js");
