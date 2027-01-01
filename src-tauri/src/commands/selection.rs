@@ -135,7 +135,6 @@ pub fn sel_act(app: AppHandle, act: String, text: String) {
 
 #[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct SelReplaceReceipt {
     undo_id: u64,
     expires_in_ms: u64,
@@ -144,7 +143,6 @@ pub(crate) struct SelReplaceReceipt {
 /// 用户点「替换原文」后调用：按绑定的改写请求核验目标并只替换那一段。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-#[allow(dead_code)]
 pub fn sel_replace(request_id: u64, candidate: String) -> Result<SelReplaceReceipt, String> {
     selection::replace::stage_request_rewrite(request_id, &candidate)
         .map_err(|e| e.message().to_string())?;
@@ -159,7 +157,6 @@ pub fn sel_replace(request_id: u64, candidate: String) -> Result<SelReplaceRecei
 /// 用户点撤销条或栈顶按钮：只撤销最近一次替换。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-#[allow(dead_code)]
 pub fn sel_undo_replace(undo_id: u64) -> Result<(), String> {
     selection::replace::undo_rewrite(undo_id).map_err(|e| e.message().to_string())
 }
@@ -167,7 +164,6 @@ pub fn sel_undo_replace(undo_id: u64) -> Result<(), String> {
 /// 撤销条悬停暂停/移开恢复：把栈顶撤销窗口对齐到剩余时间。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-#[allow(dead_code)]
 pub fn sel_extend_undo(undo_id: u64, remaining_ms: u64) -> Result<(), String> {
     selection::replace::refresh_undo_rewrite(undo_id, remaining_ms)
         .map(|_| ())
