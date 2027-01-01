@@ -17,6 +17,21 @@ AGENTS = """() => {
     __emit("config");
 }"""
 
+# 收起/展开后 .face.squint 移除或 s-work/s-idle 切换会触发 .eye/.pbar 的 CSS 过渡（0.42s）；
+# 采样前有界等到这些元素自身的动画/过渡真正结束，避免读到过渡中途的同帧值。
+SETTLE = """async (timeout) => {
+    const o = document.querySelector('#orb');
+    const els = [o.querySelector('.face'), ...o.querySelectorAll('.eye'), o.querySelector('.pbar')].filter(Boolean);
+    const idle = () => els.every((el) => el.getAnimations().every((a) => a.playState !== 'running' && a.playState !== 'pending'));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const end = performance.now() + timeout;
+    while (!idle() && performance.now() < end) await new Promise((r) => requestAnimationFrame(r));
+}"""
+
+
+async def settle_orb(pg, timeout=2000):
+    await pg.evaluate(SETTLE, timeout)
+
 
 async def test_team_run_expanded_eyes_collapsed_progress_and_reexpand(orb_page):
     """s16：团队未回报用量不显示 0；展开保留双眼；收起显示进度条；重新展开恢复双眼；完成时照常累计。"""
@@ -53,6 +68,7 @@ async def test_team_run_expanded_eyes_collapsed_progress_and_reexpand(orb_page):
         "+getComputedStyle(o.querySelector('.pbar')).opacity < 0.05; })()",
         timeout=3000,
     )
+    await settle_orb(pg)
     g = await pg.evaluate(EYES)
     check(g["open"] and "s-idle" in g["cls"] and "s-work" not in g["cls"] and g["eyes"][0] > 0.95 and
           g["eyes"][1] > 0.95 and g["pbar"] < 0.05 and g["tall"], f"展开团队运行中保留两只竖眼 {g}")
@@ -67,6 +83,7 @@ async def test_team_run_expanded_eyes_collapsed_progress_and_reexpand(orb_page):
         "+getComputedStyle(o.querySelector('.eye.l')).opacity < 0.05; })()",
         timeout=3000,
     )
+    await settle_orb(pg)
     g = await pg.evaluate(EYES)
     check(not g["open"] and "s-work" in g["cls"] and g["pbar"] > 0.95 and g["eyes"][0] < 0.05, f"收起团队运行中显示工作进度条 {g}")
     await shot("team_orb_collapsed")
@@ -81,6 +98,7 @@ async def test_team_run_expanded_eyes_collapsed_progress_and_reexpand(orb_page):
         "+getComputedStyle(o.querySelector('.pbar')).opacity < 0.05; })()",
         timeout=3000,
     )
+    await settle_orb(pg)
     g = await pg.evaluate(EYES)
     check(g["open"] and "s-idle" in g["cls"] and "s-work" not in g["cls"] and g["eyes"][0] > 0.95 and
           g["eyes"][1] > 0.95 and g["pbar"] < 0.05 and g["tall"], f"重新展开恢复双眼 {g}")
@@ -148,11 +166,13 @@ async def test_team_state_scoped_to_current_conversation_and_team(orb_page):
     await pg.wait_for_timeout(100)
     await pg.evaluate("collapse()")
     await pg.wait_for_function("!S.open && !morphing && document.body.classList.contains('collapsed')")
+    await settle_orb(pg)
     g = await pg.evaluate(EYES)
     check("s-idle" in g["cls"] and "s-work" not in g["cls"] and g["eyes"][0] > 0.95 and g["pbar"] < 0.05,
           f"其他对话有团队任务运行时，当前新对话收起保持待机 {g}")
     await pg.evaluate("expand('chat')")
     await pg.wait_for_function("S.open && !morphing")
+    await settle_orb(pg)
     g = await pg.evaluate(EYES)
     check("s-idle" in g["cls"] and "s-work" not in g["cls"], f"当前新对话展开也不受其他对话团队任务影响 {g}")
 
@@ -165,10 +185,12 @@ async def test_team_state_scoped_to_current_conversation_and_team(orb_page):
     await pg.evaluate("collapse()")
     await pg.wait_for_function("!S.open && !morphing && document.body.classList.contains('collapsed')")
     await pg.wait_for_function("(() => { const o = document.querySelector('#orb'); return o.classList.contains('s-work') && +getComputedStyle(o.querySelector('.pbar')).opacity > 0.95; })()", timeout=3000)
+    await settle_orb(pg)
     g = await pg.evaluate(EYES)
     check("s-work" in g["cls"] and g["pbar"] > 0.95, f"普通工具任务收起保持工作进度条 {g}")
     await pg.evaluate("expand('chat')")
     await pg.wait_for_function("S.open && !morphing")
+    await settle_orb(pg)
     g = await pg.evaluate(EYES)
     check("s-work" in g["cls"] and "s-idle" not in g["cls"], f"普通工具任务展开不被团队逻辑切回待机 {g}")
 
@@ -176,6 +198,7 @@ async def test_team_state_scoped_to_current_conversation_and_team(orb_page):
     await pg.evaluate("mood('idle')")
     await pg.evaluate("collapse()")
     await pg.wait_for_function("!S.open && !morphing && document.body.classList.contains('collapsed')")
+    await settle_orb(pg)
     g = await pg.evaluate(EYES)
     check("s-idle" in g["cls"] and "s-work" not in g["cls"], f"非团队任务运行收起不显示团队工作横条 {g}")
     check(not errs, f"没有前端报错 {errs}")

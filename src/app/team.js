@@ -94,9 +94,7 @@ export function teamRow(el, ev) {
   r.dataset.tok = tok;
   if (ev.status === "done") r.dataset.cost = ev.cost == null ? "" : String(ev.cost);
   const cost = ev.status === "done" ? r.dataset.cost : r.dataset.cost || "";
-  r.querySelector(".x-ptk").textContent = tok
-    ? fmtTok(tok) + (cost !== "" ? ` · ${fmtCny(cost)}` : "")
-    : "";
+  r.querySelector(".x-ptk").textContent = tok ? fmtTok(tok) + (cost !== "" ? ` · ${fmtCny(cost)}` : "") : "";
   const rows = [...ol.querySelectorAll(".x-ps")],
     n = rows.length,
     tot = rows.reduce((s, x) => s + +x.dataset.tok, 0),
@@ -112,11 +110,7 @@ export function teamRow(el, ev) {
     complete && priced.length && !hasUnknown && Number.isFinite(actualTotal)
       ? ` · 约 ${fmtCny(actualTotal)}${Number(S.cfg?.usd_cny) === 7.2 ? "（默认汇率）" : ""}`
       : "";
-  c.lastChild.textContent = reported
-    ? `共 ${fmtTok(tot)} tokens${totalLabel}`
-    : settled
-      ? "用量未知"
-      : "用量待回报";
+  c.lastChild.textContent = reported ? `共 ${fmtTok(tot)} tokens${totalLabel}` : settled ? "用量未知" : "用量待回报";
   if (ev.status === "run") S.agBusy[ev.agent_id] = ev.task;
   else delete S.agBusy[ev.agent_id];
   agSync();
