@@ -1,6 +1,7 @@
 use super::*;
 
-fn add_skills(c: &mut Config) -> Vec<String> {
+fn add_skills(c: &mut Config) {
+    c.permission_mode = PermissionMode::Ask;
     let mut ids = Vec::new();
     for (name, on) in [("周报写法", true), ("停用技能", false), ("仅研究员", true)] {
         ids.push(
@@ -22,7 +23,6 @@ fn add_skills(c: &mut Config) -> Vec<String> {
         skills: vec![ids[2].clone()],
         ..Default::default()
     });
-    ids
 }
 
 #[test]
@@ -36,26 +36,45 @@ fn forced_skill_prompt_only_decorates_valid_lead_turn() {
             text("ok5"),
             text("ok6"),
         ],
-        |c| add_skills(c),
+        add_skills,
     );
     let lead = e.task.cfg.lead().clone();
-    let other = e.task.cfg.agents[1].clone();
+    let other = e
+        .task
+        .cfg
+        .agents
+        .iter()
+        .find(|a| a.id == "research")
+        .unwrap()
+        .clone();
     let base_lead = e.task.cfg.agent_prompt(&lead);
     let base_other = e.task.cfg.agent_prompt(&other);
-    let ids: Vec<String> = e.task.cfg.skills.iter().map(|s| s.id.clone()).collect();
+    let id = |name: &str| {
+        e.task
+            .cfg
+            .skills
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let weekly = id("周报写法");
+    let disabled = id("停用技能");
+    let research = id("仅研究员");
     let user = || vec![json!({"role":"user","content":"问题"})];
 
-    e.task.set_forced_skill(Some(ids[0].clone()));
+    e.task.set_forced_skill(Some(weekly.clone()));
     assert_eq!(
         rt().block_on(e.task.run(&lead, user(), true)).unwrap(),
         "ok1"
     );
-    e.task.set_forced_skill(Some(ids[1].clone()));
+    e.task.set_forced_skill(Some(disabled));
     assert_eq!(
         rt().block_on(e.task.run(&lead, user(), true)).unwrap(),
         "ok2"
     );
-    e.task.set_forced_skill(Some(ids[2].clone()));
+    e.task.set_forced_skill(Some(research));
     assert_eq!(
         rt().block_on(e.task.run(&lead, user(), true)).unwrap(),
         "ok3"
@@ -65,7 +84,7 @@ fn forced_skill_prompt_only_decorates_valid_lead_turn() {
         rt().block_on(e.task.run(&lead, user(), true)).unwrap(),
         "ok4"
     );
-    e.task.set_forced_skill(Some(ids[0].clone()));
+    e.task.set_forced_skill(Some(weekly));
     assert_eq!(
         rt().block_on(e.task.run(&other, user(), false)).unwrap(),
         "ok5"
@@ -90,5 +109,5 @@ fn forced_skill_prompt_only_decorates_valid_lead_turn() {
     assert_eq!(prompts[3], base_lead);
     assert_eq!(prompts[4], base_other);
     assert_eq!(prompts[5], base_lead);
-    assert_eq!(e.task.cfg.agents[0].prompt, lead.prompt);
+    assert_eq!(e.task.cfg.lead().prompt, lead.prompt);
 }

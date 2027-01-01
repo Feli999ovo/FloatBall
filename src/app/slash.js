@@ -1,6 +1,6 @@
 // 输入框「/」选技能：药丸 + 候选菜单（照 design-reference/index.html 的 .x-skpill / .x-slash）。
 // 只列已启用且主控确实有权用的技能；药丸按会话保存，不写进消息和历史。
-import { $, ask, invoke, listen, mutable, S } from "./state.js";
+import { $, ask, mutable, S } from "./state.js";
 
 const ICONS = {
   doc: [
@@ -184,9 +184,7 @@ function slashQuery() {
 }
 
 function shouldShow() {
-  if (!S.open || document.activeElement !== ask || composing || S.sending || ask.classList.contains("sending"))
-    return false;
-  return slashQuery() !== null;
+  return S.open && document.activeElement === ask && !composing && slashQuery() !== null;
 }
 
 export function slashOpen() {
@@ -349,28 +347,6 @@ export function syncSlash() {
   }
 }
 
-// 配置/技能变化后重算药丸与菜单。若同树有 #139 的 refreshConfig，会先置 mutable.skillsStale，
-// 这里等它刷新完再同步；没有该刷新点时自行补拉配置或等原 config 监听写回。
-let configRevision = 0;
-async function syncSlashConfig(reload) {
-  const request = ++configRevision;
-  if ("skillsStale" in mutable) {
-    for (let i = 0; i < 100 && mutable.skillsStale; i++) await new Promise((r) => setTimeout(r, 10));
-  } else if (reload) {
-    try {
-      const cfg = await invoke("get_config");
-      if (request !== configRevision) return;
-      S.cfg = cfg;
-    } catch (_) {
-      return;
-    }
-  } else {
-    const before = S.cfg;
-    for (let i = 0; i < 20 && S.cfg === before; i++) await new Promise((r) => setTimeout(r, 10));
-  }
-  if (request === configRevision) syncSlash();
-}
-
 export function initSlash() {
   if (menu) return;
   ensureStyle();
@@ -448,13 +424,7 @@ export function initSlash() {
   renderPill();
 }
 
-let configListening = false;
-// 在 initMonitors 之后调用：若同树有 #139 的 refreshConfig，它的监听先置 mutable.skillsStale，
-// 这里再等它刷新完；本树没有时由 syncSlashConfig 自行等待/补拉。
+// 配置/技能广播由 monitors.js 刷新 S.cfg 后调用 mutable.syncSlash；这里保留 main 的初始化入口。
 export function initSlashSync() {
-  if (configListening) return;
-  configListening = true;
-  if (typeof listen !== "function") return;
-  listen("config", () => syncSlashConfig(false));
-  listen("skills:changed", () => syncSlashConfig(true));
+  syncSlash();
 }

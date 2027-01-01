@@ -44,7 +44,12 @@ class El {
     this.listeners = {};
     this.hidden = false;
     this.className = "";
-    this.classList = { contains: () => false };
+    this.classes = new Set();
+    this.classList = {
+      contains: (name) => this.classes.has(name),
+      add: (...names) => names.forEach((name) => this.classes.add(name)),
+      remove: (...names) => names.forEach((name) => this.classes.delete(name)),
+    };
     this.id = "";
     this._text = "";
     this.selectionStart = 0;
@@ -233,10 +238,14 @@ assert.equal(availableSkill("s3"), null, "未分配给主控的技能不通过�
 assert.equal(availableSkill("unknown"), null);
 
 ask.focus();
+ask.classList.add("sending");
+S.sending = true;
 ask.value = "/";
 ask.dispatchEvent(new Event("input", { bubbles: true }));
 const menu = document.getElementById("slash");
-assert.equal(menu.hidden, false);
+assert.equal(menu.hidden, false, "发送动画或截图请求期间仍能立即打开候选菜单");
+ask.classList.remove("sending");
+S.sending = false;
 assert.equal(slashOpen(), true);
 const menuRect = placeSlash();
 assert.ok(menuRect && menuRect.bottom > menuRect.top, "菜单定位返回命中区上下边");

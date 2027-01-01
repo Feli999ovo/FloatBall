@@ -38,20 +38,26 @@ mod tests {
     }
 
     fn config() -> Config {
-        let mut cfg = Config::default();
-        cfg.agents.truncate(1);
-        cfg.skills = vec![
-            skill("s1", "周报写法", true),
-            skill("s2", "停用技能", false),
-            skill("s3", "仅研究员", true),
-        ];
-        cfg.agents[0].skills = vec!["s1".into(), "s2".into()];
-        let mut other = Agent::default();
-        other.id = "research".into();
-        other.name = "研究员".into();
-        other.skills = vec!["s3".into()];
-        cfg.agents.push(other);
-        cfg
+        let lead = Agent {
+            id: "lead".into(),
+            skills: vec!["s1".into(), "s2".into()],
+            ..Agent::default()
+        };
+        let other = Agent {
+            id: "research".into(),
+            name: "研究员".into(),
+            skills: vec!["s3".into()],
+            ..Agent::default()
+        };
+        Config {
+            agents: vec![lead, other],
+            skills: vec![
+                skill("s1", "周报写法", true),
+                skill("s2", "停用技能", false),
+                skill("s3", "仅研究员", true),
+            ],
+            ..Config::default()
+        }
     }
 
     #[test]

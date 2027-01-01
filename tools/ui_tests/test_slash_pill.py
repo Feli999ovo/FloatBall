@@ -168,6 +168,8 @@ async def test_slash_queue_carries_skill_and_clears_pill(orb_page):
     await pg.wait_for_function("__mock.chatProbe.length === 1")
     check((await pg.evaluate("__mock.chatProbe.at(-1).skill")) is None, "普通消息不带技能 id")
     await pg.fill("#ask", "/")
+    await pg.wait_for_function("!document.querySelector('#slash').hidden")
+    check(await menu_labels(pg) == ["周报写法", "代码审查"], "发送动画期间立即输入也能打开候选菜单")
     await pg.locator("#slash button", has_text="周报写法").click()
     await pg.fill("#ask", "第二条")
     await pg.press("#ask", "Enter")
