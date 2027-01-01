@@ -142,6 +142,9 @@ export function run(
         txt = t2;
       }
       el.insertBefore(txt, el.querySelector(".meta"));
+      task.teamCalls ||= new Map();
+      task.teamCalls.set(ev.call, ev.status);
+      task.team = [...task.teamCalls.values()].some((s) => s === "run" || s === "wait");
       if (here()) {
         if (!S.open) {
           if (/\bs-(idle|think)\b/.test(orb.className)) mood("work");

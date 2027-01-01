@@ -90,16 +90,20 @@ export function teamRow(el, ev) {
     r.dataset.st = ev.status === "err" ? "stop" : ev.status;
     r.querySelector(".x-pst").textContent = { run: "进行中", done: "✓", err: "出错" }[ev.status] || "等待";
   }
-  r.dataset.tok = ev.tokens || 0;
+  const tok = ev.tokens || +r.dataset.tok || 0;
+  r.dataset.tok = tok;
   if (ev.status === "done") r.dataset.cost = ev.cost == null ? "" : String(ev.cost);
-  r.querySelector(".x-ptk").textContent = ev.tokens
-    ? fmtTok(ev.tokens) + (ev.cost != null ? ` · ${fmtCny(ev.cost)}` : "")
+  const cost = ev.status === "done" ? r.dataset.cost : r.dataset.cost || "";
+  r.querySelector(".x-ptk").textContent = tok
+    ? fmtTok(tok) + (cost !== "" ? ` · ${fmtCny(cost)}` : "")
     : "";
   const rows = [...ol.querySelectorAll(".x-ps")],
     n = rows.length,
-    tot = rows.reduce((s, x) => s + +x.dataset.tok, 0);
+    tot = rows.reduce((s, x) => s + +x.dataset.tok, 0),
+    reported = rows.some((x) => +x.dataset.tok > 0);
   const priced = rows.filter((x) => x.dataset.st === "done");
   const complete = rows.length > 0 && rows.every((x) => x.dataset.st === "done");
+  const settled = rows.length > 0 && rows.every((x) => x.dataset.st === "done" || x.dataset.st === "stop");
   c.firstChild.textContent = `主控 · ${n} 步计划 · 点一步看为什么交给它`;
   c.setAttribute("aria-label", `主控的 ${n} 步计划`);
   const hasUnknown = priced.some((x) => x.dataset.cost === "");
@@ -108,7 +112,11 @@ export function teamRow(el, ev) {
     complete && priced.length && !hasUnknown && Number.isFinite(actualTotal)
       ? ` · 约 ${fmtCny(actualTotal)}${Number(S.cfg?.usd_cny) === 7.2 ? "（默认汇率）" : ""}`
       : "";
-  c.lastChild.textContent = `共 ${fmtTok(tot)} tokens${totalLabel}`;
+  c.lastChild.textContent = reported
+    ? `共 ${fmtTok(tot)} tokens${totalLabel}`
+    : settled
+      ? "用量未知"
+      : "用量待回报";
   if (ev.status === "run") S.agBusy[ev.agent_id] = ev.task;
   else delete S.agBusy[ev.agent_id];
   agSync();
