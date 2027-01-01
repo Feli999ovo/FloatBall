@@ -564,7 +564,8 @@ function teamRunning() {
 // 展开时眼睛照原型是待机的样子（原型「聆听」只给按住说话用、展开后没有悬停「好奇」）；出错、完成、等你这些有自己的计时，不在这里盖掉
 function eyesIdle() {
   if (mutable.vc) return;
-  if (/\bs-(sleep|curious|listen)\b/.test(orb.className) || (teamRunning() && /\bs-work\b/.test(orb.className))) mood("idle");
+  if (/\bs-(sleep|curious|listen)\b/.test(orb.className) || (teamRunning() && /\bs-work\b/.test(orb.className)))
+    mood("idle");
 }
 
 /* 展开（照原型 expand()）：先把窗口换成展开的版面 —— 小球留在屏幕上原来的地方、还是收起的样子（有舞台窗口时只是网页里挪个框，
