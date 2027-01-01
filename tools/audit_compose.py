@@ -8,6 +8,7 @@
 """
 import bisect, glob, json, os, shutil, subprocess, sys, tempfile
 from PIL import Image, ImageDraw, ImageFont
+from audit_s32_compare import check_s32_side, install_s32, normalize_only, s32_ids
 
 # 场景 → [(动作标记, 相对毫秒), …]
 KEYS = {
@@ -55,6 +56,7 @@ MISSING = {
               "s30": "原型没有 Windows 托盘；设置后半段对照见 s26"},
     "win": {"s10": ""},
 }
+install_s32(KEYS, D2, MISSING)
 
 
 def load(d):
@@ -130,7 +132,9 @@ def main():
     os.makedirs(out, exist_ok=True)
     F, Fs = font(fp, 20), font(fp, 15)
     ids = sorted({os.path.basename(p) for p in glob.glob(os.path.join(pdir, "s*")) + glob.glob(os.path.join(wdir, "s*")) if os.path.isfile(os.path.join(p, "frames.tsv"))})
-    only = [o for o in os.environ.get("AUDIT_ONLY", "").split(",") if o]
+    raw_only = [o.strip() for o in os.environ.get("AUDIT_ONLY", "").split(",") if o.strip()]
+    only = normalize_only(raw_only)
+    ids = s32_ids(ids, raw_only)
     for sid in ids:
         key = sid.split("_")[0]
         if only and key not in only:
@@ -141,6 +145,14 @@ def main():
             ref = next((side for side in (P, Wn) if side and side["ts"]), None)
             P, pe = check_d2(P, key, "proto")
             Wn, we = check_d2(Wn, key, "win")
+            missing = {"proto": pe, "win": we}
+            for sk, msg in missing.items():
+                if msg:
+                    print("未验", sid, sk, msg)
+        elif key == "s32":
+            ref = next((side for side in (P, Wn) if side and side["ts"]), None)
+            P, pe = check_s32_side(P, "proto")
+            Wn, we = check_s32_side(Wn, "win")
             missing = {"proto": pe, "win": we}
             for sk, msg in missing.items():
                 if msg:

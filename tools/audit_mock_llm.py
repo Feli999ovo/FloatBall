@@ -76,6 +76,10 @@ class H(BaseHTTPRequestHandler):
                 self.stream("收到，我先查一下资料，再整理成要点：一、续航；二、降噪；三、佩戴舒适度。每项都标了出处。", 5.0)
                 return self.end()
             first = last.get("role") == "user"
+            if "改写下面这段文字" in q and first:
+                time.sleep(0.2)
+                self.stream("S32 SYNTHETIC REWRITE", 0.2)
+                return self.end()
             if "delete" in q and first:
                 time.sleep(0.6)
                 return self.calls([("delete_file", {"path": DEL_PATH})])

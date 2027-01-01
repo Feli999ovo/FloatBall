@@ -10,6 +10,7 @@
 import asyncio, base64, io, json, os, sys, time
 from PIL import Image
 from playwright.async_api import CDPSession, Locator, Page, async_playwright
+from audit_s32_scene import S32_PREP, S32_SCENE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VW, VH = 1024, 768
@@ -285,13 +286,25 @@ async def main():
 
 
 async def record(out, only, url):
+    only_clean = [o.strip() for o in only if o.strip()]
+    s32_only = only_clean == ["d1undo"]
+    if "d1undo" in only_clean and not s32_only:
+        raise ValueError("d1undo 必须单独调度，不能与旧场景混拼")
+    scenes = SCENES + ([S32_SCENE] if s32_only else [])
+    args = ["--disable-gpu-vsync"]
+    if s32_only:
+        args += ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
     async with async_playwright() as p:
-        b = await p.chromium.launch(args=["--disable-gpu-vsync"])
+        b = await p.chromium.launch(args=args)
         page: Page | None = None
         cdp: CDPSession | None = None
-        for sid, reg, tail, act, cont in SCENES:
-            prep = D2_PREP.get(sid.split("_")[0])
-            if (only and not any(sid.startswith(o) for o in only)) or (prep and not only):
+        for sid, reg, tail, act, cont in scenes:
+            key = sid.split("_")[0]
+            prep = D2_PREP.get(key) or (S32_PREP.get(key) if s32_only else None)
+            if s32_only:
+                if key != "s32":
+                    continue
+            elif (only and not any(sid.startswith(o) for o in only)) or (prep and not only):
                 continue
             if not cont or page is None:
                 if page is not None:
