@@ -21,6 +21,8 @@ use ask::{MORE_STEPS, MORE_TOKENS};
 
 mod cost;
 
+pub(crate) mod share_budget;
+
 mod tool;
 
 mod tools;
@@ -112,6 +114,8 @@ pub struct Task {
     cost: Mutex<Option<f64>>,
     has_usage: std::sync::atomic::AtomicBool,
     steps: AtomicU64,
+    /// 共享自动提问的强制输出上限（0 = 普通请求）；同时禁用工具、重试和备用模型。
+    auto_max_tokens: AtomicU64,
     /// 这次任务里已经允许过的「工具 · 范围」（写文件、打开浏览器只问一次）
     allowed: Mutex<HashSet<String>>,
     par: Semaphore,
@@ -165,6 +169,7 @@ impl Task {
             cost: Mutex::new(Some(0.0)),
             has_usage: Default::default(),
             steps: AtomicU64::new(0),
+            auto_max_tokens: AtomicU64::new(0),
             allowed: Mutex::new(HashSet::new()),
             par: Semaphore::new(par),
             active_delegates: Default::default(),
@@ -193,6 +198,16 @@ impl Task {
     /// 这个 Agent 用哪个模型：自动省钱时优先用本地免费的，其次自己选的，再次默认
     fn model(&self, a: &Agent) -> Option<Model> {
         self.cfg.effective_model_for(a).cloned()
+    }
+
+    /// 仅共享自动提问：设置强制输出上限，并据此在 run 里禁用工具/重试。
+    pub fn set_auto_max_tokens(&self, max: u64) {
+        self.auto_max_tokens.store(max, Ordering::Relaxed);
+    }
+
+    fn auto_max_tokens(&self) -> Option<u64> {
+        let n = self.auto_max_tokens.load(Ordering::Relaxed);
+        (n > 0).then_some(n)
     }
 
     /// 让一个 Agent 跑完：请求模型 → 执行工具 → 再请求，直到它不再调用工具。
@@ -257,6 +272,7 @@ impl Task {
                 }
             }
             msgs = crate::prepare_messages(&prompt, m.vision, msgs);
+            let auto_max = self.auto_max_tokens().unwrap_or(0);
             loop {
                 self.budget().await?;
                 if !self.routine_current() {
@@ -267,7 +283,8 @@ impl Task {
                 (self.emit)(ChatEvent::Step { used, limit });
                 self.warn_budget("steps", used, limit);
                 // 每一步重新列：MCP 服务器的工具列表可能变了（notifications/tools/list_changed）
-                let tools = if no_tools {
+                // 共享自动提问固定单轮：不列工具、不重试、不换备用模型。
+                let tools = if no_tools || auto_max > 0 {
                     vec![]
                 } else {
                     self.tools_for(agent, &m, lead)
@@ -276,6 +293,9 @@ impl Task {
                 if !tools.is_empty() {
                     extra["tools"] = json!(tools);
                 }
+                if auto_max > 0 {
+                    extra["max_tokens"] = json!(auto_max);
+                }
                 let emit = self.emit.clone();
                 let r = llm::turn(
                     &m.endpoint(),
@@ -283,6 +303,7 @@ impl Task {
                     &m.model,
                     &msgs,
                     &extra,
+                    auto_max == 0,
                     |ev| {
                         if lead {
                             emit(ev)
@@ -291,15 +312,20 @@ impl Task {
                 )
                 .await;
                 let t = match r {
-                    // 有的服务 / 模型不认 tools：去掉工具再问一次
+                    // 有的服务 / 模型不认 tools：去掉工具再问一次（自动提问禁止重试）
                     Err(e)
-                        if !tools.is_empty() && (e.contains("tool") || e.contains("function")) =>
+                        if auto_max == 0
+                            && !tools.is_empty()
+                            && (e.contains("tool") || e.contains("function")) =>
                     {
                         no_tools = true;
                         continue;
                     }
                     r => r?,
                 };
+                if auto_max > 0 && !t.calls.is_empty() {
+                    return Err("自动提问不能使用工具".into());
+                }
                 let prev_tokens = self.tokens.fetch_add(t.tokens, Ordering::Relaxed);
                 if t.tokens > 0 {
                     self.has_usage.store(true, Ordering::Relaxed);

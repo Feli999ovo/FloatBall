@@ -265,7 +265,7 @@ pub async fn stream_chat(
     messages: &[Value],
     emit: impl FnMut(ChatEvent),
 ) {
-    stream_chat_with(endpoint, api_key, model, messages, &json!({}), emit).await
+    stream_chat_with(endpoint, api_key, model, messages, &json!({}), true, emit).await
 }
 
 /// 同上，extra 里的字段（tools、max_tokens 等）合并进请求
@@ -275,6 +275,7 @@ pub async fn stream_chat_with(
     model: &str,
     messages: &[Value],
     extra: &Value,
+    allow_retry: bool,
     mut emit: impl FnMut(ChatEvent),
 ) {
     let provider = provider_for(endpoint);
@@ -318,8 +319,12 @@ pub async fn stream_chat_with(
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
-        // 有的服务不认 stream_options，去掉后重试一次
-        if dialect.stream_usage && status.as_u16() == 400 && text.contains("stream_options") {
+        // 有的服务不认 stream_options，去掉后重试一次；共享自动提问禁止重试。
+        if allow_retry
+            && dialect.stream_usage
+            && status.as_u16() == 400
+            && text.contains("stream_options")
+        {
             let mut b2 = body.clone();
             b2.as_object_mut().unwrap().remove("stream_options");
             return match request(&b2).send().await {
@@ -445,10 +450,11 @@ pub async fn turn(
     model: &str,
     messages: &[Value],
     extra: &Value,
+    allow_retry: bool,
     mut emit: impl FnMut(ChatEvent),
 ) -> Result<Turn, String> {
     let mut b = TurnBuilder::default();
-    stream_chat_with(endpoint, api_key, model, messages, extra, |ev| {
+    stream_chat_with(endpoint, api_key, model, messages, extra, allow_retry, |ev| {
         b.push(ev, &mut emit)
     })
     .await;

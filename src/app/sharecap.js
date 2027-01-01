@@ -8,23 +8,33 @@
 // 画面变了并且停稳了，就按你写的指令自动问一次（截一张，和手动提问同一条路）；最多 5 秒一次。
 import { msgsEl } from "./appearance.js";
 import { activeShare, pauseShare, shareElapsed, sharingConvs, stopSharing } from "./attach.js";
+import { run } from "./chat.js";
+import { addUserBubble, askHistory, saveMsg } from "./conversation.js";
 import { hv } from "./hover.js";
 import { mood } from "./orb.js";
 import { peekBox, showPeek } from "./peek.js";
-import { submitPrompt } from "./send.js";
+import { buildContent, historyText } from "./receipt.js";
+import {
+  AUTO_LIMIT,
+  AUTO_MAX_OUTPUT_TOKENS,
+  AUTO_SHARE_MARKER,
+  checkAutoReady,
+  createAutoBudget,
+  remainingBeforeAsk,
+  reserveAutoAsk,
+  settleAutoAsk,
+  stopAuto,
+} from "./share-budget.js";
 import * as stage from "./stage.js";
-import { appWin, invoke, LogicalPosition, LogicalSize, orb, orbScale, S, T } from "./state.js";
+import { $, appWin, chatTitle, invoke, LogicalPosition, LogicalSize, mutable, orb, orbScale, S, T } from "./state.js";
 import { toast } from "./toast.js";
 import { monitorArea, winPos } from "./window.js";
 
 const LABEL = "sharecap";
 const DEF_INSTR = "画面变了，看看有没有要提醒我的";
 // 单次共享的自动提问硬上限（只累计自动提问触发的回答，不计用户手动提问）
-export const AUTO_LIMIT = {
-  asks: 20, // 最多自动提问次数
-  cny: 1, // 累计预估花费上限（人民币元，复用后端 cost 事件的 CNY 估算）
-  tokens: 100_000, // 当前模型无价格资料、算不出花费时的累计 Token 上限
-};
+// 严格金额模式：20 次 / ¥1；无价格或估算不可靠时在发送前拦截，不再用 100k Token 兜底。
+export { AUTO_LIMIT };
 const M = 36, // 窗口比胶囊大出的一圈，放得下 0 18px 44px 的影子
   NEAR = 8; // 朝小球那一边只留 8px，窗口的透明边不能盖到球上（会挡住点击和拖动）
 // hark.css --ease-out: cubic-bezier(.23, 1, .32, 1)
@@ -113,40 +123,89 @@ function say(t, err = false) {
   else showPeek(t, err);
 }
 
-function autoLimitReason(share) {
-  if ((share.autoCny || 0) >= AUTO_LIMIT.cny - 1e-9) {
-    return `自动提问已停：预估花费已到 ¥${AUTO_LIMIT.cny.toFixed(2)} 上限`;
-  }
-  if ((!share.autoHasCost || share.autoUnpriced) && (share.autoTokens || 0) >= AUTO_LIMIT.tokens) {
-    return `自动提问已停：累计 Token 已到 ${AUTO_LIMIT.tokens / 1000}k 上限`;
-  }
-  if ((share.autoAsks || 0) >= AUTO_LIMIT.asks) {
-    return `自动提问已停：这次共享已自动提问 ${AUTO_LIMIT.asks} 次（上限）`;
-  }
-  return "";
+function autoBudgetOf(share) {
+  if (!share.autoBudget) share.autoBudget = createAutoBudget();
+  return share.autoBudget;
 }
 
-function stopAutoForLimit(share, reason) {
-  share.mode = "ask";
+// 和后端 Task::model 一样：Agent 开了自动省钱且库里有免 Key 本地模型时实际用它，否则用所选/默认模型。
+function autoModel() {
+  const cfg = S.cfg || {};
+  const lead = (cfg.agents || [])[0] || {};
+  const models = cfg.models || [];
+  const cheap = lead.auto ? models.find((m) => m.no_key && m.tools !== false) : null;
+  return cheap || models.find((m) => m.id === lead.model) || models.find((m) => m.id === cfg.default_model) || null;
+}
+
+function autoEstimateInput() {
+  const cfg = S.cfg || {};
+  const model = autoModel();
+  const ctx = Number(model?.ctx);
+  return {
+    model,
+    usdCny: Number(cfg.usd_cny),
+    // 用模型明确支持的上下文上限做最坏输入上界；没有可靠 ctx 时由模块拦下，不伪造图片/上下文数字。
+    contextTokens: Number.isFinite(ctx) && ctx > 0 ? ctx : undefined,
+    maxOutputTokens: AUTO_MAX_OUTPUT_TOKENS,
+    outputCapEnforced: true, // 后端自动路径会真正写入 max_tokens
+    toolsEnabled: false, // 后端自动路径不带工具、不重试、不换备用模型
+    retries: 0,
+  };
+}
+
+function stopAutoMode(share, result) {
+  const budget = autoBudgetOf(share);
+  if (budget.stopped) share.mode = "ask";
   cap.sent = "";
   syncCap();
-  say(reason, true);
+  if (result?.notice && result.reason) say(result.reason, true);
 }
 
-function recordAutoUsage(conv, share, info) {
-  if (sharingConvs.get(conv) !== share) return;
-  if (info) {
-    if (Number.isFinite(info.tokens) && info.tokens > 0) share.autoTokens = (share.autoTokens || 0) + info.tokens;
-    if (Number.isFinite(info.cost)) {
-      share.autoCny = (share.autoCny || 0) + info.cost;
-      share.autoHasCost = true;
-    } else {
-      share.autoUnpriced = true;
-    }
+function recordAutoSettlement(conv, share, budget, id, info) {
+  const result = settleAutoAsk(budget, id, info);
+  if (sharingConvs.get(conv) !== share || result.stale) return;
+  // info === null 是取消/出错（chat.js 只有正常 done 才传对象）；费用无法确认，保守计入后停止自动提问。
+  if (info === null && !budget.stopped) {
+    const stopped = stopAuto(budget, "cancelled", "自动提问已停：这次自动提问被取消或出错，无法确认费用");
+    result.notice = result.notice || stopped.notice;
+    result.reason = result.reason || stopped.reason;
   }
-  if (share.mode !== "auto") return;
-  const reason = autoLimitReason(share);
-  if (reason) stopAutoForLimit(share, reason);
+  if (result.notice && result.reason) say(result.reason, true);
+  if (budget.stopped && share.mode !== "ask") {
+    share.mode = "ask";
+    cap.sent = "";
+    syncCap();
+  }
+}
+
+// 自动提问沿用 submitPrompt 的界面/历史流程，但请求里带 fb_auto_share 标记：
+// 后端据此只对这条请求强制输出上限、禁用工具/重试/备用，并在真正发请求前复核最终 payload 费用。
+function submitAutoPrompt(conv, share, budget, reserved, { text, shared, plan, temporary }) {
+  const shown = [shared];
+  addUserBubble(text, shown, conv);
+  conv.msgs.push({ role: "user", content: buildContent(text, []) });
+  if (!temporary && !conv.tmp && !conv.tmpChanging && text) {
+    askHistory.unshift(text);
+    askHistory.length = Math.min(askHistory.length, 50);
+    mutable.historyIndex = -1;
+    try {
+      localStorage.setItem("fb.askHistory", JSON.stringify(askHistory));
+    } catch {}
+  }
+  const first = conv.msgs.length === 1;
+  if (first) {
+    conv.title = chatTitle(text) || "截图提问";
+    if (conv === S.conv) $("#title").textContent = conv.title;
+  }
+  saveMsg(conv, "user", historyText(text, shown), null, first ? conv.title : null).catch(() => {});
+  const content = buildContent(text, shown);
+  const marker = {
+    type: AUTO_SHARE_MARKER,
+    remaining_cny: remainingBeforeAsk(budget),
+    max_output_tokens: AUTO_MAX_OUTPUT_TOKENS,
+  };
+  const marked = Array.isArray(content) ? [...content, marker] : [{ type: "text", text: content }, marker];
+  run(marked, conv, plan, null, null, (info) => recordAutoSettlement(conv, share, budget, reserved.id, info));
 }
 
 export function syncCap() {
@@ -527,9 +586,9 @@ async function probe() {
   // 画面和上次比已经停稳（不在滚动、动画中途），又和上次自动提问时不一样：问一次
   if (differ(prev, now) >= CHANGED || differ(share.base, now) < CHANGED) return;
   if (Date.now() - (share.lastAuto || 0) < 5000 || conv.busy || S.sending) return;
-  const limited = autoLimitReason(share);
-  if (limited) {
-    stopAutoForLimit(share, limited);
+  const ready = checkAutoReady(autoBudgetOf(share), autoEstimateInput());
+  if (!ready.ok) {
+    stopAutoMode(share, ready);
     return;
   }
   share.base = now.slice();
@@ -538,12 +597,14 @@ async function probe() {
 }
 
 export async function autoAsk(conv, share) {
-  const { run } = cap;
-  const current = () => canAuto(conv, share, run) && !conv.busy;
+  const { run: runId } = cap;
+  const current = () => canAuto(conv, share, runId) && !conv.busy;
   if (!current() || !(await capIsVisible()) || !current()) return;
-  const limited = autoLimitReason(share);
-  if (limited) {
-    stopAutoForLimit(share, limited);
+  const budget = autoBudgetOf(share);
+  if (budget.pending) return;
+  const ready = checkAutoReady(budget, autoEstimateInput());
+  if (!ready.ok) {
+    stopAutoMode(share, ready);
     return;
   }
   if (conv === S.conv) mood("think");
@@ -563,18 +624,21 @@ export async function autoAsk(conv, share) {
     if (conv === S.conv && !conv.busy) mood("idle");
     return;
   }
-  share.autoAsks = (share.autoAsks || 0) + 1;
+  const reserved = reserveAutoAsk(budget, autoEstimateInput());
+  if (!reserved.ok) {
+    if (conv === S.conv && !conv.busy) mood("idle");
+    if (reserved.code !== "pending") stopAutoMode(share, reserved);
+    return;
+  }
   const tag = document.createElement("p");
   tag.className = "shauto";
   tag.textContent = "自动 · 画面变化";
   (conv === S.conv ? msgsEl : conv.dom).appendChild(tag);
-  submitPrompt(conv, {
+  submitAutoPrompt(conv, share, budget, reserved, {
     text: share.instr || DEF_INSTR,
-    attach: [],
     shared: { kind: "image", url },
     plan: conv.plan,
     temporary: conv.tmp || conv.tmpChanging,
-    onDone: (info) => recordAutoUsage(conv, share, info),
   });
 }
 
@@ -588,9 +652,9 @@ function setMode(mode, instr) {
       syncCap();
       return;
     }
-    const limited = autoLimitReason(share);
-    if (limited) {
-      stopAutoForLimit(share, limited);
+    const ready = checkAutoReady(autoBudgetOf(share), autoEstimateInput());
+    if (!ready.ok) {
+      stopAutoMode(share, ready);
       return;
     }
     stopProbe(); // 重新确认指令时，不沿用旧指令在途的截图。
