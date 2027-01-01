@@ -293,10 +293,10 @@ impl SseParser {
     }
 
     fn handle_line(&mut self, line: &str, out: &mut Vec<ChatEvent>) {
-        if self.finished {
+        let d = self.dialect;
+        if self.finished && d.choice_usage.is_some() {
             return;
         }
-        let d = self.dialect;
         let Some(data) = line.strip_prefix("data:") else {
             return;
         };
