@@ -1,9 +1,8 @@
 //! 划词改写「替换原文 / 撤销」的安全核心。
 //!
-//! 只处理能完整核验的结构化纯文本控件（目前是 Windows 经典 Edit / RichEdit）。
+//! 只处理能完整核验的结构化纯文本控件（目前是 Windows 经典 Edit；RichEdit 因可能丢格式而拒绝）。
 //! 不碰剪贴板、不模拟快捷键、不整值重写；原文只保存在 Rust 内部，不通过返回值暴露。
 //! 一次选区证据只绑定一次替换请求；撤销只允许栈顶，且写入前必须复核目标、正文版本和范围。
-#![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -83,6 +82,7 @@ pub(crate) enum ReplaceError {
     Unsupported,
     Internal,
     NoSelection,
+    #[cfg(test)]
     SelectionMismatch,
     Expired,
     NotStaged,
@@ -92,14 +92,18 @@ pub(crate) enum ReplaceError {
     TargetUnavailable,
     PasswordProtected,
     ReadOnly,
+    #[cfg(any(windows, test))]
     FocusElsewhere,
+    #[cfg(any(windows, test))]
     FocusMoved,
     SelectionChanged,
     BodyChanged,
+    #[cfg(any(windows, test))]
     WriteFailed,
     PostVerifyFailed,
     NothingToUndo,
     NotTop,
+    TooLong,
 }
 
 impl ReplaceError {
@@ -108,6 +112,7 @@ impl ReplaceError {
             Self::Unsupported => "这个系统或控件暂不支持安全替换原文",
             Self::Internal => "替换状态暂时不可用",
             Self::NoSelection => "没有可替换的选区",
+            #[cfg(test)]
             Self::SelectionMismatch => "选区已变化，没法替换",
             Self::Expired => "操作已过期",
             Self::NotStaged => "还没有确认替换内容",
@@ -117,14 +122,18 @@ impl ReplaceError {
             Self::TargetUnavailable => "目标窗口或输入框已不可用",
             Self::PasswordProtected => "不能在密码框里替换原文",
             Self::ReadOnly => "目标是只读的，没法替换",
+            #[cfg(any(windows, test))]
             Self::FocusElsewhere => "焦点已经离开目标应用",
+            #[cfg(any(windows, test))]
             Self::FocusMoved => "焦点已经离开原来的输入框",
             Self::SelectionChanged => "原文已变化，没法替换",
             Self::BodyChanged => "原文已变化，没法操作",
+            #[cfg(any(windows, test))]
             Self::WriteFailed => "写入失败，没有改动",
             Self::PostVerifyFailed => "替换后校验失败",
             Self::NothingToUndo => "没有可撤销的替换",
             Self::NotTop => "只能撤销最近一次替换",
+            Self::TooLong => "替换内容太长，目标输入框放不下",
         }
     }
 }
@@ -139,6 +148,7 @@ impl std::error::Error for ReplaceError {}
 
 /// 返回给界面的选区令牌：只有编号和有效期，不含原文。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct SelectionToken {
     pub(crate) id: u64,
     pub(crate) expires_in_ms: u64,
@@ -344,12 +354,6 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         self.pending = None;
     }
 
-    pub(crate) fn clear_all(&mut self) {
-        self.pending = None;
-        self.requests.clear();
-        self.undo.clear();
-    }
-
     /// 捕获当前前台应用的结构化选区；失败时也会清掉旧选区，避免旧令牌被复用。
     pub(crate) fn capture_current(&mut self, expected_text: &str) -> Option<SelectionToken> {
         let now_ms = self.now_ms();
@@ -394,6 +398,7 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn current_selection(&mut self) -> Option<SelectionToken> {
         let now_ms = self.now_ms();
         self.prune(now_ms);
@@ -485,6 +490,7 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
     }
 
     /// 只登记候选改写文本，不写目标控件；必须等明确的用户点击再调用 `commit_replace`。
+    #[cfg(test)]
     pub(crate) fn stage_candidate(
         &mut self,
         selection_id: u64,
@@ -512,6 +518,7 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
     }
 
     /// 明确用户点击后执行替换：先复核 PID/目标/正文版本/范围，再只替换那一段；成功后压入撤销栈。
+    #[cfg(test)]
     pub(crate) fn commit_replace(
         &mut self,
         selection_id: u64,
@@ -550,6 +557,14 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         };
         let snapshot = self.backend.read(&pending.identity, self.own_pid)?;
         verify_expected(&expect, &snapshot)?;
+        let new_len = snapshot
+            .full_text
+            .len()
+            .saturating_sub(pending.range.len())
+            .saturating_add(candidate.len());
+        if new_len > MAX_BODY_UNITS {
+            return Err(ReplaceError::TooLong);
+        }
         self.backend
             .replace_verified(&expect, &candidate, self.own_pid)?;
         let post_snapshot = self.backend.read(&pending.identity, self.own_pid)?;
@@ -609,6 +624,14 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         };
         let snapshot = self.backend.read(&entry.target, self.own_pid)?;
         verify_expected(&expect, &snapshot)?;
+        let new_len = snapshot
+            .full_text
+            .len()
+            .saturating_sub(entry.range.len())
+            .saturating_add(entry.original.len());
+        if new_len > MAX_BODY_UNITS {
+            return Err(ReplaceError::TooLong);
+        }
         self.backend
             .replace_verified(&expect, &entry.original, self.own_pid)?;
         let post_snapshot = self.backend.read(&entry.target, self.own_pid)?;
@@ -690,14 +713,6 @@ pub(crate) fn capture_current_selection(expected_text: &str) {
     }
 }
 
-/// 后续 IPC 接入时取当前选区令牌（不含原文）；过期或没有可替换选区时返回 None。
-pub(crate) fn latest_selection_token() -> Option<SelectionToken> {
-    production()
-        .lock()
-        .ok()
-        .and_then(|mut m| m.current_selection())
-}
-
 /// 后续 IPC 接入：把当前选区证据绑定到一次改写请求（点击工具栏「改写」时调用）。
 pub(crate) fn begin_rewrite(expected_text: &str) -> Result<RewriteHandle, ReplaceError> {
     production()
@@ -730,36 +745,12 @@ pub(crate) fn refresh_undo_rewrite(undo_id: u64, remaining_ms: u64) -> Result<u6
         .refresh_undo(undo_id, remaining_ms)
 }
 
-/// 后续 IPC 接入：只登记候选改写文本，不写目标；必须由明确的用户点击调用。
-pub(crate) fn stage_rewrite(selection_id: u64, candidate: &str) -> Result<(), ReplaceError> {
-    production()
-        .lock()
-        .map_err(|_| ReplaceError::Internal)?
-        .stage_candidate(selection_id, candidate)
-}
-
-/// 后续 IPC 接入：明确用户点击后执行替换，返回不含原文的撤销令牌。
-pub(crate) fn commit_rewrite(selection_id: u64) -> Result<ReplaceReceipt, ReplaceError> {
-    production()
-        .lock()
-        .map_err(|_| ReplaceError::Internal)?
-        .commit_replace(selection_id)
-}
-
 /// 后续 IPC 接入：明确用户点击后只撤销栈顶的这次替换。
 pub(crate) fn undo_rewrite(undo_id: u64) -> Result<(), ReplaceError> {
     production()
         .lock()
         .map_err(|_| ReplaceError::Internal)?
         .undo(undo_id)
-}
-
-/// 后续 IPC 接入：倒计时悬停暂停时延长栈顶撤销窗口。
-pub(crate) fn extend_undo_rewrite(undo_id: u64, extra_ms: u64) -> Result<u64, ReplaceError> {
-    production()
-        .lock()
-        .map_err(|_| ReplaceError::Internal)?
-        .extend_undo(undo_id, extra_ms)
 }
 
 #[cfg(test)]
@@ -1204,6 +1195,19 @@ mod tests {
         assert_eq!(state.lock().unwrap().full_text, encode_utf16("hi world"));
         assert!(m.undo(receipt.undo_id).is_ok());
         assert_eq!(state.lock().unwrap().full_text, encode_utf16("hello world"));
+    }
+
+    #[test]
+    fn request_can_only_be_committed_once() {
+        let (mut m, state, _now) = manager("hello world", 0..5);
+        let _token = m.capture_current("hello").unwrap();
+        let handle = m.begin_rewrite("hello").unwrap();
+        m.stage_request(handle.id, "hi").unwrap();
+        assert!(m.commit_request(handle.id).is_ok());
+        assert_eq!(state.lock().unwrap().full_text, encode_utf16("hi world"));
+        m.stage_request(handle.id, "again").unwrap();
+        assert_eq!(m.commit_request(handle.id), Err(ReplaceError::NoSelection));
+        assert_eq!(state.lock().unwrap().full_text, encode_utf16("hi world"));
     }
 
     #[test]

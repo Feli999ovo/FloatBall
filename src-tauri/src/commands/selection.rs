@@ -140,10 +140,23 @@ pub(crate) struct SelReplaceReceipt {
     expires_in_ms: u64,
 }
 
+fn main_only(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("只能在主窗口里操作".into())
+    }
+}
+
 /// 用户点「替换原文」后调用：按绑定的改写请求核验目标并只替换那一段。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn sel_replace(request_id: u64, candidate: String) -> Result<SelReplaceReceipt, String> {
+pub fn sel_replace(
+    window: WebviewWindow,
+    request_id: u64,
+    candidate: String,
+) -> Result<SelReplaceReceipt, String> {
+    main_only(&window)?;
     selection::replace::stage_request_rewrite(request_id, &candidate)
         .map_err(|e| e.message().to_string())?;
     let receipt = selection::replace::commit_request_rewrite(request_id)
@@ -157,14 +170,20 @@ pub fn sel_replace(request_id: u64, candidate: String) -> Result<SelReplaceRecei
 /// 用户点撤销条或栈顶按钮：只撤销最近一次替换。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn sel_undo_replace(undo_id: u64) -> Result<(), String> {
+pub fn sel_undo_replace(window: WebviewWindow, undo_id: u64) -> Result<(), String> {
+    main_only(&window)?;
     selection::replace::undo_rewrite(undo_id).map_err(|e| e.message().to_string())
 }
 
 /// 撤销条悬停暂停/移开恢复：把栈顶撤销窗口对齐到剩余时间。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn sel_extend_undo(undo_id: u64, remaining_ms: u64) -> Result<(), String> {
+pub fn sel_extend_undo(
+    window: WebviewWindow,
+    undo_id: u64,
+    remaining_ms: u64,
+) -> Result<(), String> {
+    main_only(&window)?;
     selection::replace::refresh_undo_rewrite(undo_id, remaining_ms)
         .map(|_| ())
         .map_err(|e| e.message().to_string())

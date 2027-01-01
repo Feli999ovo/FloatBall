@@ -1,18 +1,22 @@
-//! Windows 经典 Edit / RichEdit 的结构化选区捕获与精确范围替换。
+//! Windows 经典 Edit 的结构化选区捕获与精确范围替换（RichEdit 可能丢格式，只识别不替换）。
 //!
 //! 只走 EM_GETSEL / WM_GETTEXT / EM_SETSEL / EM_REPLACESEL：
 //! 不碰剪贴板、不模拟快捷键、不整值重写。macOS 与其他系统暂不启用（明确返回不支持）。
-#![allow(dead_code)]
 
+#[cfg(any(windows, test))]
+use super::replace::ControlKind;
 use super::replace::{
-    CapturedSelection, ControlBackend, ControlKind, ControlSnapshot, ExpectedState, ReplaceError,
-    TargetIdentity,
+    CapturedSelection, ControlBackend, ControlSnapshot, ExpectedState, ReplaceError, TargetIdentity,
 };
 
+#[cfg(any(windows, test))]
 const ES_PASSWORD: isize = 0x0020;
+#[cfg(any(windows, test))]
 const ES_READONLY: isize = 0x0800;
+#[cfg(any(windows, test))]
 const WS_DISABLED: isize = 0x0800_0000;
 
+#[cfg(any(windows, test))]
 pub(crate) fn control_kind(class: &str) -> Option<ControlKind> {
     let lower = class.to_ascii_lowercase();
     if lower == "edit" {
@@ -24,6 +28,7 @@ pub(crate) fn control_kind(class: &str) -> Option<ControlKind> {
     }
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn style_rejection(style: isize) -> Option<ReplaceError> {
     if style & ES_PASSWORD != 0 {
         Some(ReplaceError::PasswordProtected)
@@ -53,22 +58,23 @@ impl Default for WinEditBackend {
 #[cfg(windows)]
 mod win {
     use super::super::replace::{
-        verify_expected, CapturedSelection, ControlSnapshot, ExpectedState, ReplaceError,
-        TargetIdentity, MAX_BODY_UNITS, MAX_SELECTION_UNITS,
+        verify_expected, CapturedSelection, ControlKind, ControlSnapshot, ExpectedState,
+        ReplaceError, TargetIdentity, MAX_BODY_UNITS, MAX_SELECTION_UNITS,
     };
     use super::{control_kind, style_rejection};
     use std::ops::Range;
     use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW,
-        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowEnabled, IsWindowVisible,
-        SendMessageTimeoutW, GUITHREADINFO, GWL_STYLE, SMTO_ABORTIFHUNG, WM_GETTEXT,
-        WM_GETTEXTLENGTH,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SendMessageTimeoutW,
+        GUITHREADINFO, GWL_STYLE, SMTO_ABORTIFHUNG, WM_GETTEXT, WM_GETTEXTLENGTH,
     };
 
     const EM_SETSEL: u32 = 0x00B1;
     const EM_GETSEL: u32 = 0x00B0;
     const EM_REPLACESEL: u32 = 0x00C2;
+    const EM_GETLIMITTEXT: u32 = 0x00D5;
 
     fn send(hwnd: HWND, msg: u32, w: usize, l: isize) -> Option<usize> {
         let mut r = 0usize;
@@ -150,6 +156,10 @@ mod win {
             }
             let class = class_name(control).ok_or(ReplaceError::TargetUnavailable)?;
             let kind = control_kind(&class).ok_or(ReplaceError::Unsupported)?;
+            // 富文本控件可能丢格式；无法安全核验格式时只允许纯文本 Edit。
+            if kind != ControlKind::Edit {
+                return Err(ReplaceError::Unsupported);
+            }
             if let Some(err) = style_rejection(control_style(control)) {
                 return Err(err);
             }
@@ -206,6 +216,9 @@ mod win {
             }
             let class = class_name(control).ok_or(ReplaceError::TargetUnavailable)?;
             let kind = control_kind(&class).ok_or(ReplaceError::TargetMismatch)?;
+            if kind != ControlKind::Edit {
+                return Err(ReplaceError::Unsupported);
+            }
             if kind != target.kind || !class.eq_ignore_ascii_case(target.class.as_str()) {
                 return Err(ReplaceError::TargetMismatch);
             }
@@ -249,12 +262,24 @@ mod win {
         replacement: &[u16],
         own_pid: u32,
     ) -> Result<(), ReplaceError> {
-        if replacement.iter().any(|&u| u == 0) {
+        if replacement.contains(&0) {
             return Err(ReplaceError::InvalidCandidate);
         }
         let snapshot = read(&expect.identity, own_pid)?;
         verify_expected(expect, &snapshot)?;
+        let new_len = snapshot
+            .full_text
+            .len()
+            .saturating_sub(expect.selection.len())
+            .saturating_add(replacement.len());
+        if new_len > MAX_BODY_UNITS {
+            return Err(ReplaceError::TooLong);
+        }
         let control = expect.identity.control as HWND;
+        let limit = send(control, EM_GETLIMITTEXT, 0, 0).ok_or(ReplaceError::TargetUnavailable)?;
+        if limit != 0 && new_len > limit {
+            return Err(ReplaceError::TooLong);
+        }
         send(
             control,
             EM_SETSEL,
