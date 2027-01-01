@@ -2,8 +2,8 @@
 //!
 //! 服务商之间的差异只写在两张表里：[`Dialect`]（字段在哪、叫什么）和 [`PROVIDERS`]
 //! （接口地址、额外请求头、用哪套字段）。解析代码不按服务商分支。
-//! 目前所有服务商用同一套 [`OPENAI_COMPAT`]：思考字段两种名字都读、usage 在顶层，
-//! 和拆表前的行为一样。哪家以后要不同的字段，给它一套 Dialect 并在 PROVIDERS 里指过去。
+//! 大多数服务商用 [`OPENAI_COMPAT`]：思考字段两种名字都读、usage 在顶层。
+//! Kimi 用 [`KIMI`]：除了顶层 usage，单选结束块里还会带 `choices[0].usage`，只作为兜底。
 use super::{record_usage, Call, ChatEvent, Turn};
 use serde_json::Value;
 
@@ -26,6 +26,9 @@ pub struct Dialect {
     /// 请求里带 stream_options.include_usage，让服务在最后一块给用量；
     /// 服务回 400 且报错提到 stream_options 时去掉它重试一次
     pub stream_usage: bool,
+    /// 流式：有些服务（Kimi）在每个 choice 的结束块里也放 usage（JSON pointer，相对 choice）。
+    /// 只有 choices 恰有一项时才作为整轮用量的兜底；顶层 usage 优先，整轮只发一次 Usage
+    pub choice_usage: Option<&'static str>,
 }
 
 pub const OPENAI_COMPAT: Dialect = Dialect {
@@ -38,6 +41,21 @@ pub const OPENAI_COMPAT: Dialect = Dialect {
     error: "/error",
     error_message: "message",
     stream_usage: true,
+    choice_usage: None,
+};
+
+/// Kimi：顶层 usage 之外，单选结束块里还有 `choices[0].usage`
+pub const KIMI: Dialect = Dialect {
+    reasoning: &["reasoning_content", "reasoning"],
+    delta: "/choices/0/delta",
+    message: "/choices/0/message",
+    usage: "/usage",
+    prompt_tokens: "prompt_tokens",
+    completion_tokens: "completion_tokens",
+    error: "/error",
+    error_message: "message",
+    stream_usage: true,
+    choice_usage: Some("/usage"),
 };
 
 /// 一家服务商
@@ -77,7 +95,7 @@ pub const PROVIDERS: &[Provider] = &[
         name: "Kimi",
         base: "https://api.moonshot.cn/v1",
         headers: &[],
-        dialect: &OPENAI_COMPAT,
+        dialect: &KIMI,
     },
     Provider {
         name: "OpenRouter",
@@ -132,6 +150,20 @@ pub fn usage_event(v: &Value, d: &Dialect) -> Option<ChatEvent> {
     })
 }
 
+/// choices[0].usage（仅 choices 恰有一项）→ Usage 事件。
+/// 字段不全的对象不算完整用量，忽略；多选时不能拿首项的用量当整轮。
+fn choice_usage_event(v: &Value, d: &Dialect) -> Option<ChatEvent> {
+    let ptr = d.choice_usage?;
+    let choices = v.get("choices").and_then(Value::as_array)?;
+    if choices.len() != 1 {
+        return None;
+    }
+    let u = choices[0].pointer(ptr).filter(|u| u.is_object())?;
+    let prompt = u.get(d.prompt_tokens).and_then(Value::as_u64)?;
+    let completion = u.get(d.completion_tokens).and_then(Value::as_u64)?;
+    Some(ChatEvent::Usage { prompt, completion })
+}
+
 /// delta.tool_calls / message.tool_calls → ToolCall 事件
 pub fn push_tool_calls(v: &Value, out: &mut Vec<ChatEvent>) {
     for (i, c) in v
@@ -164,6 +196,10 @@ pub struct SseParser {
     buf: Vec<u8>,
     pub finished: bool,
     dialect: &'static Dialect,
+    /// 带 choice_usage 的方言（Kimi）先攒着整轮用量，流结束时只发一次
+    stream_usage: Option<(u64, u64)>,
+    /// 已经见过顶层 usage；之后不再用 choices[0].usage 覆盖或补充
+    top_usage_seen: bool,
 }
 
 impl Default for SseParser {
@@ -178,6 +214,8 @@ impl SseParser {
             buf: Vec::new(),
             finished: false,
             dialect,
+            stream_usage: None,
+            top_usage_seen: false,
         }
     }
 
@@ -193,14 +231,37 @@ impl SseParser {
         out
     }
 
-    /// 流结束时处理残留的最后一行（有的服务最后一行没有换行）
+    /// 流结束时处理残留的最后一行（有的服务最后一行没有换行），并补发攒着的用量
     pub fn flush(&mut self) -> Vec<ChatEvent> {
         let mut out = Vec::new();
         if !self.buf.is_empty() {
             let line = String::from_utf8_lossy(&std::mem::take(&mut self.buf)).to_string();
             self.handle_line(line.trim_end(), &mut out);
         }
+        self.flush_stream_usage(&mut out);
         out
+    }
+
+    /// 带 choice_usage 的方言只发一次 Usage；其他方言没有攒用量，什么都不做
+    fn flush_stream_usage(&mut self, out: &mut Vec<ChatEvent>) {
+        if let Some((prompt, completion)) = self.stream_usage.take() {
+            out.push(ChatEvent::Usage { prompt, completion });
+        }
+    }
+
+    /// 顶层 usage 优先；只有还没见过顶层 usage 时，才用单选的 choices[0].usage 兜底
+    fn record_stream_usage(&mut self, v: &Value, d: &Dialect, top: Option<ChatEvent>) {
+        if let Some(ChatEvent::Usage { prompt, completion }) = top {
+            self.stream_usage = Some((prompt, completion));
+            self.top_usage_seen = true;
+            return;
+        }
+        if self.top_usage_seen {
+            return;
+        }
+        if let Some(ChatEvent::Usage { prompt, completion }) = choice_usage_event(v, d) {
+            self.stream_usage = Some((prompt, completion));
+        }
     }
 
     fn handle_line(&mut self, line: &str, out: &mut Vec<ChatEvent>) {
@@ -214,6 +275,7 @@ impl SseParser {
         }
         if data == "[DONE]" {
             self.finished = true;
+            self.flush_stream_usage(out);
             return;
         }
         let Ok(v) = serde_json::from_str::<Value>(data) else {
@@ -247,7 +309,10 @@ impl SseParser {
             }
             push_tool_calls(delta, out);
         }
-        if let Some(u) = usage_event(&v, d) {
+        let top_usage = usage_event(&v, d);
+        if d.choice_usage.is_some() {
+            self.record_stream_usage(&v, d, top_usage);
+        } else if let Some(u) = top_usage {
             out.push(u);
         }
     }

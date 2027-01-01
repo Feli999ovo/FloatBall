@@ -3,8 +3,8 @@ use super::*;
 use std::path::Path;
 
 /// 照 pump 的做法喂一段流：按 size 切块，遇到错误就停，没错就在结尾 flush。返回 (期望格式的结果, 收到 [DONE] 没有)
-fn replay(raw: &[u8], size: usize) -> Value {
-    let mut p = SseParser::default();
+fn replay_with(raw: &[u8], size: usize, dialect: &'static Dialect) -> Value {
+    let mut p = SseParser::new(dialect);
     let mut b = TurnBuilder::default();
     let (mut content, mut reasoning) = (String::new(), String::new());
     let mut emit = |ev: ChatEvent| match ev {
@@ -57,6 +57,10 @@ fn replay(raw: &[u8], size: usize) -> Value {
     })
 }
 
+fn replay(raw: &[u8], size: usize) -> Value {
+    replay_with(raw, size, &OPENAI_COMPAT)
+}
+
 #[test]
 fn replays_recorded_streams() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/llm");
@@ -73,9 +77,17 @@ fn replays_recorded_streams() {
             &std::fs::read_to_string(sse.with_extension("expect.json")).unwrap(),
         )
         .unwrap();
+        let is_kimi = sse
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("kimi_"));
         // 网络包可能在任意位置断开：逐字节、7 字节（会切到汉字中间）、整段都要得到同样的结果
         for size in [1, 7, raw.len().max(1)] {
-            let got = replay(&raw, size);
+            let got = if is_kimi {
+                replay_with(&raw, size, &KIMI)
+            } else {
+                replay(&raw, size)
+            };
             assert_eq!(got, want, "{}（每块 {size} 字节）", sse.display());
         }
         n += 1;
@@ -121,5 +133,163 @@ fn non_streaming_usage_uses_the_same_table() {
     assert_eq!(
         usage_event(&serde_json::json!({"usage": null}), &OPENAI_COMPAT),
         None
+    );
+}
+
+fn kimi_events(raw: &str) -> Vec<ChatEvent> {
+    let mut p = SseParser::new(&KIMI);
+    let mut out = p.feed(raw.as_bytes());
+    out.extend(p.flush());
+    out
+}
+
+#[test]
+fn kimi_choice_usage_is_the_single_choice_fallback() {
+    let raw = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"好\"},\"finish_reason\":\"stop\",\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}]}\n",
+        "data: [DONE]\n"
+    );
+    assert_eq!(
+        kimi_events(raw),
+        vec![
+            ChatEvent::Delta { text: "好".into() },
+            ChatEvent::Usage {
+                prompt: 19,
+                completion: 13
+            },
+        ]
+    );
+}
+
+#[test]
+fn kimi_top_level_usage_wins_before_or_after_choice_usage() {
+    let choice = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\",\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}]}\n";
+    let top = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":14}}\n";
+    for raw in [
+        format!("{choice}{top}data: [DONE]\n"),
+        format!("{top}{choice}data: [DONE]\n"),
+    ] {
+        assert_eq!(
+            kimi_events(&raw),
+            vec![ChatEvent::Usage {
+                prompt: 20,
+                completion: 14
+            }],
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn kimi_null_and_incomplete_usage_are_ignored() {
+    let cases = [
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"usage\":null}],\"usage\":null}\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n",
+        "data: {\"choices\":[{\"index\":0,\"usage\":{\"prompt_tokens\":19}}]}\n",
+        "data: {\"choices\":[{\"index\":0,\"usage\":{}}]}\n",
+    ];
+    for raw in cases {
+        let got = kimi_events(&format!("{raw}data: [DONE]\n"));
+        assert!(got.is_empty(), "{raw}");
+    }
+    let null_top = concat!(
+        "data: {\"choices\":[{\"index\":0,\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}],\"usage\":null}\n",
+        "data: [DONE]\n"
+    );
+    assert_eq!(
+        kimi_events(null_top),
+        vec![ChatEvent::Usage {
+            prompt: 19,
+            completion: 13
+        }]
+    );
+}
+
+#[test]
+fn kimi_multiple_choices_do_not_use_first_choice_usage() {
+    let choices = "data: {\"choices\":[{\"index\":0,\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}},{\"index\":1,\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":7}}]}\n";
+    assert!(kimi_events(&format!("{choices}data: [DONE]\n")).is_empty());
+    let with_top = format!(
+        "{choices}data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":19,\"completion_tokens\":20}}}}\ndata: [DONE]\n"
+    );
+    assert_eq!(
+        kimi_events(&with_top),
+        vec![ChatEvent::Usage {
+            prompt: 19,
+            completion: 20
+        }]
+    );
+}
+
+#[test]
+fn kimi_duplicate_usage_and_same_tokens_are_recorded_once() {
+    let raw = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"},\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}]}\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}]}\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}\n",
+        "data: [DONE]\n"
+    );
+    let mut p = SseParser::new(&KIMI);
+    let mut events = p.feed(raw.as_bytes());
+    events.extend(p.flush());
+    let mut b = TurnBuilder::default();
+    let mut emitted = Vec::new();
+    for ev in events {
+        b.push(ev, &mut |e| emitted.push(e));
+    }
+    let turn = b.finish().unwrap();
+    assert_eq!((turn.prompt, turn.completion, turn.tokens), (19, 13, 32));
+    assert_eq!(
+        emitted
+            .iter()
+            .filter(|e| matches!(**e, ChatEvent::Usage { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn kimi_flushes_choice_usage_once_without_done() {
+    let raw = "data: {\"choices\":[{\"index\":0,\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}]}\n";
+    let mut p = SseParser::new(&KIMI);
+    assert!(p.feed(raw.as_bytes()).is_empty());
+    assert_eq!(
+        p.flush(),
+        vec![ChatEvent::Usage {
+            prompt: 3,
+            completion: 2
+        }]
+    );
+    assert!(p.flush().is_empty());
+}
+
+#[test]
+fn only_kimi_streaming_reads_choice_usage() {
+    let kimi = provider_for("https://api.moonshot.cn/v1/chat/completions");
+    assert!(kimi.dialect.choice_usage.is_some());
+    let openai = provider_for("https://api.openai.com/v1/chat/completions");
+    assert!(openai.dialect.choice_usage.is_none());
+    let raw = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":13}}]}\n",
+        "data: [DONE]\n"
+    );
+    let mut p = SseParser::default();
+    let mut evs = p.feed(raw.as_bytes());
+    evs.extend(p.flush());
+    assert!(evs.is_empty());
+    // 非流式还是只看顶层 usage，不因 Kimi 的流式兜底改变
+    let choice_only: Value = serde_json::from_str(
+        r#"{"choices":[{"index":0,"usage":{"prompt_tokens":19,"completion_tokens":13}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(usage_event(&choice_only, &KIMI), None);
+    let top = serde_json::json!({"usage": {"prompt_tokens": 19, "completion_tokens": 13}});
+    assert_eq!(
+        usage_event(&top, &KIMI),
+        Some(ChatEvent::Usage {
+            prompt: 19,
+            completion: 13
+        })
     );
 }
