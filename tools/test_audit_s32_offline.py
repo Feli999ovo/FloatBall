@@ -109,6 +109,7 @@ def main():
     assert "Initialize-S32UndoAlias $Only $Wallpaper $PSScriptRoot" in win_src
     assert "if ($script:S32UndoOnly -and $id.StartsWith('s32'))" in win_src
     assert "if ($script:S32UndoOnly) { Invoke-S32UndoAudit }" in win_src
+    assert "if ($script:S32UndoOnly) { $d2Only = $true }" in win_src
     print("ok audit_s32_offline")
 
 

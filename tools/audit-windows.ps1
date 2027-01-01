@@ -927,6 +927,7 @@ $script:starts = 0
 $env:FLOATBALL_LENS_PROBE = '1'
 # 专门调度补录时，旧前缀的动作和未加 Want 的旧截图也不执行；混录时旧行为原样保留。
 $d2Only = $Only -and -not ($Only.Split(',') | Where-Object { $_ -notin 's25', 's26', 's27', 's28', 's30' })
+if ($script:S32UndoOnly) { $d2Only = $true }
 try { if (-not $d2Only) {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
