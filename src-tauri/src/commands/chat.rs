@@ -102,7 +102,9 @@ pub fn chat(
             let model = cfg
                 .effective_model_for(&lead)
                 .ok_or_else(|| "还没有设置模型。右键小球 → 设置，添加一个模型。".to_string())?;
-            Some(agent::share_budget::validate_auto_share(&cfg, &catalog, model, req)?)
+            Some(agent::share_budget::validate_auto_share(
+                &cfg, &catalog, model, req,
+            )?)
         }
         None => None,
     };

@@ -114,7 +114,11 @@ fn incomplete_usage_keeps_partial_stats_but_marks_cost_incomplete() {
         (serde_json::json!({"usage": {"total_tokens": 9}}), 0, 0),
         (serde_json::json!({"usage": {"prompt_tokens": 3}}), 3, 0),
         (serde_json::json!({"usage": {"completion_tokens": 4}}), 0, 4),
-        (serde_json::json!({"usage": {"prompt_tokens": 3, "completion_tokens": null}}), 3, 0),
+        (
+            serde_json::json!({"usage": {"prompt_tokens": 3, "completion_tokens": null}}),
+            3,
+            0,
+        ),
         (serde_json::json!({"usage": {}}), 0, 0),
     ] {
         assert_eq!(

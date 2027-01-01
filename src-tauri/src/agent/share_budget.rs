@@ -35,7 +35,10 @@ pub(crate) fn take_auto_share(messages: &mut [Value]) -> Result<Option<AutoShare
     else {
         return Ok(None);
     };
-    let Some(parts) = messages[pos].get_mut("content").and_then(Value::as_array_mut) else {
+    let Some(parts) = messages[pos]
+        .get_mut("content")
+        .and_then(Value::as_array_mut)
+    else {
         return Ok(None);
     };
     let mut req: Option<AutoShareRequest> = None;
