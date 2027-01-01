@@ -369,25 +369,33 @@ ESC_REC = """async () => {
     const { M } = await import('./app/morph.js');
     const q = (s) => document.querySelector(s), orb = q('#orb'), bar = q('#bar'), glass = orb.querySelector('.glass'),
         cap = q('#bar .cap'), card = q('#card');
-    const rec = window.__escRec = { keyAt: null, samples: [], stopped: false, off: null };
-    const onKey = (e) => { if (e.key === 'Escape' && rec.keyAt === null) rec.keyAt = performance.now(); };
-    addEventListener('keydown', onKey, true);
-    rec.off = () => removeEventListener('keydown', onKey, true);
-    const sample = (now) => {
-        if (rec.stopped) return;
-        if (rec.keyAt !== null) {
-            const g = glass.getBoundingClientRect(), c = cap.getBoundingClientRect(), o = orb.getBoundingClientRect(), b = bar.getBoundingClientRect();
-            rec.samples.push({
-                dt: now - rec.keyAt, T: M.T, anim: !!M.anim, open: S.open,
-                glassOp: +getComputedStyle(glass).opacity, capOp: +getComputedStyle(cap).opacity,
-                glassW: g.width, glassH: g.height, capW: c.width, orbW: o.width, orbH: o.height, barW: b.width,
-                cardOp: +getComputedStyle(card).opacity, cardOn: document.body.classList.contains('card'),
-                collapsed: document.body.classList.contains('collapsed'),
-            });
-        }
+    const rec = window.__escRec = { keyAt: null, started: false, samples: [], stopped: false, off: null };
+    const onKeyCapture = (e) => { if (e.key === 'Escape' && rec.keyAt === null) rec.keyAt = performance.now(); };
+    const onKeyBubble = (e) => {
+        if (e.key !== 'Escape' || rec.keyAt === null || rec.started) return;
+        // 文档的 keydown 处理（collapse -> morphTo）已同步排好 morph 的 rAF；同一轮再排观察 rAF，
+        // 让每帧先跑 morph 的 tick/apply，再采样，T、样式与 rAF 帧时间属于同一帧。
+        rec.started = true;
         requestAnimationFrame(sample);
     };
-    requestAnimationFrame(sample);
+    addEventListener('keydown', onKeyCapture, true);
+    addEventListener('keydown', onKeyBubble, false);
+    rec.off = () => {
+        removeEventListener('keydown', onKeyCapture, true);
+        removeEventListener('keydown', onKeyBubble, false);
+    };
+    const sample = (now) => {
+        if (rec.stopped) return;
+        const g = glass.getBoundingClientRect(), c = cap.getBoundingClientRect(), o = orb.getBoundingClientRect(), b = bar.getBoundingClientRect();
+        rec.samples.push({
+            dt: now - rec.keyAt, T: M.T, anim: !!M.anim, open: S.open,
+            glassOp: +getComputedStyle(glass).opacity, capOp: +getComputedStyle(cap).opacity,
+            glassW: g.width, glassH: g.height, capW: c.width, orbW: o.width, orbH: o.height, barW: b.width,
+            cardOp: +getComputedStyle(card).opacity, cardOn: document.body.classList.contains('card'),
+            collapsed: document.body.classList.contains('collapsed'),
+        });
+        requestAnimationFrame(sample);
+    };
 }"""
 ESC_STOP = """() => {
     const rec = window.__escRec;
@@ -432,19 +440,29 @@ async def test_esc_collapse_from_keydown(morph_page, with_card):
     check(first is not None and 0 <= first["dt"] <= 120,
           f"[{mode}/{with_card}] 按下 Esc 后一两帧内开始倒放 {first and round(first['dt'])}ms")
     assert first is not None
+    # 每帧都在 morph tick/apply 之后采样：T 必须跟 rAF 帧时间（按原型 1.5 倍速）对得上，透明度也跟同一个 T 对得上。
+    for s in samples:
+        if not s["anim"] or s["T"] <= 0:
+            continue
+        want_T = max(0.0, min(900.0, 900.0 - 1.5 * s["dt"]))
+        xf = max(0.0, min(1.0, (s["T"] - 430.0) / 120.0))
+        check(abs(s["T"] - want_T) <= 18,
+              f"[{mode}/{with_card}] Esc 后 T 与帧时间匹配 dt={s['dt']:.1f} T={s['T']:.1f} 期望 {want_T:.1f}")
+        check(abs(s["glassOp"] - (1 - xf)) <= 0.03 and abs(s["capOp"] - xf) <= 0.03,
+              f"[{mode}/{with_card}] 透明度与 T 同一帧 dt={s['dt']:.1f} T={s['T']:.1f} 玻璃/胶囊 {s['glassOp']:.2f}/{s['capOp']:.2f} 期望 {1 - xf:.2f}/{xf:.2f}")
     end = next((s for s in samples if s["dt"] >= first["dt"] and not s["anim"] and s["T"] == 0), None)
     dur = round(end["dt"]) if end else None
     check(end is not None and dur is not None and 550 <= dur <= 700, f"[{mode}/{with_card}] Esc 起算 1.5 倍速倒放约 600ms 走完 {dur}ms")
     assert end is not None and dur is not None
-    near = lambda ms, lo, hi: next((s for s in sorted(samples, key=lambda s: abs(s["dt"] - ms)) if lo <= s["dt"] <= hi), None)
-    s300 = near(300, 275, 335)
-    check(s300 is not None, f"[{mode}/{with_card}] 录到 Esc+300ms 附近帧")
+    after = lambda ms, max_delay: next((s for s in samples if ms <= s["dt"] <= ms + max_delay), None)
+    s300 = after(300, 35)
+    check(s300 is not None, f"[{mode}/{with_card}] 录到 Esc+300ms 到点帧（不拿更早帧冒充）")
     assert s300 is not None
     asp300 = s300["glassW"] / s300["glassH"]
     check(s300["glassOp"] >= 0.5 and s300["capOp"] <= 0.5 and 112 <= s300["glassW"] <= 185 and 1.35 <= asp300 <= 2.5,
           f"[{mode}/{with_card}] Esc+300ms 仍是拉长的小胶囊（玻璃交叉淡入） {s300['glassW']:.1f}×{s300['glassH']:.1f} 宽高比 {asp300:.2f} 透明度 {s300['glassOp']:.2f}/{s300['capOp']:.2f}")
-    s450 = near(450, 415, 485)
-    check(s450 is not None, f"[{mode}/{with_card}] 录到 Esc+450ms 附近帧")
+    s450 = after(450, 35)
+    check(s450 is not None, f"[{mode}/{with_card}] 录到 Esc+450ms 到点帧")
     assert s450 is not None
     asp450 = s450["glassW"] / s450["glassH"]
     check(s450["glassOp"] >= 0.8 and s450["capOp"] <= 0.2 and s450["glassW"] <= 120 and s450["glassH"] >= 72 and asp450 <= 1.38,
@@ -454,8 +472,8 @@ async def test_esc_collapse_from_keydown(morph_page, with_card):
     if not with_card:
         check(not s450["cardOn"], f"[{mode}] 仅胶囊路径 Esc 不冒出卡片")
     done = [s for s in samples if s["dt"] >= end["dt"] and not s["anim"] and s["T"] == 0]
-    s650 = min(done, key=lambda s: abs(s["dt"] - 650), default=None)
-    check(s650 is not None and abs(s650["dt"] - 650) <= 70, f"[{mode}/{with_card}] 录到 Esc+650ms 附近成球帧")
+    s650 = next((s for s in done if 650 <= s["dt"] <= 720), None)
+    check(s650 is not None, f"[{mode}/{with_card}] 录到 Esc+650ms 附近成球帧")
     assert s650 is not None
     asp650 = s650["glassW"] / s650["glassH"]
     check(s650["glassOp"] >= 0.8 and 85 <= s650["glassW"] <= 118 and 0.78 <= asp650 <= 1.32,
