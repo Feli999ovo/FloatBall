@@ -10,9 +10,17 @@ use super::replace::{
 };
 
 #[cfg(any(windows, test))]
+const ES_UPPERCASE: isize = 0x0008;
+#[cfg(any(windows, test))]
+const ES_LOWERCASE: isize = 0x0010;
+#[cfg(any(windows, test))]
 const ES_PASSWORD: isize = 0x0020;
 #[cfg(any(windows, test))]
+const ES_OEMCONVERT: isize = 0x0400;
+#[cfg(any(windows, test))]
 const ES_READONLY: isize = 0x0800;
+#[cfg(any(windows, test))]
+const ES_NUMBER: isize = 0x2000;
 #[cfg(any(windows, test))]
 const WS_DISABLED: isize = 0x0800_0000;
 
@@ -36,6 +44,9 @@ pub(crate) fn style_rejection(style: isize) -> Option<ReplaceError> {
         Some(ReplaceError::ReadOnly)
     } else if style & WS_DISABLED != 0 {
         Some(ReplaceError::TargetUnavailable)
+    } else if style & (ES_NUMBER | ES_UPPERCASE | ES_LOWERCASE | ES_OEMCONVERT) != 0 {
+        // 数字/强制大小写/OEM 转换等样式可能改写实际写入内容，无法保证替换结果时不碰。
+        Some(ReplaceError::Unsupported)
     } else {
         None
     }
@@ -67,8 +78,9 @@ mod win {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW,
-        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SendMessageTimeoutW,
-        GUITHREADINFO, GWL_STYLE, SMTO_ABORTIFHUNG, WM_GETTEXT, WM_GETTEXTLENGTH,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowUnicode, IsWindowVisible,
+        SendMessageTimeoutW, GUITHREADINFO, GWL_STYLE, SMTO_ABORTIFHUNG, WM_GETTEXT,
+        WM_GETTEXTLENGTH,
     };
 
     const EM_SETSEL: u32 = 0x00B1;
@@ -156,8 +168,8 @@ mod win {
             }
             let class = class_name(control).ok_or(ReplaceError::TargetUnavailable)?;
             let kind = control_kind(&class).ok_or(ReplaceError::Unsupported)?;
-            // 富文本控件可能丢格式；无法安全核验格式时只允许纯文本 Edit。
-            if kind != ControlKind::Edit {
+            // 富文本可能丢格式、ANSI 控件可能转码；只允许 Unicode 普通 Edit。
+            if kind != ControlKind::Edit || IsWindowUnicode(control) == 0 {
                 return Err(ReplaceError::Unsupported);
             }
             if let Some(err) = style_rejection(control_style(control)) {
@@ -216,7 +228,7 @@ mod win {
             }
             let class = class_name(control).ok_or(ReplaceError::TargetUnavailable)?;
             let kind = control_kind(&class).ok_or(ReplaceError::TargetMismatch)?;
-            if kind != ControlKind::Edit {
+            if kind != ControlKind::Edit || IsWindowUnicode(control) == 0 {
                 return Err(ReplaceError::Unsupported);
             }
             if kind != target.kind || !class.eq_ignore_ascii_case(target.class.as_str()) {
@@ -289,7 +301,8 @@ mod win {
         .ok_or(ReplaceError::WriteFailed)?;
         let mut buf = replacement.to_vec();
         buf.push(0);
-        send(control, EM_REPLACESEL, 0, buf.as_ptr() as isize).ok_or(ReplaceError::WriteFailed)?;
+        // wParam=1 允许撤销，保留目标控件自己的原生撤销栈。
+        send(control, EM_REPLACESEL, 1, buf.as_ptr() as isize).ok_or(ReplaceError::WriteFailed)?;
         Ok(())
     }
 }
@@ -371,5 +384,26 @@ mod tests {
             Some(ReplaceError::TargetUnavailable)
         );
         assert_eq!(style_rejection(0), None);
+    }
+
+    #[test]
+    fn rejects_content_altering_edit_styles() {
+        assert_eq!(style_rejection(ES_NUMBER), Some(ReplaceError::Unsupported));
+        assert_eq!(
+            style_rejection(ES_UPPERCASE),
+            Some(ReplaceError::Unsupported)
+        );
+        assert_eq!(
+            style_rejection(ES_LOWERCASE),
+            Some(ReplaceError::Unsupported)
+        );
+        assert_eq!(
+            style_rejection(ES_OEMCONVERT),
+            Some(ReplaceError::Unsupported)
+        );
+        assert_eq!(
+            style_rejection(ES_NUMBER | ES_UPPERCASE),
+            Some(ReplaceError::Unsupported)
+        );
     }
 }

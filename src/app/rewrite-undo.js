@@ -240,7 +240,7 @@ function clickReplace(button, rewrite, candidate) {
   }
   if (button.disabled) return;
   button.disabled = true;
-  button.textContent = "正在替换…";
+  button.textContent = "正在替换";
   invoke("sel_replace", { requestId: rewrite.requestId, candidate })
     .then((res) => {
       const undoId = Number(res?.undoId ?? res?.undo_id);
@@ -282,7 +282,7 @@ function undoEntry(entry) {
   const button = entry.button;
   if (button) {
     button.disabled = true;
-    button.textContent = "正在撤销…";
+    button.textContent = "正在撤销";
   }
   invoke("sel_undo_replace", { undoId: entry.undoId })
     .then(() => {

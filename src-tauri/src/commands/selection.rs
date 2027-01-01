@@ -157,9 +157,7 @@ pub fn sel_replace(
     candidate: String,
 ) -> Result<SelReplaceReceipt, String> {
     main_only(&window)?;
-    selection::replace::stage_request_rewrite(request_id, &candidate)
-        .map_err(|e| e.message().to_string())?;
-    let receipt = selection::replace::commit_request_rewrite(request_id)
+    let receipt = selection::replace::replace_request_rewrite(request_id, &candidate)
         .map_err(|e| e.message().to_string())?;
     Ok(SelReplaceReceipt {
         undo_id: receipt.undo_id,

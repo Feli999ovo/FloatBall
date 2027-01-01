@@ -221,5 +221,24 @@ await tick(5);
 assert.equal(count("sel_undo_replace"), before + 1);
 assert.deepEqual(calls.at(-1), { cmd: "sel_undo_replace", args: { undoId: 101 } });
 
+// 等待回执时按钮只显示「正在替换」「正在撤销」（不带省略号）
+let resolveReplace;
+results.set("sel_replace", () => new Promise((resolve) => (resolveReplace = resolve)));
+const meta6 = new FakeElement("div");
+addRewriteAction(meta6, { supported: true, requestId: 12 }, "第四段改写");
+const button4 = meta6.children.find((c) => c.className === "rw-replace");
+button4.dispatch("click");
+assert.equal(button4.textContent, "正在替换");
+resolveReplace({ undo_id: 104, expires_in_ms: 60000 });
+await tick(5);
+assert.equal(button4.textContent, "已替换 · 撤销");
+let resolveUndo;
+results.set("sel_undo_replace", () => new Promise((resolve) => (resolveUndo = resolve)));
+undoBtn.dispatch("click");
+assert.equal(button4.textContent, "正在撤销");
+resolveUndo(null);
+await tick(5);
+assert.equal(button4.textContent, "替换原文");
+
 console.log("rewrite undo UI synthetic tests passed");
 process.exit(0);

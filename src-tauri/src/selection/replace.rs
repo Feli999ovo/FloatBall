@@ -26,8 +26,10 @@ pub(crate) const MAX_CANDIDATE_UNITS: usize = 40_000;
 const MAX_REQUESTS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) enum ControlKind {
     Edit,
+    #[cfg(any(windows, test))]
     RichEdit,
 }
 
@@ -129,8 +131,8 @@ impl ReplaceError {
             Self::SelectionChanged => "原文已变化，没法替换",
             Self::BodyChanged => "原文已变化，没法操作",
             #[cfg(any(windows, test))]
-            Self::WriteFailed => "写入失败，没有改动",
-            Self::PostVerifyFailed => "替换后校验失败",
+            Self::WriteFailed => "写入目标输入框超时或失败，请核对原文",
+            Self::PostVerifyFailed => "写入后核对不一致，请核对原文",
             Self::NothingToUndo => "没有可撤销的替换",
             Self::NotTop => "只能撤销最近一次替换",
             Self::TooLong => "替换内容太长，目标输入框放不下",
@@ -286,6 +288,7 @@ fn splice(full: &[u16], range: &Range<usize>, replacement: &[u16]) -> Vec<u16> {
 }
 
 struct PendingSelection {
+    #[cfg(test)]
     token_id: u64,
     identity: TargetIdentity,
     body_hash: u64,
@@ -384,6 +387,7 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         let token_id = self.next_id();
         let expires_at_ms = now_ms.saturating_add(SELECTION_TTL_MS);
         self.pending = Some(PendingSelection {
+            #[cfg(test)]
             token_id,
             identity: cap.identity,
             body_hash: hash_utf16(&cap.full_text),
@@ -427,6 +431,7 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         let id = self.next_id();
         let expires_at_ms = now_ms.saturating_add(SELECTION_TTL_MS);
         let request = PendingSelection {
+            #[cfg(test)]
             token_id: id,
             identity: pending.identity,
             body_hash: pending.body_hash,
@@ -487,6 +492,16 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
             return Err(ReplaceError::NotStaged);
         };
         self.commit_evidence(request, candidate, now_ms)
+    }
+
+    /// 一次点击在同一把锁内完成候选登记与提交，避免同一请求 ID 被另一候选串入。
+    pub(crate) fn replace_request(
+        &mut self,
+        request_id: u64,
+        candidate: &str,
+    ) -> Result<ReplaceReceipt, ReplaceError> {
+        self.stage_request(request_id, candidate)?;
+        self.commit_request(request_id)
     }
 
     /// 只登记候选改写文本，不写目标控件；必须等明确的用户点击再调用 `commit_replace`。
@@ -567,7 +582,10 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         }
         self.backend
             .replace_verified(&expect, &candidate, self.own_pid)?;
-        let post_snapshot = self.backend.read(&pending.identity, self.own_pid)?;
+        let post_snapshot = self
+            .backend
+            .read(&pending.identity, self.own_pid)
+            .map_err(|_| ReplaceError::PostVerifyFailed)?;
         let post_text = splice(&snapshot.full_text, &pending.range, &candidate);
         let inserted = pending.range.start..pending.range.start + candidate.len();
         let post_expect = ExpectedState {
@@ -634,7 +652,10 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         }
         self.backend
             .replace_verified(&expect, &entry.original, self.own_pid)?;
-        let post_snapshot = self.backend.read(&entry.target, self.own_pid)?;
+        let post_snapshot = self
+            .backend
+            .read(&entry.target, self.own_pid)
+            .map_err(|_| ReplaceError::PostVerifyFailed)?;
         let post_text = splice(&snapshot.full_text, &entry.range, &entry.original);
         let post_expect = ExpectedState {
             identity: entry.target,
@@ -706,7 +727,7 @@ pub(crate) fn clear_pending_selection() {
     }
 }
 
-/// 工具栏读到文字后调用：只把能完整核验的 Edit/RichEdit 选区登记为可替换证据。
+/// 工具栏读到文字后调用：只把能完整核验的经典 Edit 选区登记为可替换证据。
 pub(crate) fn capture_current_selection(expected_text: &str) {
     if let Ok(mut manager) = production().lock() {
         let _ = manager.capture_current(expected_text);
@@ -721,20 +742,15 @@ pub(crate) fn begin_rewrite(expected_text: &str) -> Result<RewriteHandle, Replac
         .begin_rewrite(expected_text)
 }
 
-/// 后续 IPC 接入：只登记某次改写请求的候选文本，不写目标。
-pub(crate) fn stage_request_rewrite(request_id: u64, candidate: &str) -> Result<(), ReplaceError> {
+/// 用户点「替换原文」后调用：同一把锁内登记候选并执行绑定请求的替换。
+pub(crate) fn replace_request_rewrite(
+    request_id: u64,
+    candidate: &str,
+) -> Result<ReplaceReceipt, ReplaceError> {
     production()
         .lock()
         .map_err(|_| ReplaceError::Internal)?
-        .stage_request(request_id, candidate)
-}
-
-/// 后续 IPC 接入：明确用户点击后执行绑定请求的替换。
-pub(crate) fn commit_request_rewrite(request_id: u64) -> Result<ReplaceReceipt, ReplaceError> {
-    production()
-        .lock()
-        .map_err(|_| ReplaceError::Internal)?
-        .commit_request(request_id)
+        .replace_request(request_id, candidate)
 }
 
 /// 后续 IPC 接入：悬停暂停时把栈顶撤销窗口对齐到从现在起 remaining_ms 毫秒。
@@ -1195,6 +1211,28 @@ mod tests {
         assert_eq!(state.lock().unwrap().full_text, encode_utf16("hi world"));
         assert!(m.undo(receipt.undo_id).is_ok());
         assert_eq!(state.lock().unwrap().full_text, encode_utf16("hello world"));
+    }
+
+    #[test]
+    fn replace_request_stages_and_commits_in_one_call() {
+        let (mut m, state, _now) = manager("hello world", 0..5);
+        let _token = m.capture_current("hello").unwrap();
+        let handle = m.begin_rewrite("hello").unwrap();
+        let receipt = m.replace_request(handle.id, "hi").unwrap();
+        assert_eq!(state.lock().unwrap().full_text, encode_utf16("hi world"));
+        assert!(m.undo(receipt.undo_id).is_ok());
+        assert_eq!(
+            m.replace_request(handle.id, "again"),
+            Err(ReplaceError::NoSelection)
+        );
+    }
+
+    #[test]
+    fn write_failures_tell_user_to_check_original() {
+        for e in [ReplaceError::WriteFailed, ReplaceError::PostVerifyFailed] {
+            assert!(e.message().contains("核对原文"));
+            assert!(!e.message().contains("没有改动"));
+        }
     }
 
     #[test]
