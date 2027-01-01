@@ -502,6 +502,10 @@ pub fn run() {
             app.on_menu_event(|app, ev| on_menu(app, ev.id().as_ref()));
 
             if let Some(w) = app.get_webview_window("main") {
+                // Windows：窗口在 setup 时已建好（首次显示前 hwnd 就可用），先挂主窗消息过滤，
+                // 再进入定位/首次显示或舞台准备，避免首次显示路径先触发系统重绘。
+                #[cfg(windows)]
+                install_main_window_filter(&w);
                 let initial = initial_position(&w, cfg.position, cfg.orb_size);
                 if !initial.is_some_and(|(p, s)| stage::prepare(&w, cfg.orb_size, p, s)) {
                     if let Some((p, _)) = initial {
@@ -515,8 +519,6 @@ pub fn run() {
                 // Windows：拖文件到小球上要自己挂 OLE 拖放（见 filedrop.rs）
                 #[cfg(windows)]
                 filedrop::watch(&w);
-                #[cfg(windows)]
-                install_main_window_filter(&w);
             }
             cursor::spawn(handle.clone());
             commands::window::prewarm_skills_window(&handle);
