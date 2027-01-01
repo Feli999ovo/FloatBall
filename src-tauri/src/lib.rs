@@ -101,6 +101,8 @@ macro_rules! floatball_commands {
             commands::mcp::save_mcp_server,
             commands::mcp::delete_mcp_server,
             commands::mcp::test_mcp_server,
+            commands::wipe::wipe_prepare,
+            commands::wipe::wipe_all_data,
             commands::window::cursor_watch,
             stage::stage_host,
             stage::stage_hit,
@@ -131,6 +133,7 @@ mod stage;
 mod store;
 mod stt;
 mod update;
+mod wipe;
 
 use catalog::Catalog;
 use commands::capture::*;
@@ -190,6 +193,8 @@ pub struct AppState {
     mcp: Arc<mcp::Manager>,
     /// 由 cursor 采样线程消费的拖动和悬停输入
     orb_drag: Arc<orb_drag::OrbDrag>,
+    /// 清除数据的二次确认口令和重试状态
+    wipe_gate: Mutex<wipe::Gate>,
 }
 
 impl AppState {
@@ -474,6 +479,7 @@ pub fn run() {
                 dropped: Mutex::new(vec![]),
                 mcp,
                 orb_drag: Arc::default(),
+                wipe_gate: Mutex::new(wipe::Gate::default()),
             });
             #[cfg(windows)]
             capture::watch_foreground();
@@ -484,7 +490,7 @@ pub fn run() {
             spawn_routines(handle.clone());
             app.manage(update::Updates::default());
             update::spawn(handle.clone(), |app| {
-                app.state::<AppState>().cfg.lock().unwrap().update_check
+                !wipe::is_wiping() && app.state::<AppState>().cfg.lock().unwrap().update_check
             });
 
             // 托盘 / 菜单栏图标

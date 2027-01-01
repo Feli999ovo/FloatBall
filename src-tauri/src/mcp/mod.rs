@@ -135,6 +135,8 @@ struct Inner {
     slots: Vec<Slot>,
     next_gen: u64,
     closing: bool,
+    connects: Vec<JoinHandle<()>>,
+    test_cts: Vec<CancellationToken>,
 }
 
 pub struct Manager {
@@ -271,16 +273,35 @@ impl Manager {
             live.ct.cancel();
         }
         for (name, gen) in connect {
-            let m = self.clone();
-            tokio::spawn(async move { m.connect(&name, gen).await });
+            self.spawn_connect_now(&name, gen);
         }
         self.changed();
+    }
+
+    fn track_connect(&self, handle: JoinHandle<()>) {
+        let mut g = self.inner.lock().unwrap();
+        g.connects.retain(|h| !h.is_finished());
+        if g.closing {
+            handle.abort();
+        } else {
+            g.connects.push(handle);
+        }
+    }
+
+    fn spawn_connect_now(self: &Arc<Self>, name: &str, gen: u64) {
+        let m = self.clone();
+        let name = name.to_string();
+        let handle = tokio::spawn(async move { m.connect(&name, gen).await });
+        self.track_connect(handle);
     }
 
     /// 重新连一个服务器，重连次数清零（点了「测试连接」且成功后）
     pub fn reconnect(self: &Arc<Self>, name: &str) {
         let gen = {
             let mut g = self.inner.lock().unwrap();
+            if g.closing {
+                return;
+            }
             g.next_gen += 1;
             let gen = g.next_gen;
             let Some(s) = g
@@ -300,9 +321,7 @@ impl Manager {
             }
             gen
         };
-        let m = self.clone();
-        let name = name.to_string();
-        tokio::spawn(async move { m.connect(&name, gen).await });
+        self.spawn_connect_now(name, gen);
         self.changed();
     }
 
@@ -399,10 +418,11 @@ impl Manager {
     fn spawn_connect(self: &Arc<Self>, name: &str, gen: u64, wait: Duration) {
         let m = self.clone();
         let name = name.to_string();
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             tokio::time::sleep(wait).await;
             m.connect(&name, gen).await
         });
+        self.track_connect(handle);
     }
 
     fn slot_cfg(&self, name: &str, gen: u64) -> Option<McpServer> {
@@ -559,6 +579,13 @@ impl Manager {
             gen: 0,
         };
         let ct = CancellationToken::new();
+        {
+            let mut g = self.inner.lock().unwrap();
+            if g.closing {
+                return Err("正在清除全部数据和密钥".into());
+            }
+            g.test_cts.push(ct.clone());
+        }
         let r = tokio::time::timeout(self.timeouts.connect, async {
             let svc = open(cfg, hook, ct.clone()).await?;
             let tools = list(cfg, svc.peer()).await;
@@ -567,6 +594,11 @@ impl Manager {
         })
         .await;
         ct.cancel();
+        self.inner
+            .lock()
+            .unwrap()
+            .test_cts
+            .retain(|c| !c.is_cancelled());
         match r {
             Ok(r) => r.map(|t| t.len()),
             Err(_) => Err(format!(
@@ -576,21 +608,34 @@ impl Manager {
         }
     }
 
-    /// 程序退出：断开所有连接，结束子进程（最多等 within）
+    /// 程序退出或清除数据：断开所有连接，取消正在握手/测试的连接，结束子进程（最多等 within）
     pub async fn shutdown(&self, within: Duration) {
-        let lives: Vec<Live> = {
+        let (lives, connects, tests): (Vec<Live>, Vec<JoinHandle<()>>, Vec<CancellationToken>) = {
             let mut g = self.inner.lock().unwrap();
             g.closing = true;
             for s in g.slots.iter_mut() {
                 s.tools.clear();
                 s.state = "off";
             }
-            g.slots.iter_mut().filter_map(|s| s.live.take()).collect()
+            let lives = g.slots.iter_mut().filter_map(|s| s.live.take()).collect();
+            let connects = std::mem::take(&mut g.connects);
+            let tests = std::mem::take(&mut g.test_cts);
+            (lives, connects, tests)
         };
         for l in &lives {
             l.ct.cancel();
         }
-        let all = futures_util::future::join_all(lives.into_iter().map(|l| l.watcher));
+        for ct in &tests {
+            ct.cancel();
+        }
+        for handle in &connects {
+            handle.abort();
+        }
+        let watchers = futures_util::future::join_all(lives.into_iter().map(|l| l.watcher));
+        let tasks = futures_util::future::join_all(connects);
+        let all = async {
+            let _ = futures_util::future::join(watchers, tasks).await;
+        };
         let _ = tokio::time::timeout(within, all).await;
     }
 }

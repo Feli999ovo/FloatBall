@@ -1,7 +1,7 @@
 use crate::*;
 
 /// 更新和诊断包只在设置窗口里用：别的窗口（小球、菜单、划词条）调用时拒绝
-fn settings_only(window: &WebviewWindow) -> Result<(), String> {
+pub(crate) fn settings_only(window: &WebviewWindow) -> Result<(), String> {
     if window.label() == "settings" {
         Ok(())
     } else {

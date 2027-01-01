@@ -66,6 +66,22 @@ export async function renderGeneral() {
 
 export function initGeneral() {
   info = null;
+  let wipeToken = null;
+  let wipeBusy = false;
+  const wipeStatus = (text, bad) => {
+    const el = $("wipeRes");
+    el.textContent = text;
+    el.classList.toggle("bad", !!bad);
+  };
+  const resetWipe = () => {
+    wipeToken = null;
+    wipeBusy = false;
+    $("wipeConfirm").hidden = true;
+    $("wipeGo").disabled = false;
+    $("wipeConfirmGo").disabled = false;
+    $("wipeCancel").disabled = false;
+  };
+  resetWipe();
   T.event.listen("update", (e) => renderUpdate(e.payload));
   $("updAuto").addEventListener("click", async () => {
     const on = !sw("updAuto");
@@ -117,6 +133,55 @@ export function initGeneral() {
       toast(`导出失败：${e}`);
     } finally {
       b.disabled = false;
+    }
+  });
+  $("wipeGo").addEventListener("click", async () => {
+    if (wipeBusy) return;
+    wipeBusy = true;
+    $("wipeGo").disabled = true;
+    try {
+      const challenge = await invoke("wipe_prepare");
+      wipeToken = challenge.token;
+      $("wipeConfirm").hidden = false;
+      wipeStatus("请再确认一次", false);
+      $("wipeConfirmGo").focus({ preventScroll: true });
+    } catch (e) {
+      wipeStatus(String(e), true);
+      wipeToken = null;
+      $("wipeConfirm").hidden = true;
+    } finally {
+      wipeBusy = false;
+      $("wipeGo").disabled = false;
+    }
+  });
+  $("wipeCancel").addEventListener("click", () => {
+    resetWipe();
+    wipeStatus("已取消", false);
+  });
+  $("wipeConfirmGo").addEventListener("click", async () => {
+    if (wipeBusy || !wipeToken) return;
+    wipeBusy = true;
+    const token = wipeToken;
+    wipeToken = null;
+    $("wipeConfirmGo").disabled = true;
+    $("wipeCancel").disabled = true;
+    $("wipeGo").disabled = true;
+    wipeStatus("正在清除，完成后应用会退出", false);
+    try {
+      const report = await invoke("wipe_all_data", { token });
+      const residual = (report.residual || []).join("；");
+      if (report.complete) {
+        $("wipeConfirm").hidden = true;
+        const text = residual ? `已清除，应用将退出。残留：${residual}` : "已清除，应用将退出";
+        wipeStatus(text, false);
+      } else {
+        const failures = (report.failures || []).concat(report.residual || []).join("；");
+        wipeStatus(`清除未完成：${failures || "请重试"}`, true);
+        resetWipe();
+      }
+    } catch (e) {
+      wipeStatus(String(e), true);
+      resetWipe();
     }
   });
 }

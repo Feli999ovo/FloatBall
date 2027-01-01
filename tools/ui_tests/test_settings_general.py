@@ -142,3 +142,54 @@ async def test_trash_size_and_open_folder(b, base_url):
         check(not errs, f"没有脚本错误 {errs}")
     finally:
         await ctx.close()
+
+
+async def test_wipe_all_data_requires_second_confirmation(b, base_url):
+    ctx, sp, errs = await open_general(b, base_url)
+    try:
+        check(await sp.inner_text("#wipeT") == "清除所有数据和密钥", "通用页有清除所有数据和密钥")
+        section = await sp.inner_text("section[aria-labelledby=wipeT]")
+        check("卸载前" in section and "系统回收站" in section and ".floatball/handoff.md" in section, "说明卸载前点、系统回收站和外部交接边界")
+        check("…" not in section, "新界面文案不带省略号")
+        check("x-pri" not in (await sp.get_attribute("#wipeGo", "class") or ""), "清除按钮不用高亮橙色样式")
+        check(await sp.inner_text("#wipeGo") == "清除所有数据和密钥", "有清除按钮")
+        check(not await sp.is_visible("#wipeConfirm"), "第一次点击前不显示二次确认")
+        await sp.click("#wipeGo"); await sp.wait_for_timeout(150)
+        m = await sp.evaluate("__mock")
+        check(m.get("wipePrepares") == 1 and m.get("wipes") is None, "第一次点击只拿确认口令，不执行清除")
+        check(await sp.is_visible("#wipeConfirm"), "第一次点击后出现二次确认")
+        await sp.click("#wipeCancel"); await sp.wait_for_timeout(100)
+        check(not await sp.is_visible("#wipeConfirm") and (await sp.evaluate("__mock.wipes")) is None, "取消不执行清除")
+        await sp.click("#wipeGo"); await sp.wait_for_timeout(150)
+        await sp.click("#wipeConfirmGo"); await sp.wait_for_timeout(200)
+        m = await sp.evaluate("__mock")
+        check(m.get("wipePrepares") == 2 and m.get("wipes") == 1, "二次确认后才调用清除")
+        check("已清除" in await sp.inner_text("#wipeRes"), "成功时提示应用将退出")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()
+
+
+async def test_wipe_failure_can_retry_and_reports_residual(b, base_url):
+    ctx, sp, errs = await open_general(
+        b,
+        base_url,
+        "window.__mock.wipeReport = { complete: false, deleted: 0, trashed: 0, residual: ['界面缓存'], failures: ['系统凭据中的 API Key 未能全部删除'] };",
+    )
+    try:
+        await sp.click("#wipeGo"); await sp.wait_for_timeout(150)
+        await sp.click("#wipeConfirmGo"); await sp.wait_for_timeout(200)
+        res = await sp.inner_text("#wipeRes")
+        check("清除未完成" in res and "API Key" in res and "bad" in (await sp.get_attribute("#wipeRes", "class") or ""), f"失败时说明原因 {res!r}")
+        check(await sp.is_visible("#wipeGo") and not await sp.is_disabled("#wipeGo"), "失败后可以重试")
+        check(not await sp.is_visible("#wipeConfirm"), "失败后收起二次确认")
+        await sp.evaluate("__mock.wipeReport = { complete: true, deleted: 3, trashed: 1, residual: ['界面缓存'], failures: [] }")
+        await sp.click("#wipeGo"); await sp.wait_for_timeout(150)
+        await sp.click("#wipeConfirmGo"); await sp.wait_for_timeout(200)
+        m = await sp.evaluate("__mock")
+        check(m.get("wipePrepares") == 2 and m.get("wipes") == 2, "重试重新走两步确认")
+        res = await sp.inner_text("#wipeRes")
+        check("已清除" in res and "残留" in res and "界面缓存" in res, f"成功时诚实提示缓存残留 {res!r}")
+        check(not errs, f"没有脚本错误 {errs}")
+    finally:
+        await ctx.close()

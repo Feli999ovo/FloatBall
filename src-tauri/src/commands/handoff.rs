@@ -35,6 +35,9 @@ pub fn handoff_go(
     save: bool,
     custom: String,
 ) -> Result<(String, String), String> {
+    if crate::wipe::is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
+    }
     let d = PathBuf::from(dir.trim());
     if !d.is_dir() {
         return Err("项目文件夹不存在".into());

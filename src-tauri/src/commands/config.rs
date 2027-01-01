@@ -177,6 +177,9 @@ pub fn model_caps(
 
 /// 联网时更新模型资料：用户在设置里打开了才更新，每天最多一次，失败就继续用旧的
 pub(crate) fn refresh_catalog(app: &AppHandle, force: bool) {
+    if crate::wipe::is_wiping() {
+        return;
+    }
     let st = app.state::<AppState>();
     if !st.cfg.lock().unwrap().catalog_auto {
         return;
@@ -438,6 +441,9 @@ pub fn save_skill(
     state: State<'_, AppState>,
     skill: config::Skill,
 ) -> Result<String, String> {
+    if crate::wipe::is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
+    }
     let mut cfg = state.cfg.lock().unwrap();
     let mut next = cfg.clone();
     let id = next.save_skill(skill)?;
@@ -453,6 +459,9 @@ pub fn save_skill(
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn delete_skill(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    if crate::wipe::is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
+    }
     let mut cfg = state.cfg.lock().unwrap();
     let mut next = cfg.clone();
     next.remove_skill(&id);
@@ -500,6 +509,9 @@ pub fn skill_file_put(
     name: String,
     data: String,
 ) -> Result<config::SkillFile, String> {
+    if crate::wipe::is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
+    }
     use base64::Engine;
     let name: String = name
         .rsplit(['/', '\\'])
@@ -523,6 +535,9 @@ pub fn skill_file_put(
     let key = format!("{dir}/{name}");
     if !config::skill_file_key_ok(&key) {
         return Err("文件名不能用".into());
+    }
+    if crate::wipe::is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
     }
     let folder = skill_files_dir(&state.data_dir).join(&dir);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
@@ -566,6 +581,9 @@ fn skill_file_keys(cfg: &Config) -> std::collections::HashSet<String> {
 
 /// 清掉没有技能用到、而且放了超过一小时的附带文件（一小时内的可能是还没保存的草稿）
 fn sweep_skill_files(data_dir: &std::path::Path, keep: &std::collections::HashSet<String>) {
+    if crate::wipe::is_wiping() {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(skill_files_dir(data_dir)) else {
         return;
     };

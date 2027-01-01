@@ -91,6 +91,7 @@ floatball/
 - 设置：Mac `~/Library/Application Support/com.floatball.desktop/config.json`，Windows `安装目录\data\config.json`
 - 历史：同目录下的 `history.db`
 - Windows 上界面（WebView2）的缓存也在 `安装目录\data` 里。这是 `src-tauri/tauri.windows.conf.json` 里的 `appDirectoriesOverride` 决定的；开发时（`npm run dev`）对应 `src-tauri\target\debug\data`。
+- 应用内清除：设置 → 通用「清除所有数据和密钥」由 `src-tauri/src/wipe.rs` 和 `commands/wipe.rs` 实现；设置窗口先拿一次性确认口令再执行，停写后只删白名单里的自有文件和系统凭据，成功后退出应用（不立即重启）。应用内回收站和改动备份会移到系统回收站，移不走就保留并报失败；缓存被占用时在结果里报告残留。用户原文件、项目内 `.floatball/handoff.md`、下载目录诊断包、开机启动和系统权限不动。
 - Windows 的卸载：卸载界面勾选「删除应用程序数据」时（静默卸载用 `uninstall.exe /S /CLEAN`），`src-tauri/windows/hooks.nsh` 会删掉 `data`、凭据管理器里的 API Key 和 MCP 密钥（按 `data\mcp-secrets.txt` 清单）；不勾选、升级和重装时都不删。`tools/check-windows-install.ps1` 会真装、重装、卸载一遍来检查，云端每次构建都跑；它会删数据，所以在已经装了悬浮球的电脑上会直接拒绝运行。
 
 ---

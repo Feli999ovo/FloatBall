@@ -64,9 +64,17 @@ pub fn load<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn save<R: Runtime>(app: &AppHandle<R>, hide: Option<Hide>) {
+    if crate::wipe::is_wiping() {
+        return;
+    }
     if let Err(e) = fs::write(path(app), serde_json::to_vec(&hide).unwrap()) {
         log::warn!("无法保存小球隐藏期限：{e}");
     }
+}
+
+/// 清除数据前停掉内存里的隐藏状态，不再写 ball-hide.json
+pub fn reset_for_wipe() {
+    *HIDDEN.lock().unwrap() = None;
 }
 
 pub fn clear<R: Runtime>(app: &AppHandle<R>) -> bool {

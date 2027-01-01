@@ -14,11 +14,19 @@ pub(super) fn get(user: &str) -> Option<String> {
 
 /// 写一条；value 为空表示删除（本来就没有也算成功）
 pub(super) fn set(user: &str, value: &str) -> Result<(), String> {
+    if crate::wipe::is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
+    }
     if value.is_empty() {
         imp::delete(user)
     } else {
         imp::set(user, value)
     }
+}
+
+/// 删除一条，只给清除数据用（不受上面的停写保护）
+pub(super) fn delete(user: &str) -> Result<(), String> {
+    imp::delete(user)
 }
 
 #[cfg(not(test))]

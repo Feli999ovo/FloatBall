@@ -23,6 +23,9 @@ pub fn save_mcp_server(
     server: McpServer,
     old: Option<String>,
 ) -> Result<(), String> {
+    if crate::wipe::is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
+    }
     let mut next = state.cfg.lock().unwrap().clone();
     let before = next
         .mcp
@@ -53,6 +56,9 @@ pub fn delete_mcp_server(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<(), String> {
+    if crate::wipe::is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
+    }
     let mut next = state.cfg.lock().unwrap().clone();
     let gone = next.remove_mcp(&name);
     commit(&app, &state, next)?;
@@ -69,6 +75,9 @@ pub async fn test_mcp_server(
     server: McpServer,
     old: Option<String>,
 ) -> Result<String, String> {
+    if crate::wipe::is_wiping() {
+        return Err("正在清除全部数据和密钥".into());
+    }
     let mut s = server.normalized()?;
     s.reject_refs()?;
     let saved = {

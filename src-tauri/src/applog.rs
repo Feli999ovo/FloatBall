@@ -12,6 +12,9 @@ struct FileLog;
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
 pub fn line(level: &str, msg: &str) {
+    if crate::wipe::is_wiping() {
+        return;
+    }
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -37,6 +40,12 @@ impl log::Log for FileLog {
         line(r.level().as_str(), &r.args().to_string());
     }
     fn flush(&self) {}
+}
+
+pub fn close() {
+    if let Ok(mut g) = FILE.lock() {
+        *g = None;
+    }
 }
 
 pub fn init(dir: &Path) {

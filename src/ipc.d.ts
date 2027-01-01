@@ -201,6 +201,8 @@ export const commands = {
 	 *  已保存的同名服务器连接出错时，测试成功后让它重连
 	 */
 	testMcpServer: (server: McpServer_Deserialize, old: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("test_mcp_server", { server, old }, options),
+	wipePrepare: (options?: InvokeOptions) => __TAURI_INVOKE<WipeChallenge>("wipe_prepare", undefined, options),
+	wipeAllData: (token: string, options?: InvokeOptions) => __TAURI_INVOKE<WipeReport>("wipe_all_data", { token }, options),
 	/**  小球眼睛跟随全局光标：on = 收起且没在拖动（这时才读光标），sleeping = 睡着了（只需要知道动没动，读得更慢） */
 	cursorWatch: (on: boolean, sleeping: boolean, autoSleep: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("cursor_watch", { on, sleeping, autoSleep }, options),
 	stageHost: (generation: number | null, center: [number, number] | null, options?: InvokeOptions) => __TAURI_INVOKE<Host | null>("stage_host", { generation, center }, options),
@@ -1105,4 +1107,17 @@ export type Voice_Serialize = {
 export type WindowKey = {
 	id: number,
 	pid: number,
+};
+
+export type WipeChallenge = {
+	token: string,
+	expires_in: number,
+};
+
+export type WipeReport = {
+	complete: boolean,
+	deleted: number,
+	trashed: number,
+	residual: string[],
+	failures: string[],
 };
