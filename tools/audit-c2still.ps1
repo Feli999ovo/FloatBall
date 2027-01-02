@@ -75,28 +75,126 @@ function C2StillPosition($probe) {
   return $pos
 }
 
+function C2StartTicks([int]$id) {
+  $p = Get-Process -Id $id -ErrorAction Stop
+  return [long]$p.StartTime.ToUniversalTime().Ticks
+}
+
+function C2ProcKind([int]$id, [bool]$required) {
+  if ($id -eq $script:appPid) { return 'floatball' }
+  $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
+  $cmd = if ($proc) { $proc.CommandLine } else { $null }
+  if (-not $cmd) {
+    if ($required) { throw "无法核实分项类别 pid=$id" }
+    return 'unknown'
+  }
+  if ($cmd -match '--type=([\w-]+)') { return $Matches[1] }
+  return 'webview-main'
+}
+
 function C2ProcSnapshot([int]$root) {
-  # TreePids 返回单个 List[int]；先接住再展开排序，避免 @(... | Sort-Object) 把整张 List 当成一个嵌套元素。
-  $tree = TreePids $root
-  $ids = @($tree | Sort-Object -Unique)
-  if ($ids.Count -eq 0 -or -not ($ids -contains $root)) { throw "进程树缺少根进程 root=$root" }
-  foreach ($id in $ids) {
-    if ($id -isnot [int] -or $id -le 0) { throw "进程树ID格式异常：$id" }
+  # 本轮 owned tree：以 (pid, startticks) 为身份，逐代只收 parent 已核验且 child 不早于 parent/root 的进程。
+  # 复用 root PID 的旧进程（及其后代）只记 id/ticks/kind 到 Excluded，不计入、不终止。
+  if ($root -le 0) { throw "进程树根非法 root=$root" }
+  $rootTicks = C2StartTicks $root
+  $table = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId)
+  $children = @{}
+  foreach ($row in $table) {
+    $cpid = [int]$row.ProcessId
+    $ppid = if ($null -ne $row.ParentProcessId) { [int]$row.ParentProcessId } else { 0 }
+    if (-not $children.ContainsKey($ppid)) { $children[$ppid] = New-Object 'System.Collections.Generic.List[int]' }
+    $children[$ppid].Add($cpid)
   }
-  $parts = @()
-  foreach ($id in $ids) {
-    $p = Get-Process -Id $id -ErrorAction Stop
-    $key = "$id@$($p.StartTime.ToUniversalTime().Ticks)"
-    if ($id -eq $script:appPid) {
-      $kind = 'floatball'
-    } else {
-      $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine
-      if (-not $cmd) { throw "无法核实分项类别 pid=$id" }
-      $kind = if ($cmd -match '--type=([\w-]+)') { $Matches[1] } else { 'webview-main' }
+  $owned = @{}
+  $seen = @{}
+  $excluded = New-Object 'System.Collections.Generic.List[object]'
+  $owned[$root] = [pscustomobject]@{ pid = $root; start_ticks = $rootTicks; kind = 'floatball' }
+  $frontier = New-Object 'System.Collections.Generic.List[object]'
+  $frontier.Add(@{ pid = $root; ticks = $rootTicks })
+  while ($frontier.Count -gt 0) {
+    $next = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($parent in $frontier) {
+      $ppid = [int]$parent.pid
+      if (-not $children.ContainsKey($ppid)) { continue }
+      foreach ($cpid in $children[$ppid]) {
+        if ($owned.ContainsKey($cpid) -or $seen.ContainsKey($cpid)) { continue }
+        $seen[$cpid] = $true
+        $cticks = C2StartTicks $cpid
+        if ($cticks -lt $rootTicks -or $cticks -lt [long]$parent.ticks) {
+          $ekind = C2ProcKind $cpid $false
+          $excluded.Add([pscustomobject]@{ pid = $cpid; start_ticks = $cticks; kind = $ekind })
+          continue
+        }
+        $kind = C2ProcKind $cpid $true
+        $owned[$cpid] = [pscustomobject]@{ pid = $cpid; start_ticks = $cticks; kind = $kind }
+        $next.Add(@{ pid = $cpid; ticks = $cticks })
+      }
     }
-    $parts += "${key}:${kind}"
+    $frontier = $next
   }
-  return [pscustomobject]@{ Root = $root; Ids = $ids; Pids = ($ids -join ','); Tree = ($parts -join ',') }
+  $members = @($owned.Values | Sort-Object { [int]$_.pid })
+  $excludedSorted = @($excluded | Sort-Object { [int]$_.pid })
+  $pids = @($members | ForEach-Object { [int]$_.pid })
+  $parts = @($members | ForEach-Object { "$($_.pid)@$($_.start_ticks):$($_.kind)" })
+  return [pscustomobject]@{
+    Root = $root
+    RootTicks = $rootTicks
+    Members = $members
+    Ids = $pids
+    Pids = ($pids -join ',')
+    Tree = ($parts -join ',')
+    Excluded = $excludedSorted
+    ExcludedCount = $excludedSorted.Count
+  }
+}
+
+function C2ReadCpuMs([int]$id, [long]$ticks) {
+  $p = Get-Process -Id $id -ErrorAction Stop
+  if ([long]$p.StartTime.ToUniversalTime().Ticks -ne $ticks) { throw "进程身份变化 pid=$id" }
+  return [double]$p.TotalProcessorTime.TotalMilliseconds
+}
+
+function C2CpuPhase([string]$name, [int]$ms, [scriptblock]$act, $owned) {
+  # 复用同 10 秒算法，但只量本次 owned tree 的成员；身份/成员变化直接失败。
+  $members = @($owned.Members)
+  if ($members.Count -eq 0) { throw 'owned 进程树为空' }
+  $kinds = @{}
+  $per0 = @{}
+  foreach ($m in $members) {
+    $id = [int]$m.pid
+    $kinds[$id] = [string]$m.kind
+    $per0[$id] = C2ReadCpuMs $id ([long]$m.start_ticks)
+  }
+  $c0 = 0.0
+  foreach ($id in $per0.Keys) { $c0 += [double]$per0[$id] }
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  & $act
+  while ($clock.ElapsedMilliseconds -lt $ms) { Start-Sleep -Milliseconds 50 }
+  $per1 = @{}
+  foreach ($m in $members) {
+    $id = [int]$m.pid
+    $per1[$id] = C2ReadCpuMs $id ([long]$m.start_ticks)
+  }
+  $wall = $clock.ElapsedMilliseconds
+  $after = C2ProcSnapshot $script:appPid
+  if ($after.Root -ne $owned.Root -or $after.RootTicks -ne $owned.RootTicks -or $after.Pids -ne $owned.Pids -or $after.Tree -ne $owned.Tree) {
+    throw '测量期间 owned 进程树或根身份变化'
+  }
+  $c1 = 0.0
+  foreach ($id in $per1.Keys) { $c1 += [double]$per1[$id] }
+  $by = [ordered]@{}
+  foreach ($m in $members) {
+    $id = [int]$m.pid
+    $v = [Math]::Round(100.0 * ($per1[$id] - $per0[$id]) / [Math]::Max(1, $wall), 2)
+    $k = $kinds[$id]
+    if ($by.Contains($k)) { $by[$k] += $v } else { $by[$k] = $v }
+  }
+  $pct = 100.0 * ($c1 - $c0) / [Math]::Max(1, $wall)
+  $parts = ($by.Keys | ForEach-Object { '{0} {1:n2}%' -f $_, $by[$_] }) -join '，'
+  Log ("CPU {0}：{1:n2}% 单核（{2:n0} ms CPU / {3} ms，owned 进程树 {4} 个进程：{5}）" -f $name, $pct, ($c1 - $c0), $wall, $members.Count, $parts)
+  $entry = [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $members.Count; by_process = $by }
+  $script:cpu += $entry
+  return $entry
 }
 
 function C2StillAudit {
@@ -119,12 +217,15 @@ function C2StillAudit {
         $probe.settle_ms = $settle.ElapsedMilliseconds
         $before = C2ProcSnapshot $script:appPid
         $probe.root_pid = $before.Root
+        $probe.root_ticks = $before.RootTicks
         $probe.start_pids = $before.Pids
         $probe.snapshot_count = $before.Ids.Count
+        $probe.excluded = @($before.Excluded)
+        $probe.excluded_count = $before.ExcludedCount
         $probe.before = C2StillPosition $probe
         if ($probe.before -ne $probe.landed) { throw '预停期间有输入或光标移动' }
         $probe.start_utc = [DateTime]::UtcNow.ToString('o')
-        CpuPhase $name 10000 { }
+        C2CpuPhase $name 10000 { } $before
         $entry = $script:cpu[-1]
         if (-not $entry -or $entry.phase -ne $name) { throw 'CpuPhase 未返回对应记录' }
         $probe.end_utc = [DateTime]::UtcNow.ToString('o')
@@ -134,7 +235,7 @@ function C2StillAudit {
         $probe.tree = $before.Tree
         $probe.end_pids = $after.Pids
         if ($after.Pids -ne $before.Pids -or $after.Tree -ne $before.Tree) { throw '段内进程树或实例变化' }
-        if ($after.Root -ne $before.Root) { throw '段内根进程变化' }
+        if ($after.Root -ne $before.Root -or $after.RootTicks -ne $before.RootTicks) { throw '段内根进程变化' }
         if ($probe.after -ne $probe.before) { throw '段内有输入或光标移动' }
         $probe.valid = $true
       } catch {

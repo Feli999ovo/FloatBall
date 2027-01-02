@@ -89,7 +89,7 @@ class C2StillAuditOfflineTests(unittest.TestCase):
         # 探针只在写 cpu.json 之前调用，不插入 #160 的同位置钩子
         self.assertLess(win.index("if ($script:c2Still) { C2StillAudit }"), win.index("$script:cpu | ConvertTo-Json"))
 
-    def test_four_segments_match_a5c9992_shape_using_unchanged_cpu_phase(self):
+    def test_four_segments_match_a5c9992_shape_using_owned_c2_cpu_phase(self):
         c2 = self.c2
         block = c2[c2.index("function C2StillAudit") :]
         # 两轮交错：近(140) 远(240) 各测 10 秒，预停 2 秒；顺序和 #160 一致
@@ -99,8 +99,8 @@ class C2StillAuditOfflineTests(unittest.TestCase):
         self.assertIn("$probe = @{ dx = $dx; gap = $dx - 48; valid = $false }", block)
         self.assertIn("Start-Sleep -Milliseconds 50", block)
         self.assertIn("Start-Sleep -Seconds 2", block)
-        self.assertIn("CpuPhase $name 10000 { }", block)
-        self.assertNotIn("CpuPhase $name 10000 { } $probe", block)
+        cpu_calls = [line.strip() for line in block.splitlines() if "CpuPhase $name 10000" in line]
+        self.assertEqual(cpu_calls, ["C2CpuPhase $name 10000 { } $before"])
         self.assertIn("$entry = $script:cpu[-1]", block)
         self.assertIn("$probe.wall_ms = $entry.wall_ms", block)
         self.assertIn("$entry | Add-Member -NotePropertyName still -NotePropertyValue $probe", block)

@@ -486,15 +486,18 @@ def _parse_tree(tree, end_pids):
     if pids != sorted(pids) or len(set(pids)) != len(pids):
         reasons.append("进程树 PID 未排序或有重复")
     root_pid = pids[kinds.index("floatball")] if kinds.count("floatball") == 1 else None
+    root_ticks = ticks[pids.index(root_pid)] if root_pid is not None else None
     if kinds.count("floatball") != 1:
         reasons.append("进程树中 floatball 根进程不唯一")
+    if root_ticks is not None and any(t < root_ticks for t in ticks):
+        reasons.append("进程树存在早于根进程启动的成员")
     if not isinstance(end_pids, str) or not re.match(r"^\d+(,\d+)*$", end_pids):
         reasons.append(f"end_pids 序列化异常：{end_pids!r}")
     else:
         ep = [int(x) for x in end_pids.split(",")]
         if ep != sorted(ep) or ep != pids:
             reasons.append(f"进程树成员与 end_pids 不一致：{ep} vs {pids}")
-    return {"pids": pids, "kinds": kinds, "ticks": ticks, "tree": tree, "end_pids": end_pids, "root_pid": root_pid}, reasons
+    return {"pids": pids, "kinds": kinds, "ticks": ticks, "tree": tree, "end_pids": end_pids, "root_pid": root_pid, "root_ticks": root_ticks}, reasons
 
 
 def _check_cpu_math(entry):
@@ -575,12 +578,42 @@ def _validate_still_entry(entry, still):
         reasons.append(f"{phase} root_pid 缺失/非法：{root_pid!r}")
     elif tree and tree.get("root_pid") != root_pid:
         reasons.append(f"{phase} root_pid={root_pid} 与进程树根 {tree.get('root_pid')} 不一致")
+    root_ticks = still.get("root_ticks")
+    if not isinstance(root_ticks, int) or isinstance(root_ticks, bool) or root_ticks <= 0:
+        reasons.append(f"{phase} root_ticks 缺失/非法：{root_ticks!r}")
+    elif tree and tree.get("root_ticks") != root_ticks:
+        reasons.append(f"{phase} root_ticks={root_ticks} 与进程树根 {tree.get('root_ticks')} 不一致")
     start_pids = still.get("start_pids")
     if start_pids != still.get("end_pids"):
         reasons.append(f"{phase} start_pids/end_pids 不一致：{start_pids!r} vs {still.get('end_pids')!r}")
     snap_count = still.get("snapshot_count")
     if tree and (not isinstance(snap_count, int) or isinstance(snap_count, bool) or snap_count != len(tree["pids"])):
         reasons.append(f"{phase} snapshot_count={snap_count!r} 与进程树数量不一致")
+    excluded = still.get("excluded")
+    excluded_count = still.get("excluded_count")
+    if not isinstance(excluded, list):
+        reasons.append(f"{phase} excluded 缺失/非数组：{excluded!r}")
+        excluded = []
+    excluded_pids = []
+    for item in excluded:
+        if not isinstance(item, dict) or set(item.keys()) != {"pid", "start_ticks", "kind"}:
+            reasons.append(f"{phase} excluded 记录只允许 pid/start_ticks/kind：{item!r}")
+            continue
+        ep, et, ek = item.get("pid"), item.get("start_ticks"), item.get("kind")
+        if not isinstance(ep, int) or isinstance(ep, bool) or ep <= 0:
+            reasons.append(f"{phase} excluded.pid 非法：{ep!r}")
+        else:
+            excluded_pids.append(ep)
+            if tree and ep in tree["pids"]:
+                reasons.append(f"{phase} excluded pid={ep} 同时出现在 owned tree")
+        if not isinstance(et, int) or isinstance(et, bool) or et <= 0:
+            reasons.append(f"{phase} excluded.start_ticks 非法：{et!r}")
+        if not isinstance(ek, str) or not ek:
+            reasons.append(f"{phase} excluded.kind 非法：{ek!r}")
+    if len(set(excluded_pids)) != len(excluded_pids):
+        reasons.append(f"{phase} excluded 存在重复 pid")
+    if not isinstance(excluded_count, int) or isinstance(excluded_count, bool) or excluded_count != len(excluded):
+        reasons.append(f"{phase} excluded_count={excluded_count!r} 与 excluded 数量 {len(excluded)} 不一致")
     normalized = {
         "phase": phase,
         "zone": zone,
@@ -600,8 +633,11 @@ def _validate_still_entry(entry, still):
         "after": after,
         "tree": tree,
         "root_pid": root_pid,
+        "root_ticks": root_ticks,
         "start_pids": start_pids,
         "snapshot_count": snap_count,
+        "excluded": excluded,
+        "excluded_count": excluded_count,
         "reasons": reasons,
     }
     return normalized, reasons
@@ -885,7 +921,8 @@ def summarize_out(out, write=True):
             trees = {s["tree"]["tree"] for s in stills if s.get("tree")}
             pids = {s.get("start_pids") for s in stills}
             roots = {s.get("root_pid") for s in stills}
-            if len(trees) != 1 or len(pids) != 1 or len(roots) != 1:
+            root_ticks = {s.get("root_ticks") for s in stills}
+            if len(trees) != 1 or len(pids) != 1 or len(roots) != 1 or len(root_ticks) != 1:
                 reasons.append("同轮四个静测段进程树实例/根 PID 不同")
         wake_ms = None
         wake_found = False

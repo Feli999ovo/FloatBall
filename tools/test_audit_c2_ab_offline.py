@@ -125,8 +125,11 @@ def make_valid_fixture(root):
                         "tree": tree,
                         "end_pids": end_pids,
                         "root_pid": root_pid,
+                        "root_ticks": 111,
                         "start_pids": end_pids,
                         "snapshot_count": 2,
+                        "excluded": [],
+                        "excluded_count": 0,
                         "comparable": True,
                         "comparison_error": None,
                     },
@@ -220,18 +223,22 @@ class AuditC2AbOfflineTests(unittest.TestCase):
         self.assertIn("def summarize_out(", t)
         self.assertIn("def verify_out(", t)
 
-    def test_c2still_process_snapshot_flat_serialization_fix(self):
+    def test_c2still_owned_tree_excludes_old_reused_pid_and_measures_only_owned(self):
         c2 = self.c2
         self.assertTrue(self.c2_raw.startswith(b"\xef\xbb\xbf"), "audit-c2still.ps1 必须保留 UTF-8 BOM")
-        self.assertIn("$tree = TreePids $root", c2)
-        self.assertIn("$ids = @($tree | Sort-Object -Unique)", c2)
-        self.assertNotIn("$ids = @(TreePids $root | Sort-Object)", c2)
-        self.assertIn('throw "进程树缺少根进程 root=$root"', c2)
-        self.assertIn("Root = $root", c2)
+        self.assertIn("function C2ProcSnapshot([int]$root)", c2)
+        self.assertIn("function C2CpuPhase([string]$name, [int]$ms, [scriptblock]$act, $owned)", c2)
         self.assertIn("$probe.root_pid = $before.Root", c2)
+        self.assertIn("$probe.root_ticks = $before.RootTicks", c2)
         self.assertIn("$probe.start_pids = $before.Pids", c2)
         self.assertIn("$probe.snapshot_count = $before.Ids.Count", c2)
-        self.assertIn("if ($after.Root -ne $before.Root)", c2)
+        self.assertIn("$probe.excluded = @($before.Excluded)", c2)
+        self.assertIn("$probe.excluded_count = $before.ExcludedCount", c2)
+        self.assertIn("C2CpuPhase $name 10000 { } $before", c2)
+        self.assertIn("if ($after.Root -ne $before.Root -or $after.RootTicks -ne $before.RootTicks)", c2)
+        self.assertIn("if ($cticks -lt $rootTicks -or $cticks -lt [long]$parent.ticks)", c2)
+        self.assertNotIn("function CpuPhase", c2)
+        self.assertNotIn("Stop-Process", c2)
         ps = shutil.which("pwsh") or shutil.which("powershell") or ""
         if not ps:
             self.skipTest("需要 PowerShell 做纯逻辑检查")
@@ -239,48 +246,68 @@ class AuditC2AbOfflineTests(unittest.TestCase):
 $ErrorActionPreference = 'Stop'
 $Only = ''
 . $env:C2_SCRIPT
-$script:appPid = 100
-function TreePids([int]$root) {
-  $ids = New-Object 'System.Collections.Generic.List[int]'
-  $ids.Add($root + 2)
-  $ids.Add($root)
-  return , $ids
+$script:appPid = 1244
+$script:cpu = @()
+$script:stopped = $false
+function Log([string]$m) { }
+function Stop-Process { param([Parameter(ValueFromRemainingArguments=$true)]$Rest); $script:stopped = $true; throw 'must not stop processes' }
+$script:procRows = @(
+  [pscustomobject]@{ProcessId=1244; ParentProcessId=1},
+  [pscustomobject]@{ProcessId=3816; ParentProcessId=1244},
+  [pscustomobject]@{ProcessId=4000; ParentProcessId=3816},
+  [pscustomobject]@{ProcessId=2000; ParentProcessId=1244},
+  [pscustomobject]@{ProcessId=3000; ParentProcessId=2000}
+)
+$script:starts = @{ 1244=2000; 3816=1000; 4000=1500; 2000=2100; 3000=2200 }
+$script:cmd = @{ 3816='msedgewebview2.exe --old-secret'; 4000='msedgewebview2.exe --type=renderer --old-secret'; 2000='msedgewebview2.exe --type=renderer'; 3000='msedgewebview2.exe --type=gpu-process' }
+$script:cpuMs = @{ 1244=10.0; 3816=9999.0; 4000=8888.0; 2000=20.0; 3000=30.0 }
+function Get-CimInstance {
+  param([string]$ClassName, [string]$Filter, [string]$ErrorAction)
+  if ($Filter -and $Filter -match 'ProcessId=(\d+)') {
+    $procId = [int]$Matches[1]
+    if ($script:cmd.ContainsKey($procId)) { return [pscustomobject]@{ CommandLine = $script:cmd[$procId] } }
+    return [pscustomobject]@{ CommandLine = '' }
+  }
+  return $script:procRows
 }
 function Get-Process {
   param([int]$Id, [string]$ErrorAction)
-  return [pscustomobject]@{ StartTime = [DateTime]::Parse('2026-01-01T00:00:00Z').ToUniversalTime() }
+  if (-not $script:starts.ContainsKey($Id)) { throw "no process $Id" }
+  $dt = [DateTime]::new([long]$script:starts[$Id], [System.DateTimeKind]::Utc)
+  $ms = if ($script:cpuMs.ContainsKey($Id)) { [double]$script:cpuMs[$Id] } else { 0.0 }
+  return [pscustomobject]@{ StartTime = $dt; TotalProcessorTime = [TimeSpan]::FromMilliseconds($ms) }
 }
-function Get-CimInstance {
-  param([string]$ClassName, [string]$Filter, [string]$ErrorAction)
-  if ($Filter -match 'ProcessId=(\d+)') {
-    $procId = [int]$Matches[1]
-    if ($procId -eq 100) { return [pscustomobject]@{ CommandLine = '' } }
-    return [pscustomobject]@{ CommandLine = 'msedgewebview2.exe --type=renderer --foo' }
-  }
-  return $null
-}
-$snap = C2ProcSnapshot 100
-$json = $snap | ConvertTo-Json -Depth 5
-$parsed = $json | ConvertFrom-Json
-if ($parsed.Root -ne 100) { throw "Root=$($parsed.Root)" }
-if ($parsed.Ids.Count -ne 2) { throw "Ids.Count=$($parsed.Ids.Count) json=$json" }
-if ($parsed.Pids -ne '100,102') { throw "Pids=$($parsed.Pids) json=$json" }
-if ($parsed.Tree -notmatch '^100@\d+:floatball,102@\d+:renderer$') { throw "Tree=$($parsed.Tree)" }
-if ($json -match 'System\.Collections|List`1|\[\s*\[') { throw "nested=$json" }
-function TreePids([int]$root) {
-  $ids = New-Object 'System.Collections.Generic.List[int]'
-  $ids.Add($root + 2)
-  return , $ids
-}
+$snap = C2ProcSnapshot 1244
+if ($snap.Root -ne 1244 -or $snap.RootTicks -ne 2000) { throw "root" }
+if ($snap.Pids -ne '1244,2000,3000') { throw "owned pids=$($snap.Pids)" }
+if ($snap.Tree -ne '1244@2000:floatball,2000@2100:renderer,3000@2200:gpu-process') { throw "tree=$($snap.Tree)" }
+if ($snap.ExcludedCount -ne 1 -or $snap.Excluded[0].pid -ne 3816 -or $snap.Excluded[0].start_ticks -ne 1000 -or $snap.Excluded[0].kind -ne 'webview-main') { throw "excluded=$($snap.Excluded | ConvertTo-Json -Depth 4 -Compress)" }
+$ej = ($snap.Excluded | ConvertTo-Json -Depth 4 -Compress)
+if ($ej -match 'old-secret|CommandLine|msedgewebview2') { throw "excluded leaked cmdline: $ej" }
+if ((($ej | ConvertFrom-Json).PSObject.Properties.Name) -join ',' -ne 'pid,start_ticks,kind') { throw "excluded keys=$ej" }
+if ($script:stopped) { throw 'stopped process' }
+$entry = C2CpuPhase 'owned' 1 { $script:cpuMs[1244] += 100; $script:cpuMs[2000] += 50; $script:cpuMs[3000] += 25; $script:cpuMs[3816] += 10000 } $snap
+if ($entry.processes -ne 3) { throw "processes=$($entry.processes)" }
+if (-not $entry.by_process.Contains('floatball') -or -not $entry.by_process.Contains('renderer') -or -not $entry.by_process.Contains('gpu-process')) { throw "by_process=$($entry.by_process | ConvertTo-Json)" }
+if ($entry.by_process.Contains('webview-main')) { throw 'old excluded kind counted' }
+if ($script:stopped) { throw 'stopped process' }
+$snap2 = C2ProcSnapshot 1244
 $threw = $false
-try { [void](C2ProcSnapshot 100) } catch { $threw = $true }
-if (-not $threw) { throw 'missing root not rejected' }
-Write-Output 'snapshot-ok'
+try { [void](C2CpuPhase 'member-change' 1 { $script:procRows = @($script:procRows) + [pscustomobject]@{ProcessId=5000; ParentProcessId=1244}; $script:starts[5000]=2300; $script:cmd[5000]='msedgewebview2.exe --type=utility'; $script:cpuMs[5000]=1.0 } $snap2) } catch { $threw = $true }
+if (-not $threw) { throw 'member change not rejected' }
+$script:procRows = @($script:procRows | Where-Object { $_.ProcessId -ne 5000 })
+$script:starts.Remove(5000); $script:cmd.Remove(5000); $script:cpuMs.Remove(5000)
+$snap3 = C2ProcSnapshot 1244
+$threw = $false
+try { [void](C2CpuPhase 'root-change' 1 { $script:starts[1244] = 2001 } $snap3) } catch { $threw = $true }
+if (-not $threw) { throw 'root change not rejected' }
+if ($script:stopped) { throw 'stopped process' }
+Write-Output 'owned-ok'
 '''
         env = dict(os.environ, C2_SCRIPT=str(C2_SCRIPT))
         r = subprocess.run([ps, "-NoProfile", "-Command", harness], capture_output=True, text=True, timeout=30, env=env)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
-        self.assertIn("snapshot-ok", r.stdout)
+        self.assertIn("owned-ok", r.stdout)
 
     def test_apply_off_patch_is_exactly_one_line(self):
         on_text = self.cursor_text
@@ -561,6 +588,84 @@ Write-Output 'snapshot-ok'
             s = ab.summarize_out(out)
             self.assertFalse(s["comparability"]["valid"])
             self.assertTrue(any("github-hosted" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+
+    def test_summarize_requires_owned_evidence_and_keeps_old_extra_process_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            cpu_path = out / "runs" / "01-on" / "cpu.json"
+            data = json.loads(cpu_path.read_text(encoding="utf-8-sig"))
+            for e in data:
+                if "still" in e:
+                    e["still"].pop("root_ticks")
+                    e["still"].pop("excluded")
+                    e["still"].pop("excluded_count")
+                    break
+            cpu_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8-sig")
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("root_ticks" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+            self.assertTrue(any("excluded" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            cpu_path = out / "runs" / "03-off" / "cpu.json"
+            data = json.loads(cpu_path.read_text(encoding="utf-8-sig"))
+            for e in data:
+                if "still" in e:
+                    st = e["still"]
+                    st["tree"] = st["tree"] + ",3816@50:webview-main"
+                    st["end_pids"] = st["end_pids"] + ",3816"
+                    st["start_pids"] = st["end_pids"]
+                    st["snapshot_count"] = 3
+                    e["processes"] = 3
+            cpu_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8-sig")
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("进程树类别集合跨轮不同" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+            self.assertFalse(s["runs"][2]["valid"])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            cpu_path = out / "runs" / "01-on" / "cpu.json"
+            data = json.loads(cpu_path.read_text(encoding="utf-8-sig"))
+            for e in data:
+                if "still" in e:
+                    e["still"]["excluded"] = [{"pid": 3816, "start_ticks": 50, "kind": "webview-main"}]
+                    e["still"]["excluded_count"] = 1
+                    break
+            cpu_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8-sig")
+            s = ab.summarize_out(out)
+            self.assertTrue(s["comparability"]["valid"], s["comparability"]["reasons"])
+            self.assertEqual(s["runs"][0]["still"][0]["excluded"][0]["pid"], 3816)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            cpu_path = out / "runs" / "01-on" / "cpu.json"
+            data = json.loads(cpu_path.read_text(encoding="utf-8-sig"))
+            for e in data:
+                if "still" in e:
+                    e["still"]["excluded"] = [{"pid": 3816, "start_ticks": 50, "kind": "webview-main", "cmdline": "secret"}]
+                    e["still"]["excluded_count"] = 1
+                    break
+            cpu_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8-sig")
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("只允许 pid/start_ticks/kind" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            cpu_path = out / "runs" / "01-on" / "cpu.json"
+            data = json.loads(cpu_path.read_text(encoding="utf-8-sig"))
+            for e in data:
+                if "still" in e:
+                    e["still"]["excluded"] = [{"pid": 101, "start_ticks": 50, "kind": "webview-main"}]
+                    e["still"]["excluded_count"] = 1
+                    break
+            cpu_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8-sig")
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("同时出现在 owned tree" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
 
     def test_verify_recomputes_raw_instead_of_trusting_paired_json(self):
         with tempfile.TemporaryDirectory() as tmp:
