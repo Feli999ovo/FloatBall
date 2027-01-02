@@ -312,6 +312,7 @@ export function initConversation() {
   // 有请求在跑的对话（跑完就删掉）
   liveById = new Map();
   S.conv = Conv(null);
+  S.msgs = S.conv.msgs;
   TMP_PH = "临时对话…";
   PLAN_PH = "先出方案…";
   execToggle = $("#execToggle");

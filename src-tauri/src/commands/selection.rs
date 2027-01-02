@@ -96,6 +96,7 @@ pub fn sel_resize(app: AppHandle, w: f64, h: f64) {
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn sel_hide(app: AppHandle) {
+    selection::replace::clear_pending_selection();
     if let Some(win) = app.get_webview_window("selbar") {
         selection::bar_hide(&win);
     }
@@ -109,16 +110,87 @@ pub fn sel_act(app: AppHandle, act: String, text: String) {
         selection::bar_hide(&win);
     }
     show_ball(&app);
+    let rewrite = if act == "rew" {
+        match selection::replace::begin_rewrite(&text) {
+            Ok(handle) => serde_json::json!({
+                "supported": true,
+                "requestId": handle.id,
+                "expiresInMs": handle.expires_in_ms,
+            }),
+            Err(e) => serde_json::json!({
+                "supported": false,
+                "message": e.message(),
+            }),
+        }
+    } else {
+        selection::replace::clear_pending_selection();
+        serde_json::Value::Null
+    };
     let _ = app.emit_to(
         "main",
         "sel:act",
-        serde_json::json!({ "act": act, "text": text }),
+        serde_json::json!({ "act": act, "text": text, "rewrite": rewrite }),
     );
+}
+
+#[cfg_attr(feature = "gen-ipc", derive(specta::Type))]
+#[derive(Serialize)]
+pub(crate) struct SelReplaceReceipt {
+    undo_id: u64,
+    expires_in_ms: u64,
+}
+
+fn main_only(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("只能在主窗口里操作".into())
+    }
+}
+
+/// 用户点「替换原文」后调用：按绑定的改写请求核验目标并只替换那一段。
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn sel_replace(
+    window: WebviewWindow,
+    request_id: u64,
+    candidate: String,
+) -> Result<SelReplaceReceipt, String> {
+    main_only(&window)?;
+    let receipt = selection::replace::replace_request_rewrite(request_id, &candidate)
+        .map_err(|e| e.message().to_string())?;
+    Ok(SelReplaceReceipt {
+        undo_id: receipt.undo_id,
+        expires_in_ms: receipt.expires_in_ms,
+    })
+}
+
+/// 用户点撤销条或栈顶按钮：只撤销最近一次替换。
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn sel_undo_replace(window: WebviewWindow, undo_id: u64) -> Result<(), String> {
+    main_only(&window)?;
+    selection::replace::undo_rewrite(undo_id).map_err(|e| e.message().to_string())
+}
+
+/// 撤销条悬停暂停/移开恢复：把栈顶撤销窗口对齐到剩余时间。
+#[tauri::command]
+#[cfg_attr(feature = "gen-ipc", specta::specta)]
+pub fn sel_extend_undo(
+    window: WebviewWindow,
+    undo_id: u64,
+    remaining_ms: u64,
+) -> Result<(), String> {
+    main_only(&window)?;
+    selection::replace::refresh_undo_rewrite(undo_id, remaining_ms)
+        .map(|_| ())
+        .map_err(|e| e.message().to_string())
 }
 
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
 pub fn sel_copy(text: String) -> Result<(), String> {
+    selection::replace::clear_pending_selection();
     #[cfg(any(windows, target_os = "macos"))]
     {
         arboard::Clipboard::new()

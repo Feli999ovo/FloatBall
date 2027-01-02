@@ -3,6 +3,7 @@ import { run } from "./chat.js";
 import { saveMsg, scrollEnd, updateEmpty } from "./conversation.js";
 import { autosize } from "./input.js";
 import { mood } from "./orb.js";
+import { bindRewriteMessage, initRewriteUndo } from "./rewrite-undo.js";
 import { $, appWin, ask, chatTitle, invoke, listen, S } from "./state.js";
 import { toast, toastErr } from "./toast.js";
 import { showView } from "./views.js";
@@ -40,7 +41,7 @@ export function addSelBubble(t, label) {
   scrollEnd();
 }
 
-export async function selAct({ act, text }) {
+export async function selAct({ act, text, rewrite: rawRewrite }) {
   const t = String(text || "").trim();
   // 工具栏「⋯」里的技能（原型 selSkill）：用这个技能处理选中的文字
   const sk = String(act || "").startsWith("skill:")
@@ -59,6 +60,7 @@ export async function selAct({ act, text }) {
     return;
   }
   await expand("chat");
+  const c = S.conv;
   if (act === "ask") {
     // 问问它：引用放进输入框，不自动发送
     const flat = t.replace(/\s+/g, " ");
@@ -68,12 +70,16 @@ export async function selAct({ act, text }) {
     ask.setSelectionRange(ask.value.length, ask.value.length);
     return;
   }
-  if (S.busy) return;
+  if (c.busy) return;
   showView("chat");
   const label = sk ? "✦ " + sk.name : SEL_LABEL[act];
   addSelBubble(t, label);
-  S.msgs.push({ role: "user", content: sk ? `用技能「${sk.name}」处理下面这段文字：\n\n${t}` : selPrompt(act, t) });
-  const c = S.conv;
+  const msg = { role: "user", content: sk ? `用技能「${sk.name}」处理下面这段文字：\n\n${t}` : selPrompt(act, t) };
+  c.msgs.push(msg);
+  if (act === "rew") {
+    const rewrite = bindRewriteMessage(msg, rawRewrite);
+    if (!rewrite.supported) toast(rewrite.message);
+  }
   const first = c.msgs.length === 1;
   if (first) {
     // 原型 selReply / selSkill 的 u.title：「动作：原文」（技能是「技能名：原文」，不带 ✦），再照 syncChat 截到 16 个字
@@ -81,7 +87,7 @@ export async function selAct({ act, text }) {
     $("#title").textContent = c.title;
   }
   saveMsg(c, "user", label + " · " + t, null, first ? c.title : null).catch(() => {});
-  run();
+  run(undefined, c);
 }
 
 export function closeFeedPermission() {
@@ -90,6 +96,7 @@ export function closeFeedPermission() {
 }
 
 export function initSelection() {
+  initRewriteUndo();
   /* ───────── 划词：工具栏上点了某个动作 ───────── */
   SEL_LABEL = {
     ask: "问问它",

@@ -155,6 +155,21 @@
       case "sel_copy":
         st.copied = a.text;
         return null;
+      case "sel_replace": {
+        (st.selReplaceCalls ||= []).push(a);
+        if (st.selReplaceError) throw st.selReplaceError;
+        const undoId = st.selNextUndoId || 1;
+        st.selNextUndoId = undoId + 1;
+        st.lastSelReplace = { ...a, undoId };
+        return { undo_id: undoId, expires_in_ms: st.selUndoMs || 6000 };
+      }
+      case "sel_undo_replace":
+        (st.selUndoCalls ||= []).push(a);
+        if (st.selUndoError) throw st.selUndoError;
+        return null;
+      case "sel_extend_undo":
+        (st.selExtendCalls ||= []).push(a);
+        return null;
       case "open_url":
         st.opened = a.url;
         st.selShown = false;

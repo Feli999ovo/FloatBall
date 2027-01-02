@@ -9,6 +9,7 @@ import { mood, poke } from "./orb.js";
 import { showPeek } from "./peek.js";
 import { showBudgetWarning, syncProgress } from "./progress.js";
 import { agentModel, renderChanges, renderReceipt, setMeta } from "./receipt.js";
+import { addRewriteAction, rewriteForMessage } from "./rewrite-undo.js";
 import { HO_RE, renderQueue, submitPrompt } from "./send.js";
 import { $, ask, Channel, invoke, mutable, S } from "./state.js";
 import { pendingCards, renderTasks, syncPending } from "./tasks.js";
@@ -28,6 +29,7 @@ export function run(
 ) {
   const id = "c" + Date.now() + "-" + ++chatSeq;
   const userMessage = conv.msgs.at(-1);
+  const rewrite = rewriteForMessage(userMessage);
   const prompt = currentContent ?? userMessage.content;
   const codeTask = HO_RE.test(typeof prompt === "string" ? prompt : prompt[0].text);
   const here = () => conv === S.conv; // 这个对话是不是正显示在卡片里
@@ -185,6 +187,7 @@ export function run(
       setMeta(el, tools.size ? "" : usageLine, { copy: out });
       receipt();
       const meta = el.querySelector(".meta");
+      addRewriteAction(meta, rewrite, out);
       if (plan && !reviewAgent) {
         const execute = document.createElement("button");
         execute.textContent = "改成执行";

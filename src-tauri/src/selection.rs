@@ -17,6 +17,9 @@ use serde::Serialize;
 use std::time::Duration;
 use std::time::Instant;
 
+pub(crate) mod replace;
+mod win_edit;
+
 /// 拖选：按下到松开移动超过这么多像素
 const DRAG_PX: f64 = 8.0;
 /// 双击：两次松开的间隔与距离
@@ -315,6 +318,7 @@ fn read_selection(
 }
 
 pub fn feed(settings: &crate::config::Sel) -> Result<String, &'static str> {
+    replace::clear_pending_selection();
     if !trusted(false) {
         return Err("permission");
     }
@@ -511,6 +515,7 @@ fn watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                 let _ = app.emit_to("main", "voice:key", false);
             }
             was_down = false;
+            replace::clear_pending_selection();
             std::thread::park();
             continue;
         }
@@ -534,6 +539,7 @@ fn watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
         };
         let shown = shown && bar.is_some();
         if !sel.on {
+            replace::clear_pending_selection();
             if shown {
                 bar_hide(bar.as_ref().unwrap());
             }
@@ -561,6 +567,8 @@ fn watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
             }
             rec.down(p.x, p.y, now);
             press_ibeam = p.ibeam;
+            // 不在这里清选区证据：点工具栏会先经过 mousedown，sel_act 才把 pending 绑成请求；
+            // 新选区读完后、feed、sel_hide/sel_copy、关闭划词或过期时再清。
         } else if !p.down && was_down {
             if let Some(_g) = rec.up(p.x, p.y, now) {
                 // Windows 不再要求 I 形光标才读：先走无障碍接口，光标只决定要不要退到模拟复制
@@ -595,12 +603,18 @@ fn watch<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
                                 .map(|(_, t)| format!("{} 字", t.chars().count()))
                                 .unwrap_or_else(|| "没读到".into())
                         );
-                        let Some((who, text)) = got else { return };
+                        let Some((who, text)) = got else {
+                            replace::clear_pending_selection();
+                            return;
+                        };
                         let (name, exe) = who.split_once('\u{1}').unwrap_or((&who, ""));
                         if st.cfg.lock().unwrap().sel.excluded(name, exe) {
+                            replace::clear_pending_selection();
                             return;
                         }
+                        replace::clear_pending_selection();
                         if let Some(text) = clip(&text) {
+                            replace::capture_current_selection(&text);
                             st.note_app(name);
                             let r = app2.emit_to(
                                 "selbar",
