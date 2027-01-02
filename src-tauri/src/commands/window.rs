@@ -257,7 +257,10 @@ impl PendingBackdrop {
 
     /// 外层 Some 表示这次打开确实有底图任务；内层 None 表示抓屏失败或被丢弃。
     async fn take(&self) -> Option<Option<capture::ScreenBackdrop>> {
-        let rx = self.rx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let rx = {
+            let mut guard = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
         match rx {
             Some(rx) => Some(rx.await.ok().flatten()),
             None => None,
@@ -521,12 +524,14 @@ pub(crate) fn win_avoid(
 /// 不阻塞 UI 线程；没有挂起任务时仍走原槽位。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub async fn settings_backdrop(state: State<'_, AppState>) -> Option<capture::ScreenBackdrop> {
+pub async fn settings_backdrop(
+    state: State<'_, AppState>,
+) -> Result<Option<capture::ScreenBackdrop>, String> {
     #[cfg(windows)]
     if let Some(bd) = SETTINGS_BACKDROP_WAIT.take().await {
-        return bd;
+        return Ok(bd);
     }
-    state.settings_bd.lock().unwrap().take()
+    Ok(state.settings_bd.lock().unwrap().take())
 }
 
 /// agent：直接打开这个 Agent 的编辑页（Agent 弹卡的「更换」模型）
@@ -1323,6 +1328,13 @@ mod ctx_tests {
             w: 8,
             h: 8,
         }
+    }
+
+    #[test]
+    fn pending_backdrop_wait_does_not_hold_a_mutex_guard() {
+        fn assert_send<T: Send>(_: T) {}
+        let slot = PendingBackdrop::new();
+        assert_send(slot.take());
     }
 
     #[tokio::test]
