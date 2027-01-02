@@ -1097,7 +1097,13 @@ export function focusAsk() {
 
 export async function settle(forceLens = true) {
   if (dragRestore || press?.resize) return; // 临时拖动窗口的左上角不是保存位置
-  dropStalePress();
+  if (press?.dragged && !press.own && press.releaseHover) {
+    // 系统拖动吞掉松手时，等窗口停稳再按最后的位置收边。
+    const closing = press.releaseHover(true);
+    dropStalePress();
+    await closing;
+    if (press) return;
+  } else dropStalePress();
   if (mutable.morphing || hv.shown) return;
   if (stage.host) await stage.settled();
   const p = await winPos();
@@ -1218,7 +1224,7 @@ export function initWindow() {
     if (p?.arm === "waiting") p.arm = "off";
     else if (p && p.arm && p.arm !== "fail" && !p.dragged) {
       p.arm = "off";
-      invoke("orb_drag_end").catch(() => {});
+      return invoke("orb_drag_end").catch(() => {});
     }
   };
   // 开始拖动。firsts / t0：程序报来的越过那一步和时刻（交给弹簧）；sys：退回系统拖动
@@ -1233,6 +1239,8 @@ export function initWindow() {
       setDock(0);
     }
     orb.classList.add("dragging");
+    // 舞台按球心摆虚拟小窗，首个 stage:drag 前就要卸掉悬停留白，不挪宿主窗口。
+    if (stage.host && hv.hiding) hv.box.finish?.();
     if (!sys) {
       if (p.margin) {
         const side = mutable.SMALL + p.margin * 2;
@@ -1280,8 +1288,26 @@ export function initWindow() {
     } catch (_) {}
     // 前一轮已松手但还没收边：先接住这次按下，等原窗口复位后再让程序接管。
     if (dragRestore) await dragRestore;
+    if (hv.showing || (hv.hiding && !hv.box.finish)) {
+      // 已在换版面，等这一步结束，用球在窗口里的位移换算原按下点，不用移动后的光标。
+      const before = orb.getBoundingClientRect();
+      await (hv.showing || hv.hiding);
+      const after = orb.getBoundingClientRect();
+      p.cx += after.left - before.left;
+      p.cy += after.top - before.top;
+    }
     if (press !== p || p.arm !== "waiting") return;
-    if (!stage.host && !S.open && !calm() && Math.abs(innerWidth - mutable.SMALL) < 2) p.margin = 16;
+    if (hv.hiding && !stage.host) {
+      const box = hv.box;
+      box.grab = new Promise((resolve) => {
+        p.releaseHover = (moved = false, end) => {
+          // 快拖松手也立即封住这次收边；连按要等复位，不能覆盖还在等原生末步的抓点。
+          if (moved) box.finish?.();
+          resolve(end ? end.then(() => moved) : moved);
+          return hv.hiding;
+        };
+      });
+    } else if (!stage.host && !S.open && !calm() && Math.abs(innerWidth - mutable.SMALL) < 2) p.margin = 16;
     p.arm = "pending";
     p.armAt = performance.now();
     invoke("orb_drag_begin", { x: p.cx, y: p.cy, small: p.margin ? mutable.SMALL : 0 })
@@ -1299,6 +1325,7 @@ export function initWindow() {
         if (press === p && !p.dragged) {
           p.voice = true;
           disarm(p);
+          p.releaseHover?.();
           vcStart("press");
         }
       }, VC_HOLD);
@@ -1349,6 +1376,7 @@ export function initWindow() {
       clearTimeout(press.lt);
       clearTimeout(press.wait);
       disarm(press);
+      press.releaseHover?.();
     }
     press = null;
   }
@@ -1372,18 +1400,23 @@ export function initWindow() {
       wasVoice = press.voice,
       own = press.own,
       resize = press.resize,
+      releaseHover = press.releaseHover,
       // 网页已经看到越过 4px、程序报的越过还在路上就松手了（极快地一甩）：不算点击，停下程序、照常吸边
       flick = !wasDrag && !wasVoice && press.crossed;
     clearTimeout(press.lt);
     clearTimeout(press.wait);
-    disarm(press);
+    const stopped = disarm(press);
     press = null;
     if (flick) {
       orb.classList.remove("dragging");
-      await invoke("orb_drag_end").catch(() => {});
+      // 只有第一笔 end 等原生放完最后一步；重复调用会立即返回，不能用来判断缩窗时机。
+      const end = stopped || invoke("orb_drag_end").catch(() => {});
+      await (releaseHover ? releaseHover(true, end) : end);
       dragEndAt = performance.now();
-      return settle();
+      if (!press) return settle();
+      return;
     }
+    if (!wasDrag) releaseHover?.();
     if (wasVoice) {
       orb.classList.remove("dragging");
       if (mutable.vc && mutable.vc.mode === "press") vcRelease();
@@ -1398,7 +1431,10 @@ export function initWindow() {
       }
       return;
     }
-    if (!own) return jellyRelease(false); // 系统拖动：照旧等窗口停下 350ms 后吸边（onMoved）
+    if (!own) {
+      releaseHover?.(true);
+      return jellyRelease(false); // 系统拖动：照旧等窗口停下 350ms 后吸边（onMoved）
+    }
     // 松手：照原型（pointerup 时 drag = null、马上开始落定晃动）先停掉速度拉伸、开始晃动，
     // 再等程序停止跟随，马上吸边、记住位置（照原型：松手即吸附）
     jellyRelease(true);
@@ -1431,7 +1467,7 @@ export function initWindow() {
         }
       })();
       await dragRestore;
-    } else await end;
+    } else await (releaseHover ? releaseHover(true, end) : end);
     dragEndAt = performance.now();
     clearTimeout(moveTimer);
     if (press || !restored) return;
@@ -1466,11 +1502,11 @@ export function initWindow() {
     if (stage.host) return;
     if (mutable.morphing || glide || hv.shown || orb.classList.contains("peel")) return; // 贴边滑出 / 缩回、弹出小泡不算拖动
     // 自己接管的拖动：松手时已经吸过边；拖动中和刚松手时程序挪窗口发来的 moved 不再重复处理
-    if ((press && press.own) || performance.now() - (dragEndAt || -1e9) < 300) {
+    if (press?.own || (!press?.releaseHover && performance.now() - (dragEndAt || -1e9) < 300)) {
       if (S.open) $("#card").classList.remove("glassy");
       return;
     }
-    dropStalePress(); // 系统拖动的松手事件被吞了：窗口在动就说明按下已经交给系统，不再留着
+    if (!press?.releaseHover) dropStalePress(); // 悬停扩窗的系统拖动要等停稳才能交还窗口
     orb.classList.remove("dragging");
     if (S.open) $("#card").classList.remove("glassy"); // 窗口挪了，底图对不上了
     clearTimeout(moveTimer);

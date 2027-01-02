@@ -222,11 +222,24 @@ export function hvHide(picked = false) {
   hvQ.classList.remove("on", "ready");
   hvQ.setAttribute("aria-hidden", "true");
   hvTip.classList.remove("on");
+  const box = hv.box;
   hv.hiding = (async () => {
-    await new Promise((r) => setTimeout(r, 200));
+    // 小泡照常淡出，但原生拖动用的是按下时的窗口坐标。等最后一步落下再换回小窗。
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 200);
+      box.finish = () => {
+        box.finish = null;
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    box.finish = null;
+    const moved = box.grab && (await box.grab);
     mutable.morphing = true;
     try {
-      await reshape(mutable.SMALL, mutable.SMALL, hv.box.p.x, hv.box.p.y, true, () => {
+      const p = moved ? await winPos() : box.p,
+        inset = moved ? box.E - mutable.SMALL / 2 : 0;
+      await reshape(mutable.SMALL, mutable.SMALL, p.x + inset, p.y + inset, true, () => {
         body.classList.remove("hovering");
         $("#app").style.padding = "";
         hvQ.innerHTML = "";
@@ -235,7 +248,7 @@ export function hvHide(picked = false) {
       mutable.morphing = false;
     }
     // 贴边时露出来的球：指针已经不在球上就贴回去
-    if (docked && orb.classList.contains("peel") && !orb.matches(":hover")) peel(false);
+    if (!press && docked && orb.classList.contains("peel") && !orb.matches(":hover")) peel(false);
   })().finally(() => {
     hv.hiding = null;
   });
