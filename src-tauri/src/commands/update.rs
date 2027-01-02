@@ -138,6 +138,7 @@ mod tests {
     use super::*;
 
     const CHILD: &str = "FLOATBALL_TEST_DIAG_WIPE_CHILD";
+    const DONE: &str = "FLOATBALL_TEST_DIAG_WIPE_CHILD_OK";
 
     #[test]
     fn diag_export_stop_write_blocks_new_package() {
@@ -153,25 +154,36 @@ mod tests {
             .env(CHILD, "1")
             .output()
             .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success(),
-            "子进程停写导出回归失败：stdout={} stderr={}",
-            String::from_utf8_lossy(&output.stdout),
+            "子进程停写导出回归失败：stdout={stdout} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains(DONE),
+            "子进程没有执行验收断言（--exact 未命中会 0 tests 也返回 0）：stdout={stdout} stderr={}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
 
+    // 只由父测试通过子进程显式调用（带 CHILD 环境变量）来隔离全局停写状态；
+    // 正常测试会运行父测试，不会跳过任何现有测试。
     #[test]
     #[ignore]
     fn diag_export_stop_write_child() {
         if std::env::var_os(CHILD).is_none() {
-            return;
+            panic!("diag_export_stop_write_child 只由父测试通过子进程调用");
         }
         let tmp = tempfile::tempdir().unwrap();
-        let out = tmp.path().join("diag.zip");
+        let dir = tmp.path().join("not-yet-created");
+        let out = dir.join("diag.zip");
+        assert!(!dir.exists());
         wipe::block_writes();
-        let err = write_diag_package(tmp.path(), &out, &[]).unwrap_err();
+        let err = write_diag_package(&dir, &out, &[]).unwrap_err();
         assert!(err.contains("正在清除全部数据和密钥"), "{err}");
+        assert!(!dir.exists(), "停写后不应创建诊断目录");
         assert!(!out.exists(), "停写后不应创建诊断包");
+        println!("{DONE}");
     }
 }
