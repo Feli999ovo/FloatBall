@@ -922,9 +922,15 @@ export function cardNeed() {
         h = Math.ceil(card.offsetHeight - empty.offsetHeight + (bot - top) + 20 + 20); // 欢迎语上下各留 20
       } else h = min;
     } else h = min;
-  } else if (shown($("#vHist")) && list) {
-    const last = lastShown(list);
-    h = last ? needFor(card, list, last, 12) : min;
+  } else if (shown($("#vHist"))) {
+    const ro = $("#favRo");
+    if (ro && shown(ro)) {
+      const last = lastShown(ro);
+      h = last ? needFor(card, ro, last, 14) : min;
+    } else if (list) {
+      const last = lastShown(list);
+      h = last ? needFor(card, list, last, 12) : min;
+    }
   }
   return Math.max(min, Math.min(max, h));
 }

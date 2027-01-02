@@ -129,11 +129,24 @@ export const commands = {
 	 */
 	chat: (id: string, messages: Value[], temporary: boolean | null, plan: boolean | null, routineRun: RoutineStart | null, reviewAgent: string | null, onEvent: Channel<ChatEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("chat", { id, messages, temporary, plan, routineRun, reviewAgent, onEvent }, options),
 	cancelChat: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_chat", { id }, options),
-	historyAppend: (convId: number | null, role: string, content: string, task: string | null, title: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("history_append", { convId, role, content, task, title }, options),
+	/**  追加消息并返回对话 id 和新消息 id；前端收藏助手回答时用返回的 msg_id 作为稳定消息标识。 */
+	historyAppend: (convId: number | null, role: string, content: string, task: string | null, title: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Appended>("history_append", { convId, role, content, task, title }, options),
 	historyList: (options?: InvokeOptions) => __TAURI_INVOKE<ConvSummary[]>("history_list", undefined, options),
 	historyLoad: (convId: number, options?: InvokeOptions) => __TAURI_INVOKE<Msg_Serialize[]>("history_load", { convId }, options),
-	historyDelete: (convId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("history_delete", { convId }, options),
+	/**
+	 *  删除对话：普通删除只删对话历史，收藏快照保留（界面回退只读卡）；
+	 *  转临时（temporary=true）在同一个事务里删该会话历史和该会话收藏，失败时两者都保留。
+	 *  之后迟到写入不会重建该对话。
+	 */
+	historyDelete: (convId: number, temporary: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("history_delete", { convId, temporary }, options),
+	/**  全部清空：对话历史和收藏快照一起清空。 */
 	historyClear: (options?: InvokeOptions) => __TAURI_INVOKE<null>("history_clear", undefined, options),
+	/**  收藏列表（按收藏时间倒序） */
+	favoriteList: (options?: InvokeOptions) => __TAURI_INVOKE<Favorite[]>("favorite_list", undefined, options),
+	/**  收藏一条已保存的助手回答；按（会话 id + 消息 id）定位，不按标题或正文匹配。 */
+	favoriteAdd: (convId: number, msgId: number, options?: InvokeOptions) => __TAURI_INVOKE<Favorite>("favorite_add", { convId, msgId }, options),
+	/**  取消收藏；按（会话 id + 消息 id）定位，重复取消不报错。 */
+	favoriteRemove: (convId: number, msgId: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("favorite_remove", { convId, msgId }, options),
 	agentMemoryCounts: (options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: number }>("agent_memory_counts", undefined, options),
 	agentMemoryList: (agent: string, options?: InvokeOptions) => __TAURI_INVOKE<Memory[]>("agent_memory_list", { agent }, options),
 	agentMemoryDelete: (agent: string, id: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("agent_memory_delete", { agent, id }, options),
@@ -308,6 +321,11 @@ export type AppError = {
 	message: string,
 };
 
+export type Appended = {
+	conv_id: number,
+	msg_id: number,
+};
+
 /**  查到的能力 */
 export type Caps = Caps_Serialize | Caps_Deserialize;
 
@@ -467,6 +485,19 @@ export type CtxShow_Serialize = {
 };
 
 export type ErrorKind = "permission" | "network" | "conflict" | "invalid" | "internal";
+
+export type Favorite = {
+	id: number,
+	conv_id: number,
+	msg_id: number,
+	conv_title: string,
+	content: string,
+	created: number,
+	/**  原对话是否还在（用 EXISTS 实时判断，不保留删除记录） */
+	conv_exists: boolean,
+	/**  原回答是否还在原对话里 */
+	msg_exists: boolean,
+};
 
 export type Found = {
 	id: string,
@@ -688,6 +719,8 @@ export type Model_Serialize = {
 export type Msg = Msg_Serialize | Msg_Deserialize;
 
 export type Msg_Deserialize = {
+	/**  messages 表的稳定行 id，收藏等按消息关联的功能用它定位这一条 */
+	id: number,
 	role: string,
 	content: string,
 	created?: number,
@@ -696,6 +729,8 @@ export type Msg_Deserialize = {
 };
 
 export type Msg_Serialize = {
+	/**  messages 表的稳定行 id，收藏等按消息关联的功能用它定位这一条 */
+	id: number,
 	role: string,
 	content: string,
 	created: number,

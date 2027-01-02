@@ -72,6 +72,9 @@
     },
     convs: [],
     nextId: 1,
+    nextMsgId: 1,
+    favorites: [],
+    nextFavId: 1,
     listeners: {},
     moved: [],
     focus: [],
@@ -79,6 +82,13 @@
   };
   if (location.pathname.endsWith("/settings.html")) st.visible = false; // 设置页首帧画好才 show
   window.__mock = st;
+  const nextMsgId = () => {
+    let id = st.nextMsgId || 1;
+    for (const c of st.convs || [])
+      for (const m of c.msgs || []) if (Number.isInteger(m.id) && m.id >= id) id = m.id + 1;
+    st.nextMsgId = id + 1;
+    return id;
+  };
   class Channel {
     constructor() {
       this.onmessage = () => {};
@@ -759,7 +769,8 @@
         return { name: a.path.split("/").pop(), text: "第一行\n第二行" };
       case "history_append": {
         if (st.historyAppendDelay) await new Promise((r) => setTimeout(r, st.historyAppendDelay));
-        let c = st.convs.find((c) => c.id === a.convId);
+        let c = a.convId == null ? null : st.convs.find((c) => c.id === a.convId);
+        if (a.convId != null && !c) throw new Error("这个对话已不存在，不能再写入历史");
         if (!c) {
           const title = /\P{White_Space}/u.test(a.title ?? "")
             ? a.title
@@ -776,22 +787,62 @@
           };
           st.convs.unshift(c);
         }
-        c.msgs.push({ role: a.role, content: a.content, task: a.task ?? null });
+        const msg = { id: nextMsgId(), role: a.role, content: a.content, task: a.task ?? null };
+        c.msgs.push(msg);
         c.updated = Date.now();
-        return c.id;
+        return { conv_id: c.id, msg_id: msg.id };
       }
       case "history_list":
         return st.convs.map((c) => ({ id: c.id, title: c.title, updated: c.updated, count: c.msgs.length }));
-      case "history_load":
-        return st.convs.find((c) => c.id === a.convId).msgs;
+      case "history_load": {
+        const c = st.convs.find((c) => c.id === a.convId);
+        if (!c) return [];
+        for (const m of c.msgs) if (m.id == null) m.id = nextMsgId();
+        return c.msgs;
+      }
       case "history_delete":
         if (st.historyDeleteDelay) await new Promise((r) => setTimeout(r, st.historyDeleteDelay));
         if (st.historyDeleteFail) throw st.historyDeleteFail;
+        if (a.temporary === true) st.favorites = (st.favorites || []).filter((f) => f.conv_id !== a.convId);
         st.convs = st.convs.filter((c) => c.id !== a.convId);
         (st.deletedConvs ||= []).push(a.convId);
         return null;
       case "history_clear":
         st.convs = [];
+        st.favorites = [];
+        return null;
+      case "favorite_list":
+        return (st.favorites || [])
+          .map((f) => {
+            const c = st.convs.find((x) => x.id === f.conv_id);
+            return {
+              ...f,
+              conv_exists: !!c,
+              msg_exists: !!c?.msgs.some((m) => m.id === f.msg_id && m.role === "assistant"),
+            };
+          })
+          .sort((a, b) => (b.created || 0) - (a.created || 0) || (b.id || 0) - (a.id || 0));
+      case "favorite_add": {
+        const c = st.convs.find((x) => x.id === a.convId);
+        const m = c?.msgs.find((x) => x.id === a.msgId && x.role === "assistant");
+        if (!m) throw new Error("只能收藏已保存的助手回答");
+        st.favorites ||= [];
+        let f = st.favorites.find((x) => x.conv_id === a.convId && x.msg_id === a.msgId);
+        if (!f) {
+          f = {
+            id: st.nextFavId++,
+            conv_id: a.convId,
+            msg_id: a.msgId,
+            conv_title: c.title,
+            content: m.content,
+            created: Date.now(),
+          };
+          st.favorites.push(f);
+        }
+        return { ...f, conv_exists: true, msg_exists: true };
+      }
+      case "favorite_remove":
+        st.favorites = (st.favorites || []).filter((f) => !(f.conv_id === a.convId && f.msg_id === a.msgId));
         return null;
       case "agent_memory_counts":
         return Object.fromEntries(Object.entries(st.memories || {}).map(([id, list]) => [id, list.length]));

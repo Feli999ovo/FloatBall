@@ -2,6 +2,7 @@ import { agSync, needOn } from "./agents.js";
 import { msgsEl } from "./appearance.js";
 import { askCard, budgetCard, fmtTok, lastText, leadModelName, toolPill } from "./approval.js";
 import { addAiBubble, convs, doneMark, goConv, saveMsg, syncTmp } from "./conversation.js";
+import { attachFavRow, syncFavRows } from "./favorites.js";
 import { addSkillAction, hoOpen } from "./handoff.js";
 import { autosize } from "./input.js";
 import { md } from "./markdown.js";
@@ -187,14 +188,15 @@ export function run(
       if (!out) {
         txt.textContent = "（模型没有返回内容）";
       }
-      conv.msgs.push({ role: "assistant", content: out });
-      saveMsg(conv, "assistant", out, changes.length ? id : null).catch(() => {});
+      const answer = { role: "assistant", content: out };
+      conv.msgs.push(answer);
+      const saved = saveMsg(conv, "assistant", out, changes.length ? id : null, null, answer).catch(() => null);
       const used = usage && usage.prompt + usage.completion;
       const cost = Number.isFinite(usage?.cost)
         ? ` · 约 ${fmtCny(usage.cost)}${Number(S.cfg?.usd_cny) === 7.2 ? "（默认汇率）" : ""}`
         : "";
       const usageLine = used ? `${model} · ${fmtTok(used)} tokens${cost}` : `${model}${cost}`;
-      setMeta(el, tools.size ? "" : usageLine, { copy: out });
+      setMeta(el, tools.size ? "" : usageLine);
       receipt();
       const meta = el.querySelector(".meta");
       addRewriteAction(meta, rewrite, out);
@@ -224,6 +226,11 @@ export function run(
         meta.appendChild(b);
       }
       addSkillAction(conv, meta, prompt, out);
+      attachFavRow(el, conv, answer);
+      saved.then((msgId) => {
+        if (msgId != null) el._msgId = msgId;
+        syncFavRows();
+      });
       mood("done", 1500);
       if (here()) vcSpeak(el, out);
       if (onDone) onDone({ tokens: used || 0, cost: Number.isFinite(usage?.cost) ? usage.cost : null });
@@ -300,13 +307,25 @@ export function run(
     finish("stop");
     txt.classList.remove("cursor");
     el.querySelectorAll(".x-ap button, .x-ap input").forEach((b) => (b.disabled = true));
+    let answer = null,
+      saved = null;
     if (out) {
       txt.innerHTML = md(seg);
-      conv.msgs.push({ role: "assistant", content: out });
-      saveMsg(conv, "assistant", out + "\n\n（已停止）", changes.length ? id : null).catch(() => {});
+      answer = { role: "assistant", content: out };
+      conv.msgs.push(answer);
+      saved = saveMsg(conv, "assistant", out + "\n\n（已停止）", changes.length ? id : null, null, answer).catch(
+        () => null,
+      );
     } else txt.textContent = "（已停止）";
-    setMeta(el, tools.size ? "" : "已停止", out ? { copy: out } : {});
+    setMeta(el, tools.size ? "" : "已停止");
     receipt();
+    if (answer) {
+      attachFavRow(el, conv, answer);
+      saved.then((msgId) => {
+        if (msgId != null) el._msgId = msgId;
+        syncFavRows();
+      });
+    }
     if (onDone) onDone(null);
     if (here() || !convs.size) mood("idle");
   };
@@ -316,7 +335,7 @@ export function run(
     currentContent === undefined ? conv.msgs : [...conv.msgs.slice(0, -1), { role: "user", content: currentContent }];
   invoke("chat", {
     id,
-    messages,
+    messages: messages.map(({ role, content }) => ({ role, content })),
     temporary: conv.tmp || conv.tmpChanging,
     plan,
     routineRun: routineRun && { id: routineRun.id, approval: routineRun.approval, due: routineRun.due },
