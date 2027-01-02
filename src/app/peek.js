@@ -365,7 +365,7 @@ async function hidePendingIfShowing() {
 }
 
 export function waitPendingPeek() {
-  return peekGrow || Promise.resolve();
+  return peekGrow;
 }
 
 export function syncPendingPeek(safe, go) {

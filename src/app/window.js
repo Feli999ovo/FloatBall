@@ -515,6 +515,7 @@ async function changeStage(open, view, from) {
     }
   }
   await stage.paint();
+  if (!open && !S.open && pendingCards?.size) await syncPendingCards(pendingCards, S.conv);
 }
 
 /* ───────── 对话卡片（原型 openChat 的 .x-chat.on） ─────────
@@ -601,7 +602,8 @@ export async function expand(view, from, releasedAt) {
 async function expandNow(view, from, releasedAt) {
   if (dragRestore) await dragRestore;
   dismissPendingPeek();
-  await waitPendingPeek();
+  const pendingGrow = waitPendingPeek();
+  if (pendingGrow) await pendingGrow;
   const t0 = releasedAt ?? performance.now();
   const peek = !stage.host && !from && !S.open ? peekBox?.take() : null;
   if (peek?.kind === "pending") releasePendingPeek();
@@ -798,11 +800,7 @@ function restMood() {
 export async function collapse() {
   moreOpen(false);
   if (!S.open || (!stage.host && mutable.morphing && !morphRunning())) return;
-  if (stage.host) {
-    await changeStage(false);
-    if (!S.open && !mutable.morphing) await syncPendingCards(pendingCards, S.conv);
-    return;
-  }
+  if (stage.host) return changeStage(false);
   mutable.morphing = true;
   S.open = false;
   S.bdTok = null; // 还没到的底图不再用
@@ -866,7 +864,7 @@ export async function collapse() {
     S.redock = 0;
     settle(false);
   } // 展开前贴着边：缩回后贴回去
-  if (!S.open && !morphRunning() && pendingCards) await syncPendingCards(pendingCards, S.conv);
+  if (!S.open && !morphRunning() && pendingCards?.size) await syncPendingCards(pendingCards, S.conv);
 }
 
 /* ───────── 卡片随内容长高（照原型 placeChat） ─────────
