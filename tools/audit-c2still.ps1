@@ -76,7 +76,13 @@ function C2StillPosition($probe) {
 }
 
 function C2ProcSnapshot([int]$root) {
-  $ids = @(TreePids $root | Sort-Object)
+  # TreePids 返回单个 List[int]；先接住再展开排序，避免 @(... | Sort-Object) 把整张 List 当成一个嵌套元素。
+  $tree = TreePids $root
+  $ids = @($tree | Sort-Object -Unique)
+  if ($ids.Count -eq 0 -or -not ($ids -contains $root)) { throw "进程树缺少根进程 root=$root" }
+  foreach ($id in $ids) {
+    if ($id -isnot [int] -or $id -le 0) { throw "进程树ID格式异常：$id" }
+  }
   $parts = @()
   foreach ($id in $ids) {
     $p = Get-Process -Id $id -ErrorAction Stop
@@ -90,7 +96,7 @@ function C2ProcSnapshot([int]$root) {
     }
     $parts += "${key}:${kind}"
   }
-  return [pscustomobject]@{ Ids = $ids; Pids = ($ids -join ','); Tree = ($parts -join ',') }
+  return [pscustomobject]@{ Root = $root; Ids = $ids; Pids = ($ids -join ','); Tree = ($parts -join ',') }
 }
 
 function C2StillAudit {

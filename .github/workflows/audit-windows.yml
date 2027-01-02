@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 只录这些场景（前缀，逗号分隔，如 s01,s02,s11,s12,cpu；cpu = 量 CPU 占用）；空 = 全部
+        description: 只录这些场景（前缀，逗号分隔，如 s01,s02,s11,s12,cpu；cpu = 量 CPU 占用；c2ab = C2 受控 ON/OFF 配对审计）；空 = 全部
         required: false
         default: ""
       record_drag:
@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   windows:
-    if: ${{ !inputs.record_drag }}
+    if: ${{ !inputs.record_drag && inputs.only != 'c2ab' }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -69,7 +69,7 @@ jobs:
 
   compare:
     needs: windows
-    if: ${{ always() && !inputs.record_drag }}
+    if: ${{ always() && !inputs.record_drag && inputs.only != 'c2ab' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -105,6 +105,74 @@ jobs:
             audit-cmp
             audit-proto
           if-no-files-found: warn
+
+  c2-ab:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.only == 'c2ab' && !inputs.record_drag }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: c2-ab
+      - run: npm ci
+      - name: 核对冻结提交与干净工作树
+        shell: pwsh
+        run: |
+          $head = (git rev-parse HEAD).Trim()
+          if ($head -ne $env:GITHUB_SHA) { throw "HEAD $head 与 GITHUB_SHA $env:GITHUB_SHA 不一致" }
+          $dirty = git status --porcelain
+          if ($dirty) { throw "工作树不干净：$dirty" }
+      - name: 构建 ON（冻结 head）
+        run: npx tauri build --no-bundle
+      - name: 准备 OFF 临时构建树（仅 NEAR_REST 一行差异）
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'c2-ab'
+          New-Item -ItemType Directory -Force $root | Out-Null
+          python tools/audit_c2_ab.py prepare-off --on-root . --off-root (Join-Path $root 'off-src') --dist-dir (Join-Path $root 'dist') --on-exe src-tauri/target/release/floatball.exe --expected-head $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 构建 OFF（临时树，仅一行差异）
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'c2-ab'
+          $off = Join-Path $root 'off-src'
+          $nodeModules = Join-Path (Get-Location).Path 'node_modules'
+          New-Item -ItemType Junction -Path (Join-Path $off 'node_modules') -Target $nodeModules | Out-Null
+          Push-Location $off
+          try {
+            npx tauri build --no-bundle
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          python tools/audit_c2_ab.py record-off-exe --dist-dir (Join-Path $root 'dist') --off-root $off --off-exe (Join-Path $off 'src-tauri/target/release/floatball.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 顺序 ON/OFF/OFF/ON 运行 cpu,c2still,s37
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'c2-ab'
+          python tools/audit_c2_ab.py run --repo . --out audit-c2-ab --work-root (Join-Path $root 'runs') --on-exe (Join-Path $root 'dist/on/floatball.exe') --off-exe (Join-Path $root 'dist/off/floatball.exe') --prepare (Join-Path $root 'dist/prepare.json') --wallpaper design-reference/wallpaper.jpg --expected-head $env:GITHUB_SHA --confirm-isolated-windows-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: 审计-C2-AB
+          path: audit-c2-ab
+          if-no-files-found: warn
+      - name: 核对配对有效性
+        if: always()
+        shell: pwsh
+        run: |
+          python tools/audit_c2_ab.py verify --out audit-c2-ab
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   record-drag:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.record_drag }}
