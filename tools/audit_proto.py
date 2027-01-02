@@ -53,6 +53,16 @@ D1_EVENTS: dict[str, tuple[str, int | str]] = {k: ("pointerup", 0) for k in ("de
 EV_MARK.update(D1_EVENTS)
 
 
+def _same_origin_route(origin: str):
+    async def handle(route, _request=None):
+        if route.request.url.startswith(origin):
+            await route.continue_()
+        else:
+            await route.abort()
+
+    return handle
+
+
 def fix_marks(run, ev):
     used = set()
     for i, (t, s) in enumerate(run.marks):
@@ -514,14 +524,7 @@ async def record(out, only, url):
                     await ctx.route("**/*", s33_route)
                 if key in D1_PREP:
                     origin = url.rsplit("/", 1)[0] + "/"
-
-                    async def d1_route(route, origin=origin):
-                        if route.request.url.startswith(origin):
-                            await route.continue_()
-                        else:
-                            await route.abort()
-
-                    await ctx.route("**/*", d1_route)
+                    await ctx.route("**/*", _same_origin_route(origin))
                 await ctx.add_init_script(CURSOR)
                 page = await ctx.new_page()
                 await page.goto(url); await page.wait_for_timeout(1800)

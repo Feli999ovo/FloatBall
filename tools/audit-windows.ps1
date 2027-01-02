@@ -1250,6 +1250,34 @@ function D1Budget {
 }
 # history.js：li[tabindex] 包含标题、时间、删除按钮。WebView2 有时把标题合并进
 # ListItem 的可访问名称，并不单独提供一个可点 Text；不能从窗口或列表中心推落点。
+# 行高可能超出可见列表视口；落点必须同时落在行、列表与主窗的可见交集内。
+function D1HistoryPick([hashtable]$Row, [hashtable]$List, [hashtable]$Window, [object[]]$Titles, [object[]]$Buttons) {
+  $left = [Math]::Max([double]$Row.left, [Math]::Max([double]$List.left, [double]$Window.left))
+  $top = [Math]::Max([double]$Row.top, [Math]::Max([double]$List.top, [double]$Window.top))
+  $right = [Math]::Min([double]$Row.right, [Math]::Min([double]$List.right, [double]$Window.right))
+  $bottom = [Math]::Min([double]$Row.bottom, [Math]::Min([double]$List.bottom, [double]$Window.bottom))
+  if ($right - $left -lt 24 -or $bottom - $top -lt 4) {
+    return @{ reason = "历史行可见区域不足 ($left,$top)-($right,$bottom)" }
+  }
+  $half = [Math]::Min($right, [double]$Row.left + ([double]$Row.right - [double]$Row.left) / 2)
+  if ($half - $left -lt 16) { return @{ reason = '历史行左半区不可见' } }
+  $xLeft = $left; $xRight = $half
+  foreach ($t in $Titles) {
+    if (-not $t) { continue }
+    $tl = [Math]::Max($left, [double]$t.left); $tr = [Math]::Min($half, [double]$t.right)
+    if ($tr - $tl -ge 8) { $xLeft = $tl; $xRight = $tr; break }
+  }
+  if ($xRight - $xLeft -lt 8) { return @{ reason = '历史标题横向不可见' } }
+  $x = [int][Math]::Floor(($xLeft + $xRight) / 2)
+  $y = [int][Math]::Floor(($top + $bottom) / 2)
+  foreach ($b in $Buttons) {
+    if (-not $b) { continue }
+    if ($x -ge [double]$b.left -and $x -le [double]$b.right -and $y -ge [double]$b.top -and $y -le [double]$b.bottom) {
+      return @{ reason = '落点与按钮相交' }
+    }
+  }
+  return @{ x = $x; y = $y; reason = '' }
+}
 function D1HistoryPoint {
   $hw = D2Window '悬浮球'
   if ($hw -ne $inputWindow -or -not [Audit.W]::IsWindowVisible($hw) -or [Audit.W]::GetForegroundWindow() -ne $hw) { return }
@@ -1270,29 +1298,55 @@ function D1HistoryPoint {
     # 名称合并时仍须完整匹配题名和 fmtTime 的时间，不能只匹配前缀。
     $merged = '^\s*d1 history\s*(?:(?:[01]\d|2[0-3]):[0-5]\d|\d{1,2}月\d{1,2}日)\s*(?:删除)?\s*$'
     if (-not $title.Count -and -not ($labels -cmatch $merged) -and $item.Current.Name.Trim() -cne 'd1 history') { return }
-    # 只取真实标题文本矩形内的点；若只暴露整行，取已核实的行左侧标题区。
-    $x = [int]($rect.Left + $rect.Width / 8); $y = [int]($rect.Top + $rect.Height / 2)
-    foreach ($t in $title) {
+    $parent = $walker.GetParent($item)
+    $list = $null
+    while ($parent -and -not $parent.Equals($window)) {
+      if ($parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::List) { $list = $parent; break }
+      $parent = $walker.GetParent($parent)
+    }
+    if (-not $list) { $diag.reason = '未找到历史行所在的列表控件'; return }
+    $listRect = $list.Current.BoundingRectangle
+    $wr = New-Object Audit.W+RECT
+    if ($listRect.IsEmpty -or $listRect.Width -lt 160 -or $listRect.Height -lt 4 -or
+        -not [Audit.W]::GetWindowRect($hw, [ref]$wr)) {
+      $diag.reason = '历史列表或主窗可见区域无效'; return
+    }
+    $titleRects = @(foreach ($t in $title) {
       $r = $t.Current.BoundingRectangle
-      if (-not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1 -and $r.Width -lt $rect.Width / 2) {
-        $x = [int]($r.Left + $r.Width / 2); $y = [int]($r.Top + $r.Height / 2); break
+      if (-not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1) {
+        @{ left = $r.Left; top = $r.Top; right = $r.Right; bottom = $r.Bottom }
       }
-    }
-    $pt = New-Object System.Windows.Point($x, $y)
-    $diag.reason = '标题落点不在同一主窗历史行左半区，或与操作按钮相交'
-    if (-not $rect.Contains($pt) -or $x -ge $rect.Left + $rect.Width / 2 -or [Audit.W]::RootAt($x, $y) -ne $hw) { return }
-    foreach ($part in $parts) {
-      if ($part.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $part.Current.BoundingRectangle.Contains($pt)) { return }
-    }
+    })
+    $buttonRects = @(foreach ($part in $parts) {
+      if ($part.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+        $r = $part.Current.BoundingRectangle
+        if (-not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1) {
+          @{ left = $r.Left; top = $r.Top; right = $r.Right; bottom = $r.Bottom }
+        }
+      }
+    })
+    $pick = D1HistoryPick @{ left = $rect.Left; top = $rect.Top; right = $rect.Right; bottom = $rect.Bottom } @{ left = $listRect.Left; top = $listRect.Top; right = $listRect.Right; bottom = $listRect.Bottom } @{ left = $wr.Left; top = $wr.Top; right = $wr.Right; bottom = $wr.Bottom } $titleRects $buttonRects
+    $diag.reason = $pick.reason
+    if ($pick.reason) { return }
+    $pt = New-Object System.Windows.Point($pick.x, $pick.y)
+    if ([Audit.W]::RootAt($pick.x, $pick.y) -ne $hw) { $diag.reason = '落点不在本次主窗或已被遮挡'; return }
     $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+    $diag.reason = '落点无控件'
+    if (-not $hit) { return }
     $role = $hit.Current.ControlType.ProgrammaticName
+    $hitName = ([string]$hit.Current.Name).Trim()
     $diag.reason = "落点命中 $role，未核实属于同一历史行或标题"
-    if (-not $hit -or (-not $hit.Equals($item) -and $hit.Current.Name.Trim() -cne 'd1 history' -and $hit.Current.Name -cnotmatch $merged)) { return }
-    while ($hit -and -not $hit.Equals($item)) {
-      if ($hit.Equals($window) -or $hit.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { return }
-      $hit = $walker.GetParent($hit)
+    $node = $hit
+    $inside = $false
+    while ($node) {
+      if ($node.Equals($item)) { $inside = $true; break }
+      if ($node.Equals($window)) { break }
+      $node = $walker.GetParent($node)
     }
-    if ($hit) { return @{ x = $x; y = $y; hwnd = $hw; role = $role; item = $item } }
+    if (-not $inside) { return }
+    if ($role -eq 'ControlType.Button') { $diag.reason = '落点命中按钮，拒绝点击'; return }
+    if ($role -eq 'ControlType.Text' -and $hitName -cne 'd1 history') { $diag.reason = "落点命中其他文本「$hitName」"; return }
+    return @{ x = $pick.x; y = $pick.y; hwnd = $hw; role = $role; item = $item }
   } catch [System.Windows.Automation.ElementNotAvailableException] { $diag.reason = 'UIA 历史行已更新' }
     catch [System.Runtime.InteropServices.COMException] { $diag.reason = $_.Exception.Message }
 }
