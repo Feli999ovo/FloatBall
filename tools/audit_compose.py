@@ -15,6 +15,32 @@ from audit_s34b_compare import check_s34b_side, install_s34b, normalize_only as 
 def normalize_only(raw_only):
     return normalize_s34b_only(normalize_s32_only(raw_only))
 
+
+def check_s21(side, platform):
+    """s21 必须真的点到「⋯」并打开交给终端面板；缺标记时明确未验，不回落 start。"""
+    if side is None or not side["ts"]:
+        return None, "未验：这一边没有可用录帧"
+    try:
+        with open(os.path.join(side["dir"], "meta.json"), encoding="utf-8-sig") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return None, "未验：缺少有效的 meta.json"
+    if not isinstance(meta, dict) or meta.get("error"):
+        return None, "未验：录制动作失败，详情见 meta.json / 日志"
+    ts, marks = side["ts"], side["marks"]
+    if ts != sorted(ts) or meta.get("frames") != len(ts) or not all(os.path.isfile(fpath(side["dir"], i)) for i in range(len(ts))):
+        return None, "未验：录帧索引或帧文件不完整"
+    required = ["enter"] + (["panel"] if platform == "win" else [])
+    missing = [m for m in required if m not in marks]
+    if missing:
+        return None, "未验：缺少动作标记 " + ", ".join(missing)
+    if not ts[0] <= marks["enter"] <= ts[-1] or (platform == "win" and not marks["enter"] <= marks["panel"] <= ts[-1]):
+        return None, "未验：动作标记顺序或帧覆盖不完整"
+    if marks["enter"] + max(off for _, off in KEYS["s21"]) > ts[-1]:
+        return None, "未验：enter 后关键帧超出录制范围"
+    return side, ""
+
+
 # 场景 → [(动作标记, 相对毫秒), …]
 KEYS = {
     "s01": [("start", t) for t in (0, 500, 1000, 1500, 2000, 2600)],
@@ -175,6 +201,15 @@ def main():
             for sk, msg in missing.items():
                 if msg:
                     print("未验", sid, sk, msg)
+        elif key == "s21":
+            # s21 必须真的点到「⋯」→「交给终端」；缺 enter/panel 时明确未验，不回落 start。
+            ref = next((side for side in (P, Wn) if side and side["ts"]), None)
+            P, pe = check_s21(P, "proto")
+            Wn, we = check_s21(Wn, "win")
+            missing = {"proto": pe, "win": we}
+            for sk, msg in missing.items():
+                if msg:
+                    print(sid, sk, msg)
         else:
             ref, missing = P or Wn, {sk: MISSING[sk].get(key, "这一边没录到") for sk in MISSING}
             if ref is None:
