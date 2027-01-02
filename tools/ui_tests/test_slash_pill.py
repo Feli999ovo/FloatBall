@@ -327,13 +327,13 @@ async def pill_geometry(pg):
         const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
         const capsuleEl = q('#capsule'), pillEl = q('#skillPill'), nameEl = q('#skillPill .fb-skpill-name'),
             removeEl = q('#skillPill .fb-skpill-x'), askEl = q('#ask'), micEl = q('#vcMic'), execEl = q('#execToggle');
-        const cs = getComputedStyle(askEl), ns = getComputedStyle(nameEl);
+        const cs = getComputedStyle(askEl), ns = getComputedStyle(nameEl), after = getComputedStyle(removeEl, '::after');
         return {
             barWidth: q('#bar').offsetWidth,
             capsule: box(capsuleEl), pill: box(pillEl), name: box(nameEl), remove: box(removeEl),
             ask: box(askEl), mic: box(micEl), exec: box(execEl),
             nameScrollWidth: nameEl.scrollWidth, nameClientWidth: nameEl.clientWidth,
-            pillScrollWidth: pillEl.scrollWidth, pillClientWidth: pillEl.clientWidth,
+            removeAfter: { top: after.top, right: after.right, bottom: after.bottom, left: after.left },
             askScrollHeight: askEl.scrollHeight, askClientHeight: askEl.clientHeight,
             askWhiteSpace: cs.whiteSpace, askOverflowX: cs.overflowX, askTextOverflow: cs.textOverflow,
             askLineHeight: parseFloat(cs.lineHeight), placeholder: askEl.placeholder,
@@ -361,8 +361,12 @@ async def test_slash_pill_default_geometry_and_long_name(orb_page):
     eps = 0.75
     check(g["barWidth"] == 288, f"默认胶囊保持 288px（{g['barWidth']}）")
     check(g["pillText"] == "✦ 周报写法", "默认短技能名完整显示")
-    check(g["nameScrollWidth"] <= g["nameClientWidth"] + 1 and g["pillScrollWidth"] <= g["pillClientWidth"] + 1,
-          f"默认短技能名和药丸无溢出 {g['nameScrollWidth']}/{g['nameClientWidth']} {g['pillScrollWidth']}/{g['pillClientWidth']}")
+    check(g["nameScrollWidth"] <= g["nameClientWidth"] + 1,
+          f"默认短技能名文本无溢出 {g['nameScrollWidth']}/{g['nameClientWidth']}")
+    check(g["name"]["left"] >= g["pill"]["left"] - eps and g["name"]["right"] <= g["pill"]["right"] + eps and
+          g["name"]["top"] >= g["pill"]["top"] - eps and g["name"]["bottom"] <= g["pill"]["bottom"] + eps,
+          "默认短技能名可见框完整落在药丸内")
+    check(g["pill"]["right"] <= g["capsule"]["right"] + eps, "药丸可见框不越过胶囊右边")
     check(g["placeholder"] == "有什么可以帮你？", "占位中文文案保持不变")
     check(g["pillHasClass"] and g["askWhiteSpace"] == "nowrap" and g["askOverflowX"] == "hidden",
           f"有药丸且空输入时占位单行裁切 {g['askWhiteSpace']} {g['askOverflowX']}")
@@ -378,8 +382,26 @@ async def test_slash_pill_default_geometry_and_long_name(orb_page):
     check(g["micWidth"] >= 24 and g["execWidth"] >= 24 and g["micDisplay"] != "none" and g["execDisplay"] != "none",
           "麦克风和执行钮保持可见")
     check(g["remove"]["width"] >= 21.5 and g["remove"]["height"] >= 21.5 and
-          g["remove"]["left"] >= g["pill"]["left"] - eps and g["remove"]["right"] <= g["pill"]["right"] + eps,
+          g["remove"]["left"] >= g["pill"]["left"] - eps and g["remove"]["right"] <= g["pill"]["right"] + eps and
+          g["remove"]["top"] >= g["pill"]["top"] - eps and g["remove"]["bottom"] <= g["pill"]["bottom"] + eps,
           "移除按钮完整留在药丸内")
+    after = g["removeAfter"]
+    inset = {k: float(v.replace("px", "")) for k, v in after.items() if isinstance(v, str) and v.endswith("px")}
+    check(set(inset) == {"top", "right", "bottom", "left"} and all(v == -11 for v in inset.values()),
+          f"移除按钮 ::after 命中区仍为 -11px {after}")
+    hit = {
+        "left": g["remove"]["left"] + inset["left"],
+        "right": g["remove"]["right"] - inset["right"],
+        "top": g["remove"]["top"] + inset["top"],
+        "bottom": g["remove"]["bottom"] - inset["bottom"],
+    }
+    def center(b):
+        return ((b["left"] + b["right"]) / 2, (b["top"] + b["bottom"]) / 2)
+    def covers(p):
+        return hit["left"] <= p[0] <= hit["right"] and hit["top"] <= p[1] <= hit["bottom"]
+    check(covers(center(g["remove"])), "移除按钮命中区覆盖按钮中心")
+    check(not covers(center(g["mic"])) and not covers(center(g["exec"])),
+          "移除按钮扩展命中区不遮住麦克风和执行钮点击中心")
 
     await pg.fill("#ask", "第一行\n第二行")
     await pg.wait_for_function("document.querySelector('#ask').value === '第一行\\n第二行'")
