@@ -382,28 +382,11 @@ export async function openConv(c) {
   if (!rows.length) return;
   const conv = Conv(null, c.title);
   setConvId(conv, c.id);
-  showConv(conv);
-  const receipts = [];
-  let question = "";
   for (const r of rows) {
-    if (r.role === "user") {
-      question = r.content;
-      addUserBubble(r.content);
-      S.msgs.push({ role: "user", content: r.content, msg_id: r.id });
-    } else {
-      const el = addAiBubble();
-      const t = el.querySelector(".txt");
-      t.classList.remove("cursor");
-      t.innerHTML = md(r.content);
-      setMeta(el, "");
-      if (r.id != null) el._msgId = r.id;
-      attachFavRow(el, conv, { msg_id: r.id, content: r.content });
-      // 旧存档以这段后缀标记停止的部分回复，没有单独的状态字段。
-      if (!r.content.endsWith("\n\n（已停止）")) addSkillAction(conv, el.querySelector(".meta"), question, r.content);
-      S.msgs.push({ role: "assistant", content: r.content, msg_id: r.id });
-      if (r.task) receipts.push([el, r.task]);
-    }
+    conv.msgs.push({ role: r.role === "user" ? "user" : "assistant", content: r.content, msg_id: r.id });
   }
+  const receipts = renderHistory(conv, rows);
+  showConv(conv, rows.every(isPlainRow) ? renderHistory : null);
   showView("chat");
   scrollEnd();
   // 这一轮改过文件：从后端取回改动清单（重启后仍在），收据里照样能撤回
@@ -414,6 +397,36 @@ export async function openConv(c) {
       toast(String(e));
     }
   }
+}
+
+function isPlainRow(r) {
+  return r.task == null && (r.role === "user" || r.role === "assistant") && typeof r.content === "string";
+}
+
+// 初次打开和再次显示都先画到未上屏的 conv.dom，不逐条滚动，也不重复写入模型上下文。
+function renderHistory(conv, rows) {
+  const receipts = [];
+  let question = "";
+  for (const r of rows) {
+    if (r.role === "user") {
+      question = r.content;
+      addUserBubble(r.content, null, conv);
+    } else {
+      const el = addAiBubble(conv);
+      const t = el.querySelector(".txt");
+      t.classList.remove("cursor");
+      t.innerHTML = md(r.content);
+      setMeta(el, "");
+      // 初次打开用存档行 id；从已加载的 msgs 重建时沿用稳定 msg_id。
+      const msgId = r.id ?? r.msg_id;
+      if (msgId != null) el._msgId = msgId;
+      attachFavRow(el, conv, { msg_id: msgId, content: r.content });
+      // 旧存档以这段后缀标记停止的部分回复，没有单独的状态字段。
+      if (!r.content.endsWith("\n\n（已停止）")) addSkillAction(conv, el.querySelector(".meta"), question, r.content);
+      if (r.task) receipts.push([el, r.task]);
+    }
+  }
+  return receipts;
 }
 
 export function initHistory() {
