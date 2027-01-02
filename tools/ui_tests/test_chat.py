@@ -177,6 +177,18 @@ async def test_chat(orb_page_72):
     txts = await last.locator(".txt").all_inner_texts()
     check(txts == ["我先看看下载文件夹。", "删好了，重复的那份在悬浮球回收站里。"], f"药丸后面的字另起一段 {txts}")
     nd, meta = await last.locator(".x-ap button:disabled").count(), await last.locator(".meta").inner_text()
+    geo = await last.evaluate("""el => {
+        const meta = el.querySelector('.meta'), row = el.querySelector('.fvr');
+        const detail = [...meta.querySelectorAll('button')].find(b => b.textContent.trim() === '明细');
+        if (!meta || !row || !detail) return { ok: false, why: 'missing' };
+        const m = meta.getBoundingClientRect(), r = row.getBoundingClientRect(), b = detail.getBoundingClientRect();
+        const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+        return { ok: r.top >= m.bottom - 0.5 && r.top - m.bottom <= 8 &&
+            Math.abs((m.left - r.left) - 6) <= 1 && !!hit && (hit === detail || detail.contains(hit)),
+            metaBottom: m.bottom, rowTop: r.top, leftGap: m.left - r.left,
+            hit: hit && hit.textContent.trim(), hitTag: hit && hit.tagName };
+    }""")
+    check(geo["ok"], f"收藏操作行位于用量/明细行之后并保留左对齐，明细按钮中心不被遮挡 {geo}")
     await last.get_by_role("button", name="明细", exact=True).click()
     check(nd >= 4 and "1.8K tokens" in await last.locator(".receipt").inner_text(), f"确认后按钮变灰，结束显示用量 {nd} {meta!r}")
     await last.get_by_role("button", name="收起明细", exact=True).click()
