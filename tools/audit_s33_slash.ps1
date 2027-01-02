@@ -48,12 +48,6 @@ function S33MainWindow([int]$ms = 12000) {
   } 's33 主窗不存在或不可见' $ms
 }
 
-function S33Foreground([IntPtr]$hwnd, [string]$missing, [int]$ms = 2500) {
-  return S33Wait {
-    if ([Audit.W]::GetForegroundWindow() -eq $hwnd) { return $true }
-  } $missing $ms
-}
-
 function S33Find([string]$name, [switch]$Prefix, [switch]$NeedFocus, [int]$ms = 6000) {
   return S33Wait {
     $hw = [Audit.W]::NamedWindow([uint32]$script:appPid, '悬浮球')
@@ -159,7 +153,7 @@ function Invoke-S33SlashAudit {
     if ([Audit.W]::PidAt($BX, $BY) -ne $script:appPid) { throw 's33 小球落点不属于本次程序窗口' }
     Click $BX $BY
     $ask = S33Find '输入问题' -NeedFocus 7000
-    [void](S33Foreground $main 's33 输入框聚焦后主窗不在前台，拒绝发送真实按键' 2500)
+    if ([Audit.W]::GetForegroundWindow() -ne $main) { throw 's33 输入框聚焦后主窗不在前台，拒绝发送真实按键' }
     $v = S33Value $ask.el
     if ($null -ne $v -and $v -ne '') { throw "s33 输入框初始内容非空：$v" }
     Note $sceneId ("准备：主窗 HWND={0} PID={1}，真实点击小球展开后输入框自然聚焦，初始内容为空。" -f $main, $script:appPid)
@@ -168,8 +162,8 @@ function Invoke-S33SlashAudit {
     Scene $sceneId $title 'full' 25 300 {
       if ($prepErr) { throw $prepErr }
       $main = S33MainWindow 4000
-      $ask = S33Find '输入问题' -NeedFocus 2000
-      [void](S33Foreground $main 's33 录制开始时主窗不在前台，拒绝发送真实按键' 2500)
+      $ask = S33Find '输入问题' -NeedFocus 1500
+      if ([Audit.W]::GetForegroundWindow() -ne $main) { throw 's33 录制开始时主窗不在前台，拒绝发送真实按键' }
       M 'slash'
       Key 0xBF
       $opt = S33Find '周报写法' -Prefix 4000

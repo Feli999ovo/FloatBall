@@ -54,7 +54,7 @@ try {
 # Stub readiness checks: main window must be PID/HWND visible and real-sized, bounded polling, no fixed post-start sleep.
 $s33Path = Join-Path $PSScriptRoot 'audit_s33_slash.ps1'
 $s33Src = [IO.File]::ReadAllText($s33Path)
-if ($s33Src -notmatch 'function S33MainWindow' -or $s33Src -notmatch 'function S33Foreground') { throw 'missing bounded readiness helpers' }
+if ($s33Src -notmatch 'function S33MainWindow') { throw 'missing bounded main-window readiness helper' }
 if ($s33Src -match 'Start-App\s*\r?\n\s*MoveTo 120 700\s*\r?\n\s*Start-Sleep') { throw 'fixed sleep after Start-App' }
 if ($s33Src -match 'Start-Sleep -Milliseconds 500') { throw 'fixed 500ms readiness sleep must stay removed' }
 $stub = @'
@@ -79,7 +79,6 @@ namespace Audit {
       else { r.Right = 16; r.Bottom = 16; }
       return true;
     }
-    public static IntPtr GetForegroundWindow() { return IntPtr.Zero; }
   }
 }
 '@

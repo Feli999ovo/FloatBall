@@ -137,7 +137,6 @@ def main():
         "S33Click $opt 'select_skill'",
         "S33Click $pill 'remove_skill'",
         "S33MainWindow",
-        "S33Foreground",
         "GetWindowRect",
         "GetForegroundWindow",
         "RootAt",
