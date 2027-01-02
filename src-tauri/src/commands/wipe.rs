@@ -93,7 +93,7 @@ async fn stop_runtime(state: &State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-/// 在活跃主 WebView 里清掉输入历史 localStorage，等它确认后再删应用数据；
+/// 在活跃主 WebView 里清掉输入历史 localStorage（文本和会话归属），等它确认后再删应用数据；
 /// 不强行删正在使用的 WebView 数据库。
 async fn clear_ask_history(app: &AppHandle) -> Result<(), String> {
     if wipe::local_cleared() {
@@ -104,7 +104,7 @@ async fn clear_ask_history(app: &AppHandle) -> Result<(), String> {
     };
     let token = wipe::local_ack_prepare();
     let script = format!(
-        "(function(){{try{{window.dispatchEvent(new Event(\"fb-wipe-stop-ask-history\"));}}catch(e){{}}var ok=false;try{{localStorage.removeItem(\"fb.askHistory\");ok=localStorage.getItem(\"fb.askHistory\")===null;}}catch(e){{ok=false;}}if(ok){{try{{window.__TAURI__.core.invoke(\"wipe_local_cleared\",{{token:\"{token}\"}});}}catch(e){{}}}}}})();"
+        "(function(){{try{{window.dispatchEvent(new Event(\"fb-wipe-stop-ask-history\"));}}catch(e){{}}var ok=false;try{{localStorage.removeItem(\"fb.askHistory\");localStorage.removeItem(\"fb.askHistoryIds\");ok=localStorage.getItem(\"fb.askHistory\")===null&&localStorage.getItem(\"fb.askHistoryIds\")===null;}}catch(e){{ok=false;}}if(ok){{try{{window.__TAURI__.core.invoke(\"wipe_local_cleared\",{{token:\"{token}\"}});}}catch(e){{}}}}}})();"
     );
     if window.eval(&script).is_err() {
         wipe::local_ack_clear();
