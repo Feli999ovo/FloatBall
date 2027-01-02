@@ -21,6 +21,21 @@ import { showCard } from "./window.js";
 
 export let chatSeq;
 
+// 仅给当前气泡用。llm 的友好提示后可跟服务端原文，流式错误甚至可能整条都是原始诊断。
+function changeErrorHint(message) {
+  if (typeof message !== "string") return "";
+  const [hint] = message.split("：", 1);
+  const http = /^(API Key 不对或没有权限|接口地址或模型名不对|请求太频繁或额度用完了|模型服务那边出错了|请求失败)$/;
+  if (http.test(hint.replace(/（\d{3}）$/, ""))) return hint;
+  if (/^(连不上接口地址|连接超时|连接中断|读不懂返回内容|模型 90 秒没有回应，已停止)$/.test(hint)) return hint;
+  const missingKey = "还没有填 API Key。右键小球 → 设置 → 模型。";
+  if (message.endsWith(missingKey)) return missingKey;
+  if (message === "还没有设置模型。右键小球 → 设置，添加一个模型。") return message;
+  if (message === "定时任务的批准已失效") return message;
+  const budget = /^(已用 \d+ tokens，到了单个任务的上限|已经走了 \d+ 步，到了最多步数)$/;
+  return budget.test(message.replace(/（设置 → Agents → 预算），已停止$/, "")) ? message : "";
+}
+
 export function run(
   currentContent,
   conv = S.conv,
@@ -35,6 +50,8 @@ export function run(
   const forcedSkill = !routineRun && !reviewAgent && skill ? availableSkill(skill)?.id || null : null;
   const userMessage = conv.msgs.at(-1);
   const rewrite = rewriteForMessage(userMessage);
+  const temporary = conv.tmp || conv.tmpChanging;
+  const historyEpoch = conv.historyEpoch;
   const prompt = currentContent ?? userMessage.content;
   const codeTask = HO_RE.test(typeof prompt === "string" ? prompt : prompt[0].text);
   const here = () => conv === S.conv; // 这个对话是不是正显示在卡片里
@@ -85,6 +102,15 @@ export function run(
     renderReceipt(el, tools, confirmations, task, usage, model, changes);
     renderChanges(el, changes, conv);
   };
+  // 只补历史，不把失败回执塞进模型上下文，重试仍认原来的 userMessage。
+  async function saveChangeReceipt(text) {
+    if (!changes.length || temporary) return;
+    // 首条提问可能还在入库；没有对应历史时绝不凭回执新建对话。
+    if (conv.id == null) await conv.history;
+    if (conv.id == null || conv.tmp || conv.tmpChanging || conv.detached || conv.historyEpoch !== historyEpoch) return;
+    // 沿用历史里未完成回复的后缀，重开时不会被当作完整回答存为技能。
+    await saveMsg(conv, "assistant", `${text}\n\n（已停止）`, id);
+  }
   const clearPending = (ask) => {
     if (pendingCards.delete(ask)) {
       syncPending();
@@ -235,6 +261,8 @@ export function run(
         if (msgId != null) el._msgId = msgId;
         syncFavRows();
       });
+      // 尾帧 rAF 已取消，终态 DOM 装完后必须再贴底一次，避免新增 meta、回执和收藏行后停在旧底部。
+      scrollEnd();
       mood("done", 1500);
       if (here()) vcSpeak(el, out);
       if (onDone) onDone({ tokens: used || 0, cost: Number.isFinite(usage?.cost) ? usage.cost : null });
@@ -254,14 +282,24 @@ export function run(
       finish("err");
       txt.classList.remove("cursor");
       el.classList.add("err");
-      txt.textContent = ev.message;
+      if (changes.length) {
+        const note = "本轮出错，文件已有改动。";
+        paint();
+        const status = document.createElement("div");
+        const hint = changeErrorHint(ev.message);
+        status.textContent = hint ? `${note} ${hint}` : note;
+        txt.after(status);
+        saveChangeReceipt(out.trim() ? `${out}\n\n${note}` : note).catch(() => {});
+      } else txt.textContent = ev.message;
       const noKey = /API Key|设置/.test(ev.message);
       setMeta(el, "", {
         retry: routineRun
           ? null // 定时派发已去重；需要重试时从任务详情「立即测试」发起。
-          : () => {
+          : (event) => {
               if (conv.busy || conv.msgs.at(-1) !== userMessage) return;
-              el.remove();
+              if (changes.length)
+                event.currentTarget.remove(); // 保留原任务的改动清单，只移除重试按钮
+              else el.remove();
               goConv(conv);
               run(currentContent, conv, plan, null, reviewAgent, null, skill);
             },
@@ -274,6 +312,7 @@ export function run(
     }
   };
   function finish(st = "done") {
+    if (raf) cancelAnimationFrame(raf);
     if (conv.busy === id) {
       conv.busy = conv.stop = null;
       convs.delete(conv);
@@ -307,12 +346,14 @@ export function run(
     }
   }
   el._stop = () => {
+    if (conv.busy !== id) return;
     invoke("cancel_chat", { id }).catch(() => {});
     finish("stop");
     txt.classList.remove("cursor");
     el.querySelectorAll(".x-ap button, .x-ap input").forEach((b) => (b.disabled = true));
     let answer = null,
       saved = null;
+    if (changes.length && !out.trim()) out = "";
     if (out) {
       txt.innerHTML = md(seg);
       answer = { role: "assistant", content: out };
@@ -320,7 +361,10 @@ export function run(
       saved = saveMsg(conv, "assistant", out + "\n\n（已停止）", changes.length ? id : null, null, answer).catch(
         () => null,
       );
-    } else txt.textContent = "（已停止）";
+    } else {
+      txt.textContent = "（已停止）";
+      saveChangeReceipt("文件已有改动。").catch(() => {});
+    }
     setMeta(el, tools.size ? "" : "已停止");
     receipt();
     if (answer) {
@@ -340,7 +384,7 @@ export function run(
   invoke("chat", {
     id,
     messages: messages.map(({ role, content }) => ({ role, content })),
-    temporary: conv.tmp || conv.tmpChanging,
+    temporary,
     plan,
     routineRun: routineRun && { id: routineRun.id, approval: routineRun.approval, due: routineRun.due },
     reviewAgent: reviewAgent?.id ?? null,
