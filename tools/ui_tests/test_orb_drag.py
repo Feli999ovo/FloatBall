@@ -1,5 +1,6 @@
 import math
 import re
+from datetime import datetime, timedelta, timezone
 
 from ui_support import check, enable_model
 
@@ -102,37 +103,11 @@ async def test_orb_drag(orb_page_72):
     check(abs(lx) < 0.05 and abs(ly) < 0.05, f"拖动中眼睛回到正中、不看指针 ({lx}, {ly})")
     await shot("drag_stretch")
 
-    # 1b 同样的速度下拉伸量和原型参数公式一致：原型每帧 v = v·0.6 + (dx/dt)·0.4，目标 min(|v|·0.12, 0.28)，
-    # 弹簧 sv = (sv + (目标 − st)·0.18)·0.78。匀速 1.5 px/ms 时稳态 st = 0.18，按帧模拟的过冲峰值约 0.2275；
-    # 渲染的缩放 = (1 + st, 1 − 0.6·st)
-    def proto_peak(v_px_ms, frames=90):
-        v = st = sv = peak = 0.0
-        for _ in range(frames):
-            v = v * 0.6 + v_px_ms * 0.4
-            t = min(v * 0.12, 0.28)
-            sv = (sv + (t - st) * 0.18) * 0.78
-            st += sv
-            peak = max(peak, st)
-        return peak, st
+    # 1b 同样的速度下拉伸量和原型参数公式一致（独立确定性时钟用例 test_orb_drag_60hz_peak）；
+    # 这里接着用同一套拖动交互测方向和松手。
     await pg.mouse.up()
     await reset(pg, (700, 400))
     await start_drag(pg)
-    await pg.evaluate("""() => { window.__pk = 0; const t0 = performance.now(); (function f() {
-        window.__pk = Math.max(window.__pk, jellyState().st);
-        if (performance.now() - t0 < 900) requestAnimationFrame(f);
-    })(); }""")
-    await pg.evaluate(STEPS, [24, 0, 16, 45])  # 1.5 px/ms，约 720ms：过冲之后回到稳态
-    peak, steady = proto_peak(1.5)
-    js = await pg.evaluate("jellyState()")
-    mx = await pg.evaluate(MATRIX)
-    pk = await pg.evaluate("window.__pk")
-    check(abs(js["st"] - steady) < 0.01, f"1.5 px/ms 匀速：稳态拉伸与原型公式一致 st={js['st']:.4f}（原型 {steady:.4f}）")
-    check(abs(pk - peak) < 0.08 * peak, f"1.5 px/ms 匀速：过冲峰值与原型逐帧模拟一致 {pk:.4f}（原型 {peak:.4f}）")
-    check(mx and abs(mx[0] - (1 + js["st"])) < 0.003 and abs(mx[3] - (1 - 0.6 * js["st"])) < 0.003,
-          f"缩放 = (1 + st, 1 − 0.6·st)：{mx[0] if mx else None:.4f} × {mx[3] if mx else None:.4f}，st={js['st']:.4f}")
-    await pg.evaluate(STEPS, [48, 0, 16, 30])  # 3 px/ms：目标封顶 0.28（原型 min(|v|·0.12, 0.28)）
-    js = await pg.evaluate("jellyState()")
-    check(abs(js["st"] - 0.28) < 0.01, f"3 px/ms：拉伸封顶在原型的 0.28 st={js['st']:.4f}")
 
     # 2 斜着拖：拉伸方向跟着速度方向转
     await pg.evaluate(STEPS, [0, 24, 16, 16])
@@ -412,3 +387,66 @@ async def test_orb_drag(orb_page_72):
     await pg.keyboard.press("Escape"); await pg.wait_for_timeout(200); await pg.mouse.up(); await pg.wait_for_timeout(700)
     check(not (await pg.evaluate("__mock")).get("dragStarted"), "长按说话不会变成拖动")
     check(not errs, f"无前端报错 {errs}")
+
+
+async def test_orb_drag_60hz_peak(orb_page_72):
+    """1b 校准隔离到确定性时钟：每 60Hz 帧明确喂一步，不受真实 timer/rAF 调度改变物理刺激。"""
+    pg, _, errs = orb_page_72
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    await pg.clock.install(time=start)
+    await pg.reload()
+    await pg.wait_for_function("S.cfg && !morphing")
+    await pg.evaluate("__mock.cfg.hover.on = false; __emit('config')")
+    await reset(pg, (700, 400))
+    await pg.clock.pause_at(start + timedelta(seconds=30))
+
+    # 先挂每帧喂一步的泵（排在 jelly 的 rAF 前面），再手动开始一次拖动，首步给 0 位移。
+    await pg.evaluate("""() => {
+        __mock.dragManual = true;
+        window.__pump = { on: false, dx: 24, left: 0, pk: 0 };
+        (function pump() {
+            if (window.__pump.on && window.__pump.left > 0) {
+                __emit('orb-drag', { dx: window.__pump.dx, dy: 0, dt: 16 });
+                window.__pump.left--;
+            }
+            window.__pump.pk = Math.max(window.__pump.pk, jellyState().st);
+            requestAnimationFrame(pump);
+        })();
+    }""")
+    await pg.mouse.move(48, 48)
+    await pg.mouse.down()
+    await pg.evaluate("0")
+    await pg.mouse.move(56, 48, steps=2)
+    await pg.evaluate("__emit('orb-drag-start', {dx: 0, dy: 0, at: 0, held: 16})")
+    check(await pg.evaluate("jellyState().drag"), "确定性时钟：开始拖动")
+    await pg.evaluate("window.__pump.on = true; window.__pump.left = 45")
+    await pg.clock.run_for(800)  # 45 个 60Hz 步的匀速输入 + 回稳
+
+    def proto_peak(v_px_ms, frames=90):
+        v = st = sv = peak = 0.0
+        for _ in range(frames):
+            v = v * 0.6 + v_px_ms * 0.4
+            t = min(v * 0.12, 0.28)
+            sv = (sv + (t - st) * 0.18) * 0.78
+            st += sv
+            peak = max(peak, st)
+        return peak, st
+    peak, steady = proto_peak(1.5)
+    js = await pg.evaluate("jellyState()")
+    mx = await pg.evaluate(MATRIX)
+    pk = await pg.evaluate("window.__pump.pk")
+    check(abs(js["st"] - steady) < 0.01, f"1.5 px/ms 匀速：稳态拉伸与原型公式一致 st={js['st']:.4f}（原型 {steady:.4f}）")
+    check(abs(pk - peak) < 0.08 * peak, f"1.5 px/ms 匀速：过冲峰值与原型逐帧模拟一致 {pk:.4f}（原型 {peak:.4f}）")
+    check(mx and abs(mx[0] - (1 + js["st"])) < 0.003 and abs(mx[3] - (1 - 0.6 * js["st"])) < 0.003,
+          f"缩放 = (1 + st, 1 − 0.6·st)：{mx[0] if mx else None:.4f} × {mx[3] if mx else None:.4f}，st={js['st']:.4f}")
+
+    await pg.evaluate("window.__pump.dx = 48; window.__pump.left = 30")
+    await pg.clock.run_for(600)
+    js = await pg.evaluate("jellyState()")
+    check(abs(js["st"] - 0.28) < 0.01, f"3 px/ms：拉伸封顶在原型的 0.28 st={js['st']:.4f}")
+
+    await pg.evaluate("window.__pump.on = false")
+    await pg.mouse.up()
+    await pg.clock.resume()
+    await pg.wait_for_timeout(100)
+    check(not errs, "确定性时钟场景无前端报错 " + "; ".join(errs))
