@@ -194,6 +194,19 @@ async def test_esc_preserves_pending_approval(stage_page):
 async def test_share_excludes_both_masks_then_observes_uncovered_cells(stage_page):
     pg, _ = stage_page
     await enable_model(pg)
+    # 本用例测遮罩；严格金额准入需要可信的合成价格和上下文，不连接真实模型。
+    await pg.evaluate('''() => {
+      const m = __mock.cfg.models[0];
+      m.input_cost = 0.01;
+      m.output_cost = 0.02;
+      m.ctx = 128000;
+      m.caps_src = "exact";
+      __mock.mockCost = 0.01;
+      __emit("config");
+    }''')
+    await pg.wait_for_function(
+        "S.cfg.models[0].ctx === 128000 && S.cfg.models[0].input_cost === 0.01 && S.cfg.models[0].caps_src === 'exact'"
+    )
     await pg.evaluate('''async () => {
       const {startSharing, activeShare} = await import('./app/attach.js');
       startSharing(S.conv, {title:'mock', target:{kind:'screen', id:3}});
