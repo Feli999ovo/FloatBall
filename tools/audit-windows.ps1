@@ -376,6 +376,17 @@ public class Rec {
 }
 }
 '@
+# 录制会改变桌面、关闭系统提示框并改配置，只能在专用的 GitHub 托管机上跑。
+# 按名查询仅用于拒绝已有实例；查询失败也必须停下，绝不拿查询结果做清理。
+function Assert-AuditIdle {
+  if ([Diagnostics.Process]::GetProcessesByName('floatball').Length -gt 0) {
+    throw '发现已有 FloatBall 实例，拒绝录制；不会结束已有进程。'
+  }
+}
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw '桌面录制仅限 GitHub 托管的隔离 Windows 审计机' }
+Assert-AuditIdle
+$ExeFull = (Resolve-Path -LiteralPath $Exe).Path
+if ([IO.Path]::GetFileName($ExeFull) -ine 'floatball.exe') { throw '审计程序必须是 floatball.exe' }
 [void][Audit.W]::SetProcessDPIAware()
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
@@ -383,10 +394,11 @@ $shots = Join-Path $Out 'shots'; New-Item -ItemType Directory -Force $shots | Ou
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $SW = $screen.Width; $SH = $screen.Height
 Write-Host "屏幕 ${SW}x${SH}"
-$ExeFull = (Resolve-Path $Exe).Path
 $ExeDir = Split-Path $ExeFull
 $Root = Split-Path $PSScriptRoot
 $rec = New-Object Audit.Rec
+$script:ownedApps = @()
+$script:proc = $null
 $script:appPid = 0
 $script:notes = @()   # 每个场景的备注（没做成、退回的办法……），写进 summary.json
 $script:cpu = @()     # CPU 占用（-Only 里有 cpu 时量），写进 cpu.json
@@ -498,6 +510,38 @@ function Ball {
   if ($r -and $r[2] -le 140) { return @(($r[0] + [int]($r[2] / 2)), ($r[1] + [int]($r[3] / 2))) }
   return $null
 }
+# 只登记 Start-Process -PassThru 的原对象，立即持有句柄；不从窗口或 PID 反查。
+function Register-AuditApp($child) {
+  if (-not $child) { throw '启动未返回 FloatBall 进程对象' }
+  try {
+    $handle = $child.Handle
+    $exited = $child.HasExited
+    if ($exited) { return }   # --settings 可能已转交给主实例并退出
+    $started = $child.StartTime
+    if ($null -eq $exited -or -not $child.Id -or $child.ProcessName -ine 'floatball' -or $null -eq $started -or
+        $null -eq $handle -or $handle -eq [IntPtr]::Zero) { throw '无法确认本次启动的 FloatBall 身份' }
+    $script:ownedApps += [pscustomobject]@{ Child = $child; Id = $child.Id; Handle = $handle; Started = $started }
+  } catch { if (-not $child.HasExited) { throw } }
+}
+function Stop-AuditApps {
+  $script:appPid = 0
+  $script:proc = $null
+  foreach ($entry in $script:ownedApps) {
+    $child = $entry.Child
+    try {
+      $exited = $child.HasExited
+      if ($exited) { continue }
+      if ($null -eq $exited -or $child.Handle -ne $entry.Handle -or $child.Id -ne $entry.Id -or
+          $child.StartTime -ne $entry.Started -or $child.ProcessName -ine 'floatball') {
+        throw '进程身份不符，拒绝结束'
+      }
+      $child.Kill()
+      if (-not $child.WaitForExit(5000)) { throw '等待进程退出超时' }
+    } catch { Write-Warning "清理本次 FloatBall pid=$($entry.Id)：$($_.Exception.Message)" }
+    finally { $child.Dispose() }
+  }
+  $script:ownedApps = @()
+}
 function CfgFiles {
   # 便携模式：程序旁边的 data\（CI 里直接跑 target\release 下的程序就是这样，日志里「配置目录 …\data」）；
   # %APPDATA%\com.floatball.desktop 是安装版的位置，一并照顾
@@ -508,6 +552,7 @@ function Start-App {
   $i = 0
   $script:proc = Start-Process -FilePath $ExeFull -PassThru -RedirectStandardError (Join-Path $Out "app-stderr-$($script:starts).txt") -RedirectStandardOutput (Join-Path $Out "app-stdout-$($script:starts).txt")
   $script:starts++
+  Register-AuditApp $script:proc
   $script:appPid = $script:proc.Id
   for ($i = 0; $i -lt 40 -and -not (MainRect); $i++) { Start-Sleep -Milliseconds 500 }
   if (-not (MainRect)) { Shot '00_没有窗口'; throw '等了 20 秒，悬浮球的窗口没有出现' }
@@ -515,10 +560,8 @@ function Start-App {
   Say '启动后'
 }
 function Stop-App {
-  if ($script:proc -and -not $script:proc.HasExited) { Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue }
-  Get-Process -Name floatball -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Stop-AuditApps
   Start-Sleep -Milliseconds 800
-  $script:appPid = 0
 }
 function Patch-Config {
   # 第一次启动后程序已经写好 config.json：在它上面改（交给 Python，写回不带 BOM，程序才读得了）
@@ -534,7 +577,7 @@ function Patch-Config {
   }
   if (-not $done) { Note 'setup' '没找到程序写的 config.json，假模型没配上：思考/工作/等确认等场景会失败' }
 }
-function Reset-App { Stop-App; Patch-Config; Start-App; MoveTo 120 700; Start-Sleep -Milliseconds 600 }
+function Reset-App { Stop-App; Assert-AuditIdle; Patch-Config; Start-App; MoveTo 120 700; Start-Sleep -Milliseconds 600 }
 function Ensure-Collapsed {
   for ($k = 0; $k -lt 3 -and -not (Ball); $k++) { Esc; Start-Sleep -Milliseconds 700 }
 }
@@ -792,13 +835,7 @@ function D2TrayStart {
   M 'settings_visible'
   D2SettingsSkill 3000
 }
-function Stop-D2App {
-  if ($script:appPid -and $script:proc -and -not $script:proc.HasExited) {
-    Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue
-    [void]$script:proc.WaitForExit(5000)
-  }
-  $script:appPid = 0
-}
+function Stop-D2App { Stop-AuditApps }
 function D2Audits {
   # 补录只接受指定前缀的调度，避免把全量旧审计的产物再撑大。
   if (-not $Only -or -not ((Want 's25') -or (Want 's26') -or (Want 's27') -or (Want 's28') -or (Want 's30'))) { return }
@@ -830,6 +867,7 @@ function D2Audits {
   )
   foreach ($run in $runs) {
     if (-not (Want $run.id)) { continue }
+    Assert-AuditIdle
     # tauri.windows.conf.json 的 ./data 相对 exe：每条路径用新的便携目录，历史、预建窗口、保存的技能互不污染。
     $ExeDir = Join-Path $work ('d2-' + [Guid]::NewGuid().ToString('N'))
     $ExeFull = Join-Path $ExeDir 'floatball.exe'
@@ -1175,7 +1213,9 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   }
 
   if (Want 's23') {
-    Scene 's23_设置窗口打开' '打开设置窗口' 'full' 15 2500 { M 'open'; Start-Process -FilePath $ExeFull -ArgumentList '--settings' }
+    Scene 's23_设置窗口打开' '打开设置窗口' 'full' 15 2500 {
+      M 'open'; Register-AuditApp (Start-Process -FilePath $ExeFull -ArgumentList '--settings' -PassThru)
+    }
     Start-Sleep -Seconds 3
     $sr = MainRect
     if ($sr -and $sr[2] -gt 300) {
