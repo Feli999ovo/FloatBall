@@ -21,15 +21,31 @@ function element() {
   };
 }
 const dom = element(), storage = new Map(), db = new Map(), chats = new Map(), calls = [];
-let nextId = 1, blocked;
+const favorites = [];
+let nextId = 1, nextMsgId = 1, nextFavId = 1, blocked;
 function pause(name) {
   const started = Promise.withResolvers(), gate = Promise.withResolvers();
   blocked = { name, started, gate };
   return { started: started.promise, resume: gate.resolve, fail: () => gate.reject(new Error("模拟失败")) };
 }
+function favoriteView() {
+  return favorites
+    .map((f) => {
+      const msgs = db.get(f.conv_id) || [];
+      return {
+        ...f,
+        conv_exists: db.has(f.conv_id),
+        msg_exists: msgs.some((m) => m.id === f.msg_id && m.role === "assistant"),
+      };
+    })
+    .sort((a, b) => (b.created || 0) - (a.created || 0) || (b.id || 0) - (a.id || 0));
+}
 async function invoke(name, args = {}) {
   calls.push(name);
-  const rows = db.get(args.convId)?.slice();
+  const stored = db.get(args.convId);
+  if (stored) for (const m of stored) if (m.id == null) m.id = nextMsgId++;
+  const rows = stored?.slice();
+  const favRows = favoriteView();
   if (blocked?.name === name) {
     const { started, gate } = blocked;
     blocked = null;
@@ -39,34 +55,85 @@ async function invoke(name, args = {}) {
   switch (name) {
     case "chat": return chats.set(args.id, args.onEvent);
     case "history_append": {
-      const id = rows ? args.convId : nextId++;
-      db.set(id, [...(rows || []), { role: args.role, content: args.content }]);
-      return id;
+      if (args.convId != null && !db.has(args.convId)) throw new Error("这个对话已不存在，不能再写入历史");
+      const convId = args.convId ?? nextId++;
+      const msg = { id: nextMsgId++, role: args.role, content: args.content };
+      if (args.task != null) msg.task = args.task;
+      db.set(convId, [...(db.get(convId) || []), msg]);
+      return { conv_id: convId, msg_id: msg.id };
     }
     case "history_list": return [...db.keys()].map((id) => ({ id, title: String(id), updated: 1 }));
     case "history_load": return rows || [];
-    case "history_delete": return db.delete(args.convId);
-    case "history_clear": return db.clear();
+    case "history_delete":
+      if (args.temporary === true) {
+        for (let i = favorites.length - 1; i >= 0; i--)
+          if (favorites[i].conv_id === args.convId) favorites.splice(i, 1);
+      }
+      db.delete(args.convId);
+      return null;
+    case "history_clear":
+      db.clear();
+      favorites.length = 0;
+      return null;
+    case "favorite_list": return favRows;
+    case "favorite_add": {
+      const msgs = db.get(args.convId) || [];
+      const msg = msgs.find((m) => m.id === args.msgId && m.role === "assistant");
+      if (!msg) throw new Error("只能收藏已保存的助手回答");
+      let f = favorites.find((x) => x.conv_id === args.convId && x.msg_id === args.msgId);
+      if (!f) {
+        f = {
+          id: nextFavId++, conv_id: args.convId, msg_id: args.msgId, conv_title: String(args.convId),
+          content: msg.content, created: Date.now(),
+        };
+        favorites.push(f);
+      }
+      return { ...f, conv_exists: true, msg_exists: true };
+    }
+    case "favorite_remove":
+      for (let i = favorites.length - 1; i >= 0; i--)
+        if (favorites[i].conv_id === args.convId && favorites[i].msg_id === args.msgId) favorites.splice(i, 1);
+      return null;
     default: assert.fail(name);
   }
 }
+const windowListeners = new Map();
+const win = {
+  addEventListener(type, fn) {
+    const list = windowListeners.get(type) || [];
+    list.push(fn);
+    windowListeners.set(type, list);
+  },
+  removeEventListener: noop,
+  dispatchEvent(event) {
+    for (const fn of windowListeners.get(event?.type) || []) fn(event);
+  },
+  __TAURI__: {
+    core: { invoke, Channel: class {} }, event: { listen: noop }, dpi: {}, window: { getCurrentWindow: noop },
+    webview: { getCurrentWebview: () => ({ onDragDropEvent: noop }) },
+  },
+};
 Object.assign(globalThis, {
   devicePixelRatio: 1, addEventListener: noop, requestAnimationFrame: noop, cancelAnimationFrame: noop,
   setInterval: noop, setTimeout: noop, matchMedia: element,
   ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} },
   document: Object.assign(dom, { body: element(), createElement: element, createTextNode: element, createDocumentFragment: element }),
-  window: { addEventListener: noop, __TAURI__: {
-    core: { invoke, Channel: class {} }, event: { listen: noop }, dpi: {}, window: { getCurrentWindow: noop },
-    webview: { getCurrentWebview: () => ({ onDragDropEvent: noop }) },
-  } },
+  window: win,
 });
-Object.defineProperty(globalThis, "localStorage", { value: { getItem: (k) => storage.get(k), setItem: (k, v) => storage.set(k, v) } });
+Object.defineProperty(globalThis, "localStorage", {
+  value: {
+    getItem: (k) => storage.get(k), setItem: (k, v) => storage.set(k, v),
+    removeItem: (k) => storage.delete(k), clear: () => storage.clear(),
+  },
+});
+const dispatchWindow = (type) => win.dispatchEvent({ type });
 
 const state = await import("../src/app/state.js");
 state.initState();
 const { S, $, ask, mutable } = state;
 const conv = await import("../src/app/conversation.js");
 const hist = await import("../src/app/history.js");
+const fav = await import("../src/app/favorites.js");
 const { submitPrompt, sendExplicit, initSend } = await import("../src/app/send.js");
 for (const name of ["appearance", "team", "tasks", "attach", "peek", "receipt", "voice", "chat", "input"]) {
   const mod = await import(`../src/app/${name}.js`);
@@ -252,4 +319,64 @@ assert.deepEqual(saved(), ["其它"]);
 up();
 assert.equal(ask.value, "其它");
 assert(!calls.includes("cancel_chat"));
+
+// 转临时删收藏后，迟到的 favorite_list 快照不能把已删收藏挂回来。
+storage.clear();
+reload();
+conv.newChat();
+const fc = S.conv;
+start(fc, "收藏测试");
+await fc.history;
+finish(fc);
+await conv.historyWrites;
+const favMsgId = await conv.saveMsg(fc, "assistant", "值得收藏");
+assert(Number.isInteger(favMsgId));
+favorites.push({
+  id: nextFavId++, conv_id: fc.id, msg_id: favMsgId, conv_title: String(fc.id),
+  content: "值得收藏", created: Date.now(),
+});
+await fav.loadFavorites();
+assert.equal(fav.getFavorites().length, 1);
+const staleFav = pause("favorite_list");
+const staleRead = fav.loadFavorites();
+await staleFav.started;
+await conv.setTmp(fc, true);
+assert(fc.tmp);
+assert.equal(favorites.length, 0);
+staleFav.resume();
+await staleRead;
+assert.equal(fav.getFavorites().length, 0);
+
+// 清除停写事件后，输入回忆和异步归属更新都不再回写 localStorage。
+storage.clear();
+reload();
+conv.newChat();
+const wc = S.conv;
+const pendingWipe = pause("history_append");
+start(wc, "清除前");
+await pendingWipe.started;
+assert.deepEqual(saved(), ["清除前"]);
+dispatchWindow("fb-wipe-stop-ask-history");
+storage.delete("fb.askHistory");
+storage.delete("fb.askHistoryIds");
+pendingWipe.resume();
+await wc.history;
+assert(!storage.has("fb.askHistory"));
+assert(!storage.has("fb.askHistoryIds"));
+conv.rememberAsk(wc, "直接记");
+conv.newChat();
+const afterWipe = S.conv;
+start(afterWipe, "清除后");
+await afterWipe.history;
+assert(!storage.has("fb.askHistory"));
+assert(!storage.has("fb.askHistoryIds"));
+ask.value = "草稿";
+up();
+assert.equal(ask.value, "草稿");
+reload();
+assert.deepEqual(conv.askHistory, []);
+start(S.conv, "重载后");
+await S.conv.history;
+assert(!storage.has("fb.askHistory"));
+assert(!storage.has("fb.askHistoryIds"));
 console.log("History deletion, late replies, stale opens, failures and input recall passed.");
