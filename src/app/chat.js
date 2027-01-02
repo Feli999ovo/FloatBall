@@ -12,6 +12,7 @@ import { showBudgetWarning, syncProgress } from "./progress.js";
 import { agentModel, renderChanges, renderReceipt, setMeta } from "./receipt.js";
 import { addRewriteAction, rewriteForMessage } from "./rewrite-undo.js";
 import { HO_RE, renderQueue, submitPrompt } from "./send.js";
+import { availableSkill } from "./slash.js";
 import { $, ask, Channel, invoke, mutable, orb, S } from "./state.js";
 import { pendingCards, renderTasks, syncPending } from "./tasks.js";
 import { fmtCny, handoffRow, teamRow } from "./team.js";
@@ -27,8 +28,11 @@ export function run(
   routineRun = null,
   reviewAgent = null,
   onDone = null,
+  skill = null,
 ) {
   const id = "c" + Date.now() + "-" + ++chatSeq;
+  // 独立技能只属于这一轮主控普通提问；审查、定时任务和后续轮次不继承。
+  const forcedSkill = !routineRun && !reviewAgent && skill ? availableSkill(skill)?.id || null : null;
   const userMessage = conv.msgs.at(-1);
   const rewrite = rewriteForMessage(userMessage);
   const prompt = currentContent ?? userMessage.content;
@@ -259,7 +263,7 @@ export function run(
               if (conv.busy || conv.msgs.at(-1) !== userMessage) return;
               el.remove();
               goConv(conv);
-              run(currentContent, conv, plan, null, reviewAgent);
+              run(currentContent, conv, plan, null, reviewAgent, null, skill);
             },
         settings: noKey,
       });
@@ -340,6 +344,7 @@ export function run(
     plan,
     routineRun: routineRun && { id: routineRun.id, approval: routineRun.approval, due: routineRun.due },
     reviewAgent: reviewAgent?.id ?? null,
+    skill: forcedSkill,
     onEvent: ch,
   }).catch((e) => ch.onmessage({ type: "error", message: String(e) }));
 }

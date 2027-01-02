@@ -2,6 +2,7 @@ import { closeShareView } from "./attach.js";
 import { closeSkillDraft } from "./handoff.js";
 import { glanceAt } from "./orb.js";
 import { closeFeedPermission } from "./selection.js";
+import { pickedSkill } from "./slash.js";
 import { host } from "./stage.js";
 import { $, appWin, ask, S, T } from "./state.js";
 import { showView } from "./views.js";
@@ -20,13 +21,13 @@ export function initWindowGlass() {
   T.event.listen("ctx:glance", (e) => glanceAt(e.payload));
   appWin.onFocusChanged(({ payload: focused }) => {
     if (focused || !S.open || S.pinned || S.busy || S.ctx || S.sending) return;
-    if (ask.value.trim() || S.attach.length) return;
+    if (ask.value.trim() || S.attach.length || pickedSkill()) return;
     setTimeout(() => {
       if (!document.hasFocus() && !S.ctx) collapse();
     }, 150);
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && S.open) {
+    if (e.key === "Escape" && !e.isComposing && S.open) {
       if (host) return void collapse();
       if (!$("#feedPermission").hidden) closeFeedPermission();
       else if (!$("#vShare").hidden) closeShareView();

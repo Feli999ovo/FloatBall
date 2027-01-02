@@ -12,6 +12,7 @@ from PIL import Image
 from playwright.async_api import CDPSession, Locator, Page, async_playwright
 from audit_s32_scene import S32_PREP, S32_SCENE
 from audit_s34b_scene import S34B_PREP, S34B_SCENE
+from audit_s33_scene import S33_PREP, S33_SCENE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VW, VH = 1024, 768
@@ -44,6 +45,7 @@ EV_MARK = {"click": ("pointerdown", 0), "down": ("pointerdown", 0), "rclick": ("
            "esc": ("keydown", "Escape"), "enter": ("keydown", "Enter"),
            "moreDown": ("pointerdown", 0), "moreOpen": ("pointerup", 0), "againDown": ("pointerdown", 0), "moreClose": ("pointerup", 0)}
 EV_MARK.update({"star": ("pointerup", 0), "history": ("pointerup", 0), "favorites": ("pointerup", 0), "read_fav": ("pointerup", 0)})
+EV_MARK.update({"slash": ("keydown", "/"), "select_skill": ("pointerup", 0), "remove_skill": ("pointerup", 0)})
 
 
 def fix_marks(run, ev):
@@ -320,6 +322,9 @@ async def record(out, only, url):
     s34b_only = only_clean == ["d1fav"]
     if "d1fav" in only_clean and not s34b_only:
         raise ValueError("d1fav 必须单独调度，不能与旧场景混拼")
+    s33_only = only_clean == ["d1slash"]
+    if "d1slash" in only_clean and not s33_only:
+        raise ValueError("d1slash 必须单独调度，不能与旧场景混拼")
     scenes = SCENES
     if s32_only:
         # 即使以后合入旧的 s32 原型场景，也只用本专用场景，避免同名叠加录制。
@@ -327,8 +332,11 @@ async def record(out, only, url):
     if s34b_only:
         # 只走本专用场景；s34/s3/默认流程不会触发 s34b。
         scenes = [s for s in scenes if s[0].split("_")[0] != "s34b"] + [S34B_SCENE]
+    if s33_only:
+        scenes = [s for s in scenes if s[0].split("_")[0] != "s33"] + [S33_SCENE]
     args = ["--disable-gpu-vsync"]
-    if s32_only:
+    if s32_only or s33_only:
+        # 只允许本次 HTTP 原型源；外部字体/preconnect 不联网。
         args += ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
     if s34b_only:
         # 只允许本次 HTTP 原型源；外部字体/preconnect 不联网。
@@ -343,6 +351,8 @@ async def record(out, only, url):
                 prep = D2_PREP.get(key) or (S32_PREP.get(key) if s32_only else None)
             elif s34b_only:
                 prep = D2_PREP.get(key) or (S34B_PREP.get(key) if s34b_only else None)
+            elif s33_only:
+                prep = D2_PREP.get(key) or (S33_PREP.get(key) if s33_only else None)
             else:
                 prep = D2_PREP.get(key)
             if s32_only:
@@ -350,6 +360,9 @@ async def record(out, only, url):
                     continue
             elif s34b_only:
                 if key != "s34b":
+                    continue
+            elif s33_only:
+                if key != "s33":
                     continue
             elif (only and not any(sid.startswith(o) for o in only)) or (prep and not only):
                 continue
@@ -367,6 +380,16 @@ async def record(out, only, url):
                             await route.abort()
 
                     await ctx.route("**/*", s34b_route)
+                if s33_only:
+                    origin = url.rsplit("/", 1)[0] + "/"
+
+                    async def s33_route(route):
+                        if route.request.url.startswith(origin):
+                            await route.continue_()
+                        else:
+                            await route.abort()
+
+                    await ctx.route("**/*", s33_route)
                 await ctx.add_init_script(CURSOR)
                 page = await ctx.new_page()
                 await page.goto(url); await page.wait_for_timeout(1800)
@@ -382,11 +405,12 @@ async def record(out, only, url):
             err = None
             if prep:
                 try:
-                    if s34b_only:
+                    if s34b_only or s33_only:
                         await page.wait_for_function("document.querySelector('#wall').naturalWidth > 0", timeout=5000)
                     target = await asyncio.wait_for(prep(run), 30)
-                    await target.scroll_into_view_if_needed(timeout=5000)
-                    await target.hover(timeout=5000)
+                    if not s33_only:
+                        await target.scroll_into_view_if_needed(timeout=5000)
+                        await target.hover(timeout=5000)
                     run.target = target
                 except Exception as e:
                     err = f"准备实际入口失败：{type(e).__name__} {e}"[:300]

@@ -16,6 +16,7 @@ import {
   syncPendingCards,
   waitPendingPeek,
 } from "./peek.js";
+import { placeSlash, slashOpen } from "./slash.js";
 import * as stage from "./stage.js";
 import {
   $,
@@ -1049,15 +1050,17 @@ export async function fitNow() {
     h = cardNeed(),
     grow = h > card.offsetHeight || !card.style.height || (S.card && region !== cardRegion),
     menu = moreDd.classList.contains("present"),
+    slash = slashOpen(),
+    popupOpen = menu || slash,
     strip = stage.host ? null : solid(card, h);
   // 长高：先放开再长（同一帧里，原型也是每帧跟着内容长）；变矮：先变矮，画完两帧再收，卡片的边不会被切掉
-  if (strip && grow && !menu) setRegion(...strip);
+  if (strip && grow && !popupOpen) setRegion(...strip);
   if (card.style.height !== h + "px") {
     card.style.height = h + "px";
     glassPos(card);
   }
   // 向上长的卡片每次变高都会移动按钮。按新位置排菜单，不能只在点开时量一次。
-  const popup = menu && placeMore();
+  const popups = [menu && placeMore(), slash && placeSlash()].filter(Boolean);
   if (stage.host) {
     body.style.setProperty("--dead", `${body.classList.contains("flip-y") ? 0 : S.cardMax - h}px`);
     stage.schedule();
@@ -1065,12 +1068,15 @@ export async function fitNow() {
   }
   const [top, bottom] = strip;
   body.style.setProperty("--dead", (body.classList.contains("flip-y") ? 0 : innerHeight - bottom) + "px");
-  if (popup) {
+  if (popups.length) {
     // 小窗的 strip 同时控制裁切和命中，合并菜单实际需要的那一段；不改变卡片高度。
-    setRegion(Math.min(top, Math.floor(popup.top)), Math.max(bottom, Math.ceil(popup.bottom)));
+    setRegion(
+      Math.min(top, Math.floor(Math.min(...popups.map((p) => p.top)))),
+      Math.max(bottom, Math.ceil(Math.max(...popups.map((p) => p.bottom)))),
+    );
     return;
   }
-  if (grow && !menu) return;
+  if (grow && !popupOpen) return;
   await frame();
   await frame();
   if (seq === fitSeq && S.open) setRegion(...solid(card, h));
@@ -1143,6 +1149,7 @@ export async function settle(forceLens = true) {
 
 export function initWindow() {
   /* ───────── 窗口：收起 / 展开 / 拖动 / 贴边 ───────── */
+  mutable.fitNow = fitNow;
   // 贴边：side -1 左、1 右、0 不贴。贴着时窗口有一截在屏幕外，小球外侧被裁平；指针移上去时滑出来露出整颗球
   docked = 0;
   dragEndAt = 0;

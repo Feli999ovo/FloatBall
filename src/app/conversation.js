@@ -233,6 +233,7 @@ export function showConv(c) {
   syncShare();
   syncFavRows();
   scrollEnd();
+  mutable.syncSlash?.();
 }
 
 export function newChat() {

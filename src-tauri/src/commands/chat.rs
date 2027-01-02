@@ -59,6 +59,7 @@ pub fn chat(
     plan: Option<bool>,
     routine_run: Option<routine::RoutineStart>,
     review_agent: Option<String>,
+    skill: Option<String>,
     on_event: Channel<ChatEvent>,
 ) -> Result<(), String> {
     let review = review_agent.is_some();
@@ -95,6 +96,12 @@ pub fn chat(
         None => cfg.lead().clone(),
     };
     let plan = review || (routine_access.is_none() && plan.unwrap_or_default());
+    // 只给主控的普通提问带可选技能；审查和定时任务忽略。是否有效在 Task 里按配置和分配校验。
+    let forced_skill = if routine_access.is_none() && !review {
+        skill
+    } else {
+        None
+    };
     let catalog = state.catalog.lock().unwrap().clone();
     // 仅自动提问：用后端目录价格与模型明确支持的上下文上限，在真正发请求前复核最坏费用。
     let auto_plan = match &auto_share {
@@ -200,6 +207,7 @@ pub fn chat(
         *t.catalog.lock().unwrap() = Some(catalog.clone());
         t.use_mcp(mcp.clone());
         *t.boundary.lock().unwrap() = boundary;
+        t.set_forced_skill(forced_skill.clone());
         let mut r = t.run(&lead, messages.clone(), !review).await;
         let mut prompt = t.prompt.load(std::sync::atomic::Ordering::Relaxed);
         let mut completion = t.completion.load(std::sync::atomic::Ordering::Relaxed);
@@ -233,6 +241,7 @@ pub fn chat(
             t2.use_mcp(mcp);
             // 备用模型接着同一次提问：读过的本地内容、拖进来的文件照旧算
             *t2.boundary.lock().unwrap() = t.boundary.lock().unwrap().clone();
+            t2.set_forced_skill(forced_skill);
             r = t2.run(&l2, messages, !review).await;
             prompt += t2.prompt.load(std::sync::atomic::Ordering::Relaxed);
             completion += t2.completion.load(std::sync::atomic::Ordering::Relaxed);

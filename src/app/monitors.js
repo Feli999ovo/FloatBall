@@ -170,6 +170,16 @@ export function initMonitors() {
     // 改了贴边开关或小球大小：重新贴一次
     if (was !== S.cfg.auto_dock + "|" + S.cfg.orb_size && !S.open) setTimeout(settle, 60);
     if (S.cfg.screen === "main") setTimeout(() => screenCheck(), 120);
+    mutable.syncSlash?.();
+  });
+  // 技能库/存技能/主控分配变化只发 skills:changed：读回配置后重算药丸和候选菜单
+  listen("skills:changed", async () => {
+    try {
+      S.cfg = await invoke("get_config");
+    } catch (_) {
+      return;
+    }
+    mutable.syncSlash?.();
   });
   // 技能库「在对话里试试」：展开对话，输入框里带上这个技能（程序没有原型的「/」调用，改成写明用哪个技能，由你补完再发）
   listen("skill:try", async ({ payload }) => {

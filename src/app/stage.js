@@ -136,6 +136,13 @@ export function measure() {
     visible.push(rect);
     if (menu.classList.contains("on")) hit.push(rect);
   }
+  const slash =
+    !body.classList.contains("collapsed") && !body.classList.contains("resizing") && $("#slash:not([hidden])");
+  if (slash) {
+    const rect = shape(slash, 14);
+    visible.push(rect);
+    hit.push(rect);
+  }
   for (const el of document.querySelectorAll(
     "#peek.on,.x-hvq.on .x-hvb,#hvTip.on,#vcBub.on,#vcRip.on i,#feedCard.on,#toast.on",
   )) {
@@ -241,7 +248,9 @@ export function schedule() {
     paint();
     // Only track finite overlay transitions while they actually run.
     if (
-      body.querySelector("#feedCard.on,.x-hvq.on,#vcRip.on,#vcBub.on,#peek.on,#toast.on,#moreDd.present") &&
+      body.querySelector(
+        "#feedCard.on,.x-hvq.on,#vcRip.on,#vcBub.on,#peek.on,#toast.on,#moreDd.present,#slash:not([hidden])",
+      ) &&
       document.getAnimations().some((a) => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity)
     )
       schedule();

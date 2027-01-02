@@ -127,7 +127,7 @@ export const commands = {
 	 *  提问交给主控（agent.rs）：主控用自己的指令和模型，可以用工具、把步骤交给别的 Agent。
 	 *  主模型出错（还没回一个字）时换备用模型再试一次。
 	 */
-	chat: (id: string, messages: Value[], temporary: boolean | null, plan: boolean | null, routineRun: RoutineStart | null, reviewAgent: string | null, onEvent: Channel<ChatEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("chat", { id, messages, temporary, plan, routineRun, reviewAgent, onEvent }, options),
+	chat: (id: string, messages: Value[], temporary: boolean | null, plan: boolean | null, routineRun: RoutineStart | null, reviewAgent: string | null, skill: string | null, onEvent: Channel<ChatEvent_Deserialize>, options?: InvokeOptions) => __TAURI_INVOKE<null>("chat", { id, messages, temporary, plan, routineRun, reviewAgent, skill, onEvent }, options),
 	cancelChat: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<void>("cancel_chat", { id }, options),
 	/**  追加消息并返回对话 id 和新消息 id；前端收藏助手回答时用返回的 msg_id 作为稳定消息标识。 */
 	historyAppend: (convId: number | null, role: string, content: string, task: string | null, title: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Appended>("history_append", { convId, role, content, task, title }, options),
