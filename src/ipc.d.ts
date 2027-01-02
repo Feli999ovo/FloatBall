@@ -13,7 +13,10 @@ export const commands = {
 	setDefaultModel: (id: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_default_model", { id }, options),
 	/**  模型以外的设置。返回 Some(提示)：已经保存，但有快捷键被别的程序占用了 */
 	savePrefs: (prefs: Prefs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("save_prefs", { prefs }, options),
-	/**  设置窗口取走它的玻璃底图（只取一次，图只在内存里） */
+	/**
+	 *  设置窗口取走它的玻璃底图（只取一次，图只在内存里）。Windows 并行抓屏尚未完成时异步等，
+	 *  不阻塞 UI 线程；没有挂起任务时仍走原槽位。
+	 */
 	settingsBackdrop: (options?: InvokeOptions) => __TAURI_INVOKE<ScreenBackdrop | null>("settings_backdrop", undefined, options),
 	/**  设置窗口启动时取走「要去编辑的 Agent」 */
 	settingsGoto: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("settings_goto", undefined, options),

@@ -230,20 +230,106 @@ pub(crate) struct GlassWin {
     wait_ready: bool,
 }
 
+/// 设置窗底图的异步交接：抓屏线程先把结果放进通道，页面来取时若还没好就异步等，
+/// 不阻塞 UI 线程，也不提前显示无玻璃窗口。
+#[cfg(any(windows, test))]
+struct PendingBackdrop {
+    rx: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<Option<capture::ScreenBackdrop>>>>,
+}
+
+#[cfg(any(windows, test))]
+impl PendingBackdrop {
+    const fn new() -> Self {
+        Self {
+            rx: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn begin(&self) -> tokio::sync::oneshot::Sender<Option<capture::ScreenBackdrop>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.rx.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+        tx
+    }
+
+    fn clear(&self) {
+        *self.rx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// 外层 Some 表示这次打开确实有底图任务；内层 None 表示抓屏失败或被丢弃。
+    async fn take(&self) -> Option<Option<capture::ScreenBackdrop>> {
+        let rx = {
+            let mut guard = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        match rx {
+            Some(rx) => Some(rx.await.ok().flatten()),
+            None => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+static SETTINGS_BACKDROP_WAIT: PendingBackdrop = PendingBackdrop::new();
+#[cfg(windows)]
+static SETTINGS_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 已有设置窗仍在首次隐藏加载（页面底图未好、尚未 reveal）时只复用原流程，不提前 show；
+/// 已可见或最小化的窗口才按普通重复打开带到前面。
+#[cfg(any(windows, test))]
+fn existing_settings_should_show(visible: bool, minimized: bool) -> bool {
+    visible || minimized
+}
+
 fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
     let app = app.clone();
     std::thread::spawn(move || {
+        // 设置窗冷开串行建窗；重复打开等这一次建完后走下面的“已有窗口”分支。
+        #[cfg(windows)]
+        let _settings_build = (spec.label == "settings")
+            .then(|| SETTINGS_BUILD.lock().unwrap_or_else(|e| e.into_inner()));
         if let Some(w) = app.get_webview_window(spec.label) {
+            #[cfg(windows)]
+            if spec.label == "settings"
+                && !existing_settings_should_show(
+                    w.is_visible().unwrap_or(false),
+                    w.is_minimized().unwrap_or(false),
+                )
+            {
+                return;
+            }
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
             return;
         }
-        // Windows：和对话卡片同一种玻璃。窗口还没出现，先截下鼠标所在的整块屏幕、缩小模糊，
-        // 页面把它按窗口位置垫在墨层下面，拖动时跟着挪（见 settings.js 的 placeBackdrop）。
-        // 「透明效果」被用户关掉时不截，用不透明的墨色底。
+        // Windows：设置窗的整屏底图与隐藏建窗并行；其他窗口保持原来的先抓底图再建窗。
         #[cfg(windows)]
-        if system_glass() {
+        let settings_capture = if spec.label == "settings" {
+            if system_glass() {
+                let at = app
+                    .cursor_position()
+                    .map(|p| (p.x as i32, p.y as i32))
+                    .unwrap_or((0, 0));
+                let tx = SETTINGS_BACKDROP_WAIT.begin();
+                let title = spec.title;
+                Some(std::thread::spawn(move || {
+                    let t0 = std::time::Instant::now();
+                    let bd = capture::screen_backdrop(at.0, at.1)
+                        .map_err(|e| log::warn!("{}窗口底图：{e}", title))
+                        .ok();
+                    let _ = tx.send(bd);
+                    t0.elapsed().as_millis()
+                }))
+            } else {
+                SETTINGS_BACKDROP_WAIT.clear();
+                None
+            }
+        } else {
+            None
+        };
+        // Windows：其他窗口沿用原路径（先抓底图再建窗）。
+        #[cfg(windows)]
+        if spec.label != "settings" && system_glass() {
             let at = app
                 .cursor_position()
                 .map(|p| (p.x as i32, p.y as i32))
@@ -291,7 +377,31 @@ fn open_glass_window<R: Runtime>(app: &AppHandle<R>, spec: GlassWin) {
             b
         };
         let b = b.visible(!spec.wait_ready);
-        match b.build() {
+        #[cfg(windows)]
+        let t_build = std::time::Instant::now();
+        let built = b.build();
+        #[cfg(windows)]
+        let build_ms = t_build.elapsed().as_millis();
+        #[cfg(windows)]
+        if built.is_err() && spec.label == "settings" {
+            SETTINGS_BACKDROP_WAIT.clear();
+        }
+        // 抓屏线程在兜底计时前收尾，慢抓屏时不会让 1.5 秒兜底提前露出无玻璃窗口。
+        #[cfg(windows)]
+        let capture_ms = settings_capture.map(|h| h.join().unwrap_or(0));
+        #[cfg(windows)]
+        if let Some(ms) = capture_ms {
+            log::info!(
+                "{}窗口：建窗 {} ms，底图 {} ms（并行）",
+                spec.title,
+                build_ms,
+                ms
+            );
+        }
+        // 建窗锁保持到抓屏收尾：重复打开不会在抓屏线程还在跑时去碰同一个窗口。
+        #[cfg(windows)]
+        drop(_settings_build);
+        match built {
             Err(e) => log::error!("{} window: {e}", spec.label),
             // 页面万一没能自己 show（脚本出错），1.5 秒后兜底显示
             Ok(w) if spec.wait_ready => {
@@ -410,11 +520,18 @@ pub(crate) fn win_avoid(
     }
 }
 
-/// 设置窗口取走它的玻璃底图（只取一次，图只在内存里）
+/// 设置窗口取走它的玻璃底图（只取一次，图只在内存里）。Windows 并行抓屏尚未完成时异步等，
+/// 不阻塞 UI 线程；没有挂起任务时仍走原槽位。
 #[tauri::command]
 #[cfg_attr(feature = "gen-ipc", specta::specta)]
-pub fn settings_backdrop(state: State<'_, AppState>) -> Option<capture::ScreenBackdrop> {
-    state.settings_bd.lock().unwrap().take()
+pub async fn settings_backdrop(
+    state: State<'_, AppState>,
+) -> Result<Option<capture::ScreenBackdrop>, String> {
+    #[cfg(windows)]
+    if let Some(bd) = SETTINGS_BACKDROP_WAIT.take().await {
+        return Ok(bd);
+    }
+    Ok(state.settings_bd.lock().unwrap().take())
 }
 
 /// agent：直接打开这个 Agent 的编辑页（Agent 弹卡的「更换」模型）
@@ -1201,6 +1318,67 @@ mod ctx_tests {
             ctx_rect(1000.0, 740.0, w, h, (0.0, 0.0, 1024.0, 768.0)),
             (784.0, 207.0)
         );
+    }
+
+    fn test_backdrop() -> capture::ScreenBackdrop {
+        capture::ScreenBackdrop {
+            url: "data:image/jpeg;base64,AA==".into(),
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 8,
+        }
+    }
+
+    #[test]
+    fn pending_backdrop_wait_does_not_hold_a_mutex_guard() {
+        fn assert_send<T: Send>(_: T) {}
+        let slot = PendingBackdrop::new();
+        assert_send(slot.take());
+    }
+
+    #[tokio::test]
+    async fn pending_backdrop_waits_for_capture_and_takes_once() {
+        let slot = PendingBackdrop::new();
+        let tx = slot.begin();
+        let bd = test_backdrop();
+        let expected = bd.clone();
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            assert!(tx.send(Some(bd)).is_ok());
+        });
+        assert_eq!(slot.take().await, Some(Some(expected)));
+        assert_eq!(slot.take().await, None);
+        h.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn pending_backdrop_failure_and_drop_return_none() {
+        let slot = PendingBackdrop::new();
+        let tx = slot.begin();
+        tx.send(None).unwrap();
+        assert_eq!(slot.take().await, Some(None));
+        let tx = slot.begin();
+        drop(tx);
+        assert_eq!(slot.take().await, Some(None));
+        assert_eq!(slot.take().await, None);
+    }
+
+    #[tokio::test]
+    async fn pending_backdrop_clear_discards_previous_capture() {
+        let slot = PendingBackdrop::new();
+        let tx = slot.begin();
+        slot.clear();
+        assert!(tx.send(Some(test_backdrop())).is_err());
+        assert_eq!(slot.take().await, None);
+    }
+
+    #[test]
+    fn existing_settings_hidden_loading_is_not_shown_early() {
+        assert!(!existing_settings_should_show(false, false));
+        assert!(existing_settings_should_show(true, false));
+        assert!(existing_settings_should_show(false, true));
+        assert!(existing_settings_should_show(true, true));
     }
 }
 
