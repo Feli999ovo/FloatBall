@@ -65,14 +65,20 @@ namespace Audit {
     public static int Calls = 0;
     public static int Mode = 1;
     public static int ReadyAfter = 3;
+    public static bool SkillsVisible = false;
     public static IntPtr NamedWindow(uint pid, string title) {
       Calls++;
-      if (pid != 4242 || title != "悬浮球") return IntPtr.Zero;
+      if (pid != 4242) return IntPtr.Zero;
+      if (title == "技能库") return new IntPtr(0x30);
+      if (title != "悬浮球") return IntPtr.Zero;
       if (Mode == 0) return new IntPtr(0x10);
       if (Calls < ReadyAfter) return new IntPtr(0x10);
       return new IntPtr(0x20);
     }
-    public static bool IsWindowVisible(IntPtr h) { return h == new IntPtr(0x10) || h == new IntPtr(0x20); }
+    public static bool IsWindowVisible(IntPtr h) {
+      if (h == new IntPtr(0x30)) return SkillsVisible;
+      return h == new IntPtr(0x10) || h == new IntPtr(0x20);
+    }
     public static bool GetWindowRect(IntPtr h, out RECT r) {
       r = new RECT();
       if (h == new IntPtr(0x20)) { r.Right = 120; r.Bottom = 120; }
@@ -94,5 +100,50 @@ try {
   throw 'helper 16x16 window was accepted as main window'
 } catch {
   if ($_.Exception.Message -notmatch '主窗') { throw }
+}
+# Diagnostic branches: collapsed vs expanded-but-name/focus mismatch, with unrelated controls filtered.
+$collapsedControls = @(
+  (S33ControlDiag 'orb' '悬浮球：点一下打开，拖动换位置，右键更多' 'ControlType.Button' $false $false),
+  (S33ControlDiag 'ask' '输入问题' 'ControlType.Edit' $true $false),
+  (S33ControlDiag 'unrelated' '不应输出' 'ControlType.Text' $false $false)
+) | Where-Object { $_ }
+$snap = @{ pid = 4242; main = [IntPtr]0x20; rect = @(862, 310, 120, 120); visible = $true; foreground = $true; skills = 'hidden'; controls = @($collapsedControls) }
+$line = S33DiagText $snap '点击前'
+if ($line -notmatch 'rect=862,310,120,120' -or $line -notmatch 'visible=True' -or $line -notmatch 'foreground=True' -or
+    $line -notmatch 'name=输入问题' -or $line -notmatch 'offscreen=True' -or $line -notmatch 'focus=False') { throw "collapsed diagnostic missing fields: $line" }
+if ($line -match '不应输出') { throw 'unrelated control leaked into diagnostic' }
+
+$expandedControls = @(
+  (S33ControlDiag 'orb' '悬浮球：点一下打开，拖动换位置，右键更多' 'ControlType.Button' $false $false),
+  (S33ControlDiag 'ask' '输入问题（用技能：周报写法）' 'ControlType.Edit' $false $false),
+  (S33ControlDiag 'ask' '输入问题' 'ControlType.Edit' $true $false)
+) | Where-Object { $_ }
+$snap = @{ pid = 4242; main = [IntPtr]0x20; rect = @(644, 4, 364, 426); visible = $true; foreground = $false; skills = 'hidden'; controls = @($expandedControls) }
+$line = S33DiagText $snap '点击后失败'
+if ($line -notmatch 'rect=644,4,364,426' -or $line -notmatch 'foreground=False' -or
+    $line -notmatch 'name=输入问题（用技能：周报写法）' -or $line -notmatch 'offscreen=False' -or $line -notmatch 'focus=False') { throw "expanded mismatch diagnostic missing fields: $line" }
+
+# Startup readiness stub: wait for real main + lens_probe + prewarm + hidden skills window.
+$logPath = Join-Path ([IO.Path]::GetTempPath()) ('s33-ready-' + [Guid]::NewGuid().ToString('N') + '.log')
+try {
+  [IO.File]::WriteAllText($logPath, '', [Text.Encoding]::UTF8)
+  [Audit.W]::Mode = 1; [Audit.W]::ReadyAfter = 3; [Audit.W]::Calls = 0; [Audit.W]::SkillsVisible = $false
+  try {
+    [void](S33StartReady $logPath 350)
+    throw 'readiness accepted before lens_probe/prewarm'
+  } catch { if ($_.Exception.Message -notmatch '启动准备') { throw } }
+  [IO.File]::WriteAllText($logPath, "透镜底图探测：ok`n技能库窗口预先建好：89 ms`n", [Text.Encoding]::UTF8)
+  [Audit.W]::Mode = 1; [Audit.W]::ReadyAfter = 3; [Audit.W]::Calls = 0
+  $readyHw = S33StartReady $logPath 1500
+  if ($readyHw -ne [IntPtr]0x20) { throw 'readiness did not return real main window' }
+  if ([Audit.W]::Calls -lt 4) { throw 'readiness did not poll main/skills window' }
+  [Audit.W]::SkillsVisible = $true; [Audit.W]::Calls = 0
+  try {
+    [void](S33StartReady $logPath 350)
+    throw 'visible skills window accepted as ready'
+  } catch { if ($_.Exception.Message -notmatch '启动准备') { throw } }
+} finally {
+  [Audit.W]::SkillsVisible = $false
+  Remove-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
 }
 Write-Host 'ok audit_s33_offline.ps1'

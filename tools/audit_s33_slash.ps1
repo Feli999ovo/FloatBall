@@ -48,6 +48,84 @@ function S33MainWindow([int]$ms = 12000) {
   } 's33 主窗不存在或不可见' $ms
 }
 
+function S33ControlDiag([string]$id, [string]$name, [string]$type, [bool]$offscreen, [bool]$focus) {
+  if (-not (($name -match '悬浮球|输入') -or ($id -match '(?i)^(ask|orb)$|input'))) { return }
+  $name = ($name -replace '\s+', ' ')
+  if ($name.Length -gt 60) { $name = $name.Substring(0, 60) + '…' }
+  $id = ($id -replace '\s+', ' ')
+  if ($id.Length -gt 40) { $id = $id.Substring(0, 40) + '…' }
+  return "type=$type id=$id name=$name offscreen=$offscreen focus=$focus"
+}
+
+function S33DiagText($snap, [string]$phase) {
+  $rectText = 'none'
+  if ($snap.rect -and @($snap.rect).Count -ge 4) { $rectText = (@($snap.rect)[0..3] -join ',') }
+  $mainText = if ($snap.main -eq [IntPtr]::Zero) { '0x0' } else { '0x{0:X}' -f $snap.main.ToInt64() }
+  $controls = @($snap.controls)
+  $more = 0
+  if ($controls.Count -gt 10) { $more = $controls.Count - 10; $controls = @($controls | Select-Object -First 10) }
+  $controlText = if ($controls.Count) { $controls -join '; ' } else { 'none' }
+  if ($more -gt 0) { $controlText += "; +$more" }
+  $skillsText = if ($snap.skills) { $snap.skills } else { 'none' }
+  return ("诊断({0})：pid={1} main={2} rect={3} visible={4} foreground={5} skills={6} uia=[{7}]" -f $phase, $snap.pid, $mainText, $rectText, $snap.visible, $snap.foreground, $skillsText, $controlText)
+}
+
+function S33StartReady([string]$logPath, [int]$ms = 12000) {
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $hw = [Audit.W]::NamedWindow([uint32]$script:appPid, '悬浮球')
+    if ($hw -ne [IntPtr]::Zero -and [Audit.W]::IsWindowVisible($hw)) {
+      $real = $false
+      $r = New-Object Audit.W+RECT
+      if ([Audit.W]::GetWindowRect($hw, [ref]$r)) { $real = (($r.Right - $r.Left) -ge 80) -and (($r.Bottom - $r.Top) -ge 80) }
+      $probe = $false; $prewarm = $false
+      if (Test-Path -LiteralPath $logPath) {
+        try {
+          $probe = [bool](Select-String -LiteralPath $logPath -Pattern '透镜底图探测：' -SimpleMatch -Quiet -Encoding UTF8 -ErrorAction Stop)
+          $prewarm = [bool](Select-String -LiteralPath $logPath -Pattern '技能库窗口预先建好：' -SimpleMatch -Quiet -Encoding UTF8 -ErrorAction Stop)
+        } catch { $probe = $false; $prewarm = $false }
+      }
+      $skills = [Audit.W]::NamedWindow([uint32]$script:appPid, '技能库')
+      $skillsHidden = $skills -ne [IntPtr]::Zero -and -not [Audit.W]::IsWindowVisible($skills)
+      if ($real -and $probe -and $prewarm -and $skillsHidden) { return $hw }
+    }
+    Start-Sleep -Milliseconds 100
+  } while ($clock.ElapsedMilliseconds -lt $ms)
+  throw 's33 启动准备未完成或主窗不可见'
+}
+
+function S33Diag([string]$phase) {
+  $pidValue = [uint32]$script:appPid
+  $hw = [Audit.W]::NamedWindow($pidValue, '悬浮球')
+  $visible = $false; $rect = $null
+  if ($hw -ne [IntPtr]::Zero) {
+    $visible = [bool][Audit.W]::IsWindowVisible($hw)
+    $r = New-Object Audit.W+RECT
+    if ([Audit.W]::GetWindowRect($hw, [ref]$r)) { $rect = @([int]$r.Left, [int]$r.Top, [int]($r.Right - $r.Left), [int]($r.Bottom - $r.Top)) }
+  }
+  $foreground = $hw -ne [IntPtr]::Zero -and ([Audit.W]::GetForegroundWindow() -eq $hw)
+  $skillsHw = [Audit.W]::NamedWindow($pidValue, '技能库')
+  $skills = if ($skillsHw -eq [IntPtr]::Zero) { 'none' } elseif ([Audit.W]::IsWindowVisible($skillsHw)) { 'visible' } else { 'hidden' }
+  $controls = @()
+  if ($hw -ne [IntPtr]::Zero) {
+    try {
+      $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+      $all = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+      $scanned = 0
+      foreach ($el in $all) {
+        if ($scanned -ge 200 -or $controls.Count -ge 10) { break }
+        $scanned++
+        try {
+          $cur = $el.Current
+          $line = S33ControlDiag ([string]$cur.AutomationId) ([string]$cur.Name) ([string]$cur.ControlType.ProgrammaticName) ([bool]$cur.IsOffscreen) ([bool]$cur.HasKeyboardFocus)
+          if ($line) { $controls += $line }
+        } catch { }
+      }
+    } catch { }
+  }
+  return S33DiagText @{ pid = $pidValue; main = $hw; rect = $rect; visible = $visible; foreground = $foreground; skills = $skills; controls = $controls } $phase
+}
+
 function S33Find([string]$name, [switch]$Prefix, [switch]$NeedFocus, [int]$ms = 6000) {
   return S33Wait {
     $hw = [Audit.W]::NamedWindow([uint32]$script:appPid, '悬浮球')
@@ -140,6 +218,7 @@ function Invoke-S33SlashAudit {
   $data = Join-Path $ExeDir 'data'; $cfg = Join-Path $data 'config.json'
   $appLog = Join-Path $data 'logs\floatball.log'
   $prepErr = $null
+  $prepClock = [Diagnostics.Stopwatch]::StartNew()
   try {
     New-Item -ItemType Directory -Force $data | Out-Null
     Copy-Item -LiteralPath (Resolve-Path $Exe).Path -Destination $ExeFull
@@ -147,17 +226,30 @@ function Invoke-S33SlashAudit {
     if ($LASTEXITCODE -ne 0) { throw '初始化 s33 独立便携配置失败' }
     Start-App
     MoveTo 120 700
-    $main = S33MainWindow 12000
-    $orb = S33Find '悬浮球' -Prefix 12000
+    $readyClock = [Diagnostics.Stopwatch]::StartNew()
+    $main = S33StartReady $appLog 12000
+    $remain = [Math]::Max(1, 12000 - [int]$readyClock.ElapsedMilliseconds)
+    $orb = S33Find '悬浮球' -Prefix $remain
     if ($orb.hwnd -ne $main) { throw 's33 小球控件不属于本次主窗' }
     if ([Audit.W]::PidAt($BX, $BY) -ne $script:appPid) { throw 's33 小球落点不属于本次程序窗口' }
+    $readyMs = [int]$readyClock.ElapsedMilliseconds
+    Note $sceneId ((S33Diag '点击前') + "；就绪等待=${readyMs}ms")
     Click $BX $BY
-    $ask = S33Find '输入问题' -NeedFocus 7000
+    try {
+      $ask = S33Find '输入问题' -NeedFocus 7000
+    } catch {
+      Note $sceneId ((S33Diag '点击后失败') + "；就绪等待=${readyMs}ms")
+      throw
+    }
+    Note $sceneId ((S33Diag '点击后') + "；准备总耗时=$([int]$prepClock.ElapsedMilliseconds)ms")
     if ([Audit.W]::GetForegroundWindow() -ne $main) { throw 's33 输入框聚焦后主窗不在前台，拒绝发送真实按键' }
     $v = S33Value $ask.el
     if ($null -ne $v -and $v -ne '') { throw "s33 输入框初始内容非空：$v" }
     Note $sceneId ("准备：主窗 HWND={0} PID={1}，真实点击小球展开后输入框自然聚焦，初始内容为空。" -f $main, $script:appPid)
-  } catch { $prepErr = $_.Exception.Message }
+  } catch {
+    $prepErr = $_.Exception.Message
+    try { Note $sceneId ((S33Diag '准备失败') + "；错误=$prepErr") } catch { }
+  }
   try {
     Scene $sceneId $title 'full' 25 300 {
       if ($prepErr) { throw $prepErr }
