@@ -261,6 +261,8 @@ export function run(
         if (msgId != null) el._msgId = msgId;
         syncFavRows();
       });
+      // 尾帧 rAF 已取消，终态 DOM 装完后必须再贴底一次，避免新增 meta、回执和收藏行后停在旧底部。
+      scrollEnd();
       mood("done", 1500);
       if (here()) vcSpeak(el, out);
       if (onDone) onDone({ tokens: used || 0, cost: Number.isFinite(usage?.cost) ? usage.cost : null });
