@@ -820,13 +820,7 @@ mod tests {
     }
 
     fn wipe_fixture(f: &Fixture, secrets: &FakeSecrets, trash: &FakeTrash) -> WipeReport {
-        run_wipe(
-            &f.roots,
-            &["keyring:mcp-bbbbbbbb".into()],
-            &[],
-            secrets,
-            trash,
-        )
+        run_wipe(&f.roots, &["mcp-bbbbbbbb".into()], &[], secrets, trash)
     }
 
     #[test]
@@ -924,7 +918,7 @@ mod tests {
         assert!(secrets.remaining().contains("mcp-aaaaaaaa"));
         assert!(!secrets.remaining().contains("mcp-bbbbbbbb"));
 
-        let mut fixed = FakeSecrets::new(&[], &[]);
+        let fixed = FakeSecrets::new(&[], &[]);
         for u in secrets.remaining() {
             fixed.present.lock().unwrap().insert(u);
         }
