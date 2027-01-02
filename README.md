@@ -15,7 +15,9 @@
 ![License](https://img.shields.io/badge/License-MIT-17142A?style=flat-square)
 ![Status](https://img.shields.io/badge/状态-v0.2%20预览-17142A?style=flat-square)
 
-## [下载最新版](../../releases)
+## [下载已发布版本](../../releases)
+
+下文介绍当前源码，安装包功能以对应版本的发布说明为准。已发布的 `v0.2.0` 预览版不含 MCP 客户端、共享控制胶囊和内置更新器。
 
 [定位](#定位) · [能做什么](#能做什么) · [安装](#安装) · [接入模型](#接入模型) · [快捷键](#快捷键) · [隐私与数据](#隐私与数据) · [开发](docs/DEVELOPMENT.md)
 
@@ -55,7 +57,7 @@
 - 共享屏幕后，默认「我问才看」（提问时截取一张画面发给模型），也可在控制胶囊里开启「自动提问」。
 - 选中一段文字后发起提问或处理；划词工具栏默认关闭。
 - 按住右 Alt 说话，也可把 200 KB 以内的文本文件（代码、Markdown、CSV 等）拖进对话；PDF 和图片暂时不支持。
-- 回复支持 Markdown 和代码块；推理模型的思考过程单独显示。
+- 回复支持 Markdown 和代码块。
 - 开临时对话，不读取也不写入 Agent 记忆。
 
 ### 交给 Agent
@@ -102,14 +104,17 @@ macOS 首次截屏提问时，还需在「系统设置 → 隐私与安全性 �
 
 首次启动只显示小球。点开后点「去设置」（或右键小球 → 设置），在「模型」里选预设、填 API Key、测试连接并保存。可以保存多个模型，并指定默认模型。
 
-| 预设 | 接口地址 | 默认模型 |
+模型名留空时，点「测试连接」会用下表中的模型，测试成功后回填。保存时模型名不能为空；请确认服务商或本机已提供该模型。
+
+| 预设 | 接口地址 | 留空时的测试模型 |
 |---|---|---|
-| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o` |
 | DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
-| 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+| 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-max` |
 | Kimi | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` |
 | OpenRouter | `https://openrouter.ai/api/v1` | `openai/gpt-4o-mini` |
-| Ollama（本地） | `http://localhost:11434/v1` | `qwen2.5:7b`，无需 Key |
+| Ollama（本地） | `http://localhost:11434/v1` | `llama3.1:8b`，无需 Key |
+| 自定义 | 需手动填写 | `gpt-4o-mini` |
 
 其他提供 `/chat/completions` 兼容接口的服务也可使用，填写接口地址和模型名即可。
 
@@ -154,7 +159,8 @@ macOS 首次截屏提问时，还需在「系统设置 → 隐私与安全性 �
 | 文件改动清单 | `history.db` 里；修改前的备份在同目录的 `改动备份`，7 天后连同记录一起清理 | `安装目录\data\` 下同名 |
 | 删掉的文件 | 同目录的 `回收站`，不自动清空；设置 → 通用 可以看大小、打开文件夹 | `安装目录\data\回收站`；设置 → 通用 可以看大小、打开文件夹 |
 
-Windows 卸载时勾选「删除应用程序数据」会删除 `data`、API Key 和 MCP 服务器的密钥；不勾选则保留，供重装后继续使用。升级不会删除数据。
+- **Windows**：卸载时不勾选「删除应用程序数据」，会保留安装目录下的 `data` 以及凭据管理器中的 API Key 和 MCP 密钥，供重装后继续使用。勾选后，卸载程序会尝试删除应用的 `data`、API Key 和清单中登记的 MCP 密钥。升级时保留数据和凭据。
+- **macOS**：把应用移到废纸篓不会自动移除应用数据，也不会删除系统钥匙串中的 API Key 或 MCP 条目（环境变量和请求头的值）。
 
 ## 常见问题
 
@@ -162,13 +168,17 @@ Windows 卸载时勾选「删除应用程序数据」会删除 `data`、API Key 
 
 **快捷键和别的软件冲突怎么办？** 到「设置 → 快捷键」重新录一个未被占用的组合键，按住说话也可以录成别的键。
 
-**怎么更新？** 程序启动 30 秒后、之后每天检查一次有没有新版本，只查不下载。有新版本时到「设置 → 通用」点「立即更新」，下载后会先校验签名再安装并重启。可以在同一页关掉「自动检查更新」。装回旧版本时，旧版本可能读不出新版本写的设置；降级前请先备份设置（复制上面「隐私与数据」表里的 `config.json`，连同 `history.db` 一起更稳妥）。
+**怎么更新？** `v0.2.0` 没有内置更新器。新版发布后，需从 [Releases](../../releases) 手动下载安装。
+
+当前源码已实现自动检查更新：默认在启动 30 秒后首次检查，之后每 24 小时一次，只查不下载。更新源提供适用的新版时，可在「设置 → 通用」点「立即更新」，下载后先校验更新包签名，再安装并重启。可以在同一页关掉「自动检查更新」。
+
+装回旧版本时，旧版本可能读不出新版本写的设置；降级前请先备份设置（复制上面「隐私与数据」表里的 `config.json`，连同 `history.db` 一起更稳妥）。
 
 **遇到问题怎么反馈？** 到「设置 → 通用」点「导出诊断包」，会在下载文件夹生成一个 zip，里面是最近的日志、系统和程序版本。设置里的 Key、Token 和自己写的文字已经去掉，路径里的用户名换成了 `~`。程序不会自动上传，要不要发给开发者由你决定。
 
 **日志在哪？** Windows 在 `安装目录\data\logs\floatball.log`；macOS 在 `~/Library/Logs/com.floatball.desktop/floatball.log`。
 
-**怎么彻底卸载？** Windows 卸载时勾选「删除应用程序数据」；macOS 删除应用后，从「钥匙串访问」删除悬浮球保存的 API Key，并清理 `~/Library/Application Support/com.floatball.desktop/`。
+**卸载时会保留哪些数据？** 见[隐私与数据](#隐私与数据)。macOS 可在「钥匙串访问」中按服务名 `com.floatball.desktop` 核对悬浮球的条目，MCP 条目账户名以 `mcp-` 开头。
 
 ## 不做清单
 
@@ -202,7 +212,7 @@ Windows 卸载时勾选「删除应用程序数据」会删除 `data`、API Key 
 - [x] 后台任务、定时任务、技能库、Agent 独立记忆、集中待办
 - [ ] 系统原生材质（Windows Mica / macOS Liquid Glass）
 - [ ] PDF 与图片附件
-- [ ] 自动更新
+- [x] 自动检查更新，用户确认后下载、验签并安装（需已发布的更新源）
 - [ ] Apple 公证与 Windows 代码签名
 - [ ] 设置导入导出
 
