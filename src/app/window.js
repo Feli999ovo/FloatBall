@@ -566,9 +566,17 @@ function cardLater(t0 = performance.now()) {
   );
 }
 
+// 当前对话是否正在执行团队任务（只有团队事件给 task.team 置位；别的对话、单 Agent、普通工具都不算）
+function teamRunning() {
+  const t = S.conv?.task;
+  return !!(t && t.st === "run" && t.team);
+}
+
 // 展开时眼睛照原型是待机的样子（原型「聆听」只给按住说话用、展开后没有悬停「好奇」）；出错、完成、等你这些有自己的计时，不在这里盖掉
 function eyesIdle() {
-  if (/\bs-(sleep|curious|listen)\b/.test(orb.className) && !mutable.vc) mood("idle");
+  if (mutable.vc) return;
+  if (/\bs-(sleep|curious|listen)\b/.test(orb.className) || (teamRunning() && /\bs-work\b/.test(orb.className)))
+    mood("idle");
 }
 
 /* 展开（照原型 expand()）：先把窗口换成展开的版面 —— 小球留在屏幕上原来的地方、还是收起的样子（有舞台窗口时只是网页里挪个框，
@@ -793,6 +801,7 @@ async function expandNow(view, from, releasedAt) {
 // 出错、完成等带计时的表情（mood(name, ms)）留着，到点自己回 idle，不能被收起盖掉（审计 s14）
 function restMood() {
   if (/\bs-(listen|curious)\b/.test(orb.className)) mood("idle");
+  else if (/\bs-idle\b/.test(orb.className) && teamRunning()) mood("work");
 }
 
 /* 收起（照原型 collapse()）：形变时间轴按 1.5 倍速倒放（约 600ms），卡片同时裁切着收回去；
