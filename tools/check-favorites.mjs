@@ -385,6 +385,10 @@ hist.initHistory();
 const click = (el) => el.onclick({ stopPropagation: noop });
 const aiBubble = (msgId) => $("#msgs").querySelectorAll(".m.ai").find((el) => el._msgId === msgId);
 const starOf = (msgId) => aiBubble(msgId).querySelector(".fvr").querySelector(".fvs");
+const copyCount = (msgId) =>
+  aiBubble(msgId)
+    .querySelectorAll("button")
+    .filter((b) => b.textContent === "复制").length;
 const favButton = (key) => $("#favSeg").querySelectorAll("[data-fv]").find((b) => b.dataset.fv === key);
 
 // 历史列表和收藏筛选标签初始化
@@ -397,6 +401,7 @@ assert.ok(favButton("all") && favButton("fav"));
 await hist.openConv({ id: conv1.id, title: "会话一" });
 assert.equal(S.conv.id, conv1.id);
 const msg1 = conv1.msgs[1].id;
+assert.equal(copyCount(msg1), 1, "历史回答只有一份复制按钮");
 const star1 = starOf(msg1);
 assert.equal(star1.getAttribute("aria-pressed"), "false");
 await click(star1);
@@ -415,6 +420,7 @@ assert.equal($("#toast").textContent, "已复制");
 await hist.openConv({ id: conv2.id, title: "会话二" });
 assert.equal(S.conv.id, conv2.id);
 const msg2 = conv2.msgs[1].id;
+assert.equal(copyCount(msg2), 1, "每条历史回答只保留一个复制按钮");
 const star2 = starOf(msg2);
 assert.equal(star2.getAttribute("aria-pressed"), "false", "同文回答不串星标");
 await click(star2);

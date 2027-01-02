@@ -407,7 +407,7 @@ export async function openConv(c) {
       const t = el.querySelector(".txt");
       t.classList.remove("cursor");
       t.innerHTML = md(r.content);
-      setMeta(el, "", { copy: r.content });
+      setMeta(el, "");
       if (r.id != null) el._msgId = r.id;
       attachFavRow(el, conv, { msg_id: r.id, content: r.content });
       // 旧存档以这段后缀标记停止的部分回复，没有单独的状态字段。

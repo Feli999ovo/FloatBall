@@ -25,6 +25,11 @@ async def _favorite_list(pg):
     return await pg.evaluate("async () => await __TAURI__.core.invoke('favorite_list')")
 
 
+async def _each_answer_single_copy(pg):
+    return await pg.evaluate("""() => [...document.querySelectorAll('#msgs .m.ai')].every(b =>
+        [...b.querySelectorAll('button')].filter(x => x.textContent.trim() === '复制').length === 1)""")
+
+
 async def test_favorite_snapshot_switching_and_model_context(orb_page):
     pg, shot, errors = orb_page
     await _open_chat(pg)
@@ -32,6 +37,7 @@ async def test_favorite_snapshot_switching_and_model_context(orb_page):
 
     await pg.evaluate("__mock.replyText = '相同的回答'")
     await _send(pg, '问题一', 1)
+    check(await _each_answer_single_copy(pg), '完成回答恰有一个复制按钮')
     rows = pg.locator('#msgs .m.ai .fvr')
     star = rows.last.locator('.fvs')
     check(await rows.last.is_visible() and await star.get_attribute('aria-pressed') == 'false', '回答下出现收藏行，初始未收藏')
@@ -54,6 +60,7 @@ async def test_favorite_snapshot_switching_and_model_context(orb_page):
     # 第二轮同样正文：不同消息 id 的收藏互不串联；发送给模型的上下文只有 role/content
     await pg.evaluate("__mock.replyText = '相同的回答'")
     await _send(pg, '问题二', 2)
+    check(await _each_answer_single_copy(pg), '多条回答每条恰有一个复制按钮')
     rows = pg.locator('#msgs .m.ai .fvr')
     check(await rows.count() == 2, '第二轮回答也有收藏行')
     second = rows.nth(1).locator('.fvs')
@@ -97,9 +104,10 @@ async def test_favorite_snapshot_switching_and_model_context(orb_page):
     await pg.wait_for_selector('#favRo', state='hidden')
     check(await pg.is_visible('#favSeg') and await pg.is_visible('#histList'), '返回后恢复收藏列表和筛选')
 
-    # 切到新对话后点收藏，打开原会话并高亮对应回答
+    # 切到新对话后点收藏，打开原会话并高亮对应回答（清掉内存映射，走真实 history_load）
     await pg.click('#newBtn')
     await pg.wait_for_function("!S.busy && document.querySelectorAll('#msgs .m').length === 0")
+    await pg.evaluate("async id => { const m = await import('./app/conversation.js'); m.liveById.delete(id); }", conv_id)
     await pg.click('#histBtn')
     await pg.wait_for_selector('#favSeg [data-fv=fav]')
     await pg.locator('#favSeg [data-fv=fav]').click()
@@ -108,7 +116,31 @@ async def test_favorite_snapshot_switching_and_model_context(orb_page):
     await pg.wait_for_function("document.querySelector('#msgs .m.ai')?.classList.contains('fvflash')")
     check(await pg.evaluate("S.conv.id") == conv_id and await pg.is_hidden('#favRo'),
           '打开收藏切回原会话并高亮回答')
+    check(await _each_answer_single_copy(pg), '切回历史回答仍恰有一个复制按钮')
     await shot('favorites_chat')
+    assert not errors
+
+
+async def test_stopped_answer_keeps_single_copy(orb_page):
+    pg, shot, errors = orb_page
+    await _open_chat(pg)
+    await pg.evaluate("__mock.slow = true")
+    await pg.fill('#ask', '停止回答测试')
+    await pg.press('#ask', 'Enter')
+    await pg.wait_for_function("""() => {
+        const row = document.querySelector('#stopRow');
+        const txt = document.querySelector('#msgs .m.ai .txt');
+        return row && !row.hidden && txt && txt.textContent.length > 0;
+    }""", timeout=8000)
+    await pg.click('#stopBtn')
+    await pg.wait_for_function("document.querySelector('#stopRow').hidden", timeout=5000)
+    await pg.evaluate("__mock.slow = false")
+    last = pg.locator('#msgs .m.ai').last
+    body = (await last.locator('.txt').inner_text()).strip()
+    check(body != '' and '已停止' in await last.inner_text(), f'停止且有正文的回答保留正文与停止标记 {body!r}')
+    check(await last.locator('button').filter(has_text='复制').count() == 1
+          and await last.locator('.fvr [data-f=copy]').count() == 1,
+          '停止且有正文的回答只保留一个收藏行复制按钮')
     assert not errors
 
 

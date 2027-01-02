@@ -196,7 +196,7 @@ export function run(
         ? ` · 约 ${fmtCny(usage.cost)}${Number(S.cfg?.usd_cny) === 7.2 ? "（默认汇率）" : ""}`
         : "";
       const usageLine = used ? `${model} · ${fmtTok(used)} tokens${cost}` : `${model}${cost}`;
-      setMeta(el, tools.size ? "" : usageLine, { copy: out });
+      setMeta(el, tools.size ? "" : usageLine);
       receipt();
       const meta = el.querySelector(".meta");
       addRewriteAction(meta, rewrite, out);
@@ -317,7 +317,7 @@ export function run(
         () => null,
       );
     } else txt.textContent = "（已停止）";
-    setMeta(el, tools.size ? "" : "已停止", out ? { copy: out } : {});
+    setMeta(el, tools.size ? "" : "已停止");
     receipt();
     if (answer) {
       attachFavRow(el, conv, answer);

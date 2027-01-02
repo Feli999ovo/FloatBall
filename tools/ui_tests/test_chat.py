@@ -118,7 +118,8 @@ async def test_chat(orb_page_72):
     cls = await pg.get_attribute("#orb", "class")
     check("s-done" not in cls, f"1.5 秒后不再是完成表情 ({cls})")
     await shot("05_done")
-    await pg.click(".m.ai .meta button:has-text('复制')")
+    # 复制动作在收藏单行 .fvr 中，不再放在 .meta（语义等价更新选择器）。
+    await pg.click(".m.ai .fvr [data-f=copy]")
     clip = await pg.evaluate("navigator.clipboard.readText()")
     check("三个要点" in clip, "复制回复")
 
