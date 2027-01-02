@@ -113,6 +113,8 @@ impl Config {
         let id = (1..=MAX_MODELS)
             .find(|i| !self.models.iter().any(|x| x.id == *i))
             .ok_or(format!("最多保存 {MAX_MODELS} 个模型"))?;
+        // 旧配置可能还引用着已删除的编号，不能让新模型接收它的录音。
+        self.voice.invalidate_model(id);
         m.id = id;
         self.models.push(m);
         if self.current().is_none() {
@@ -124,6 +126,7 @@ impl Config {
     /// 删掉一个模型；删的是默认模型时，默认换成剩下的第一个
     pub fn remove(&mut self, id: u32) {
         self.models.retain(|m| m.id != id);
+        self.voice.invalidate_model(id);
         for a in &mut self.agents {
             if a.model == id {
                 a.model = 0;

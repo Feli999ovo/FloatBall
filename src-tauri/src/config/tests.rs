@@ -173,6 +173,82 @@ fn voice_normalizes() {
 }
 
 #[test]
+fn voice_deleted_target_stays_invalid_after_reload_and_slot_reuse() {
+    use crate::commands::voice::transcription_model;
+
+    let mut c = Config::default();
+    let a = c.upsert(model("a")).unwrap().0;
+    let b = c.upsert(model("b")).unwrap().0;
+    c.voice.engine = "provider".into();
+    c.voice.model = b;
+    assert_eq!(transcription_model(&c).unwrap().unwrap().id, b);
+
+    c.remove(b);
+    assert_eq!(c.default_model, a);
+    assert_ne!(c.voice.model, 0);
+    assert!(transcription_model(&c).unwrap_err().contains("重新选择"));
+    let mut c = parse_config(&serde_json::to_vec(&c).unwrap()).unwrap();
+    let replacement = c.upsert(model("c")).unwrap().0;
+    assert_eq!(replacement, b);
+    assert_ne!(c.voice.model, replacement);
+    assert!(transcription_model(&c).unwrap_err().contains("重新选择"));
+
+    c.voice.model = 0;
+    assert_eq!(transcription_model(&c).unwrap().unwrap().id, a);
+    c.voice.model = replacement;
+    assert_eq!(transcription_model(&c).unwrap().unwrap().model, "c");
+}
+
+#[test]
+fn voice_system_ignores_deleted_target_but_provider_requires_reselection() {
+    use crate::commands::voice::transcription_model;
+
+    let mut c = Config::default();
+    let id = c.upsert(model("a")).unwrap().0;
+    c.voice.model = id;
+    c.remove(id);
+    assert_eq!(transcription_model(&c), Ok(None));
+    assert_eq!(c.upsert(model("b")).unwrap().0, id);
+    assert_eq!(transcription_model(&c), Ok(None));
+    c.voice.engine = "provider".into();
+    assert!(transcription_model(&c).unwrap_err().contains("重新选择"));
+}
+
+#[test]
+fn voice_legacy_missing_target_is_not_claimed_by_new_models() {
+    use crate::commands::voice::transcription_model;
+
+    let mut c = parse_config(br#"{"voice":{"engine":"provider","model":2}}"#).unwrap();
+    assert!(transcription_model(&c).unwrap_err().contains("重新选择"));
+    c.upsert(model("a")).unwrap();
+    assert!(transcription_model(&c).unwrap_err().contains("重新选择"));
+    assert_eq!(c.upsert(model("b")).unwrap().0, 2);
+    assert!(transcription_model(&c).unwrap_err().contains("重新选择"));
+}
+
+#[test]
+fn voice_default_follows_default_and_other_deletions_keep_explicit_target() {
+    use crate::commands::voice::{transcription_model, VOICE_NO_PROVIDER};
+
+    let mut c = parse_config(br#"{"voice":{"engine":"provider"}}"#).unwrap();
+    assert_eq!(transcription_model(&c), Err(VOICE_NO_PROVIDER));
+    let a = c.upsert(model("a")).unwrap().0;
+    let b = c.upsert(model("b")).unwrap().0;
+    c.default_model = b;
+    assert_eq!(transcription_model(&c).unwrap().unwrap().id, b);
+    c.remove(b);
+    assert_eq!(c.voice.model, 0);
+    assert_eq!(transcription_model(&c).unwrap().unwrap().id, a);
+    c.default_model = b; // 旧配置默认编号不存在时，仍用第一个模型。
+    assert_eq!(transcription_model(&c).unwrap().unwrap().id, a);
+    c.voice.model = a;
+    c.upsert(model("c")).unwrap();
+    c.remove(b);
+    assert_eq!(c.voice.model, a);
+    assert_eq!(transcription_model(&c).unwrap().unwrap().id, a);
+}
+
+#[test]
 fn sel_normalizes_and_matches_apps() {
     let s = Sel {
         on: true,
