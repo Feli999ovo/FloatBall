@@ -582,11 +582,11 @@ impl Changes {
 
     pub fn undo(&self, id: &str, confirm_changed: bool, trash: &Path) -> Result<bool, AppError> {
         if crate::wipe::is_wiping() {
-            return Err("正在清除全部数据和密钥".into());
+            return Err(AppError::new(ErrorKind::Conflict, "正在清除全部数据和密钥"));
         }
         let mut inner = self.0.lock().unwrap();
         if crate::wipe::is_wiping() {
-            return Err("正在清除全部数据和密钥".into());
+            return Err(AppError::new(ErrorKind::Conflict, "正在清除全部数据和密钥"));
         }
         inner.prune(SystemTime::now());
         let change = inner
