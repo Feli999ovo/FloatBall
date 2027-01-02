@@ -635,13 +635,9 @@ fn install_main_window_filter(w: &tauri::WebviewWindow) {
         if msg == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_KEYMENU as usize {
             return 0;
         }
-        // s28：任务卡切到技能库时，失焦重绘会在无装饰的主窗上露出原生标题栏。
+        // 按下小球激活主窗（s36）和切到技能库失焦（s28）时，重绘都可能露出原生标题栏。
         // WM_NCACTIVATE 的 lParam = -1 只禁止 DefWindowProc 重绘非客户区；仍透传消息和返回值。
-        let lp = if msg == WM_NCACTIVATE && wp == 0 {
-            -1
-        } else {
-            lp
-        };
+        let lp = if msg == WM_NCACTIVATE { -1 } else { lp };
         unsafe { DefSubclassProc(h, msg, wp, lp) }
     }
     let Ok(h) = w.hwnd() else { return };
