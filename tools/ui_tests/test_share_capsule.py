@@ -6,8 +6,25 @@ from ui_support import (
 )
 
 
-async def _start_share(pg):
+async def _enable_share_model(pg):
     await enable_model(pg)
+    # 严格金额模式的可信假价格、目录来源的完整上下文上限与费用回报（离线 mock，不连真实模型）。
+    await pg.evaluate('''() => {
+        const m = __mock.cfg.models[0];
+        m.input_cost = 0.01;
+        m.output_cost = 0.02;
+        m.ctx = 128000;
+        m.caps_src = "exact";
+        __mock.mockCost = 0.01;
+        __emit("config");
+    }''')
+    await pg.wait_for_function(
+        "S.cfg.models[0].ctx === 128000 && S.cfg.models[0].input_cost === 0.01 && S.cfg.models[0].caps_src === 'exact'"
+    )
+
+
+async def _start_share(pg):
+    await _enable_share_model(pg)
     await pg.evaluate("newChat()")
     await pg.evaluate("__emit('menu', 'share')")
     await pg.wait_for_selector("#shareList button:nth-child(2)")
@@ -91,6 +108,8 @@ async def test_share_capsule_window(orb_page):
     await pg.evaluate("__mock.sig = new Array(576).fill(100).map((v, i) => i < 40 ? 200 : v)")
     await pg.wait_for_function("__mock.lastMessages?.some(m => m.role === 'user' && JSON.stringify(m.content).includes('盯着数字，不对就提醒我'))", timeout=8000)
     await pg.wait_for_function("!S.busy")
+    check(await pg.evaluate("__mock.lastMessages?.at(-1)?.content?.some?.(p => p?.type === 'fb_auto_share' && p.max_output_tokens === 512 && p.remaining_cny <= 1)"),
+          "自动提问请求带后端复核标记、输出上限和本次剩余额度")
     check(await pg.evaluate(caps) == n + 1 and await pg.evaluate("[...document.querySelectorAll('#msgs .shauto')].length") == 1,
           "画面变了并停稳：截一张、按指令自动问一次，前面有「自动 · 画面变化」小签")
     await shot("share_capsule_auto_reply")
@@ -115,7 +134,7 @@ async def test_share_capsule_window(orb_page):
 async def test_share_capsule_handoff_and_stale_exit(orb_page):
     """A 自动共享 → B 共享 → 停 B：原窗交回 A，等新绑定就绪再探测。"""
     pg, _, errs = orb_page
-    await enable_model(pg)
+    await _enable_share_model(pg)
     await pg.evaluate("""async () => {
       const at = await import('./app/attach.js'), sc = await import('./app/sharecap.js');
       window.startMockShare = (conv, title, id) => at.startSharing(conv, {title, target: {kind: 'screen', id}});
@@ -250,7 +269,7 @@ async def _restart_share(pg):
 
 
 async def test_share_auto_default_and_limits(orb_page):
-    """自动提问默认关闭（不记住上次开启状态），并受单次共享硬上限约束：20 次 / ¥1.00 / 无价格资料时 100k Token，且不计手动提问。"""
+    """自动提问默认关闭（不记住上次开启状态），并受单次共享严格金额上限约束：20 次 / ¥1.00；无价格资料时在发送前拦截（不再靠 100k Token 兜底），且不计手动提问。"""
     pg, shot, errs = orb_page
     await _start_share(pg)
     await pg.evaluate("expand('chat')")
@@ -275,6 +294,8 @@ async def test_share_auto_default_and_limits(orb_page):
         await pg.fill("#ask", f"手动提问 {k}")
         await pg.press("#ask", "Enter")
         await pg.wait_for_function("!S.busy", timeout=8000)
+    check(await pg.evaluate("!JSON.stringify(__mock.lastMessages?.at(-1)?.content).includes('fb_auto_share')"),
+          "手动提问不带自动提问标记（手动路径不变）")
     for _ in range(19):
         await _run_auto_once(pg)
     check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "auto", "第 19 次自动提问后仍保持开启")
@@ -303,19 +324,75 @@ async def test_share_auto_default_and_limits(orb_page):
     tt = await pg.text_content("#toast")
     check(st["mode"] == "ask" and "¥1.00" in tt, f"自动提问预估花费到 ¥1.00 自动停并提示 {st} {tt!r}")
 
-    # 4. 无价格资料（cost 为 null）：按累计 Token 100k 停（手动提问的 Token 不计入）
+    # 4. 无价格资料：新规格要求比旧 100k Token 更严——发送前就拦下，不截图、不发请求、不计自动次数。
+    # 保留旧场景的 80k / 100k 与“手动提问不计入”测试力度：手动先走到 80k，再走过 100k，自动仍保持 ask。
     await _restart_share(pg)
+    await pg.evaluate('''() => {
+        const m = __mock.cfg.models[0];
+        delete m.input_cost;
+        delete m.output_cost;
+        delete m.ctx;
+        delete m.caps_src;
+        __emit("config");
+    }''')
+    await pg.wait_for_function(
+        "S.cfg.models[0].input_cost === undefined && S.cfg.models[0].ctx === undefined && S.cfg.models[0].caps_src === undefined"
+    )
     await pg.evaluate("__mock.mockCost = null; __mock.mockUsage = { prompt: 30000, completion: 10000 }")
+    chats = "__mock.calls.filter(x => x === 'chat').length"
+    caps = "__mock.calls.filter(x => x === 'capture_shared').length"
+    c0, n0 = await pg.evaluate(chats), await pg.evaluate(caps)
     await _act(pg, "auto", "自动 Token 测试")
-    await pg.fill("#ask", "手动大 Token")
-    await pg.press("#ask", "Enter")
-    await pg.wait_for_function("!S.busy", timeout=8000)
-    await _run_auto_once(pg)
-    await _run_auto_once(pg)
-    check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "auto", "无价格资料时自动提问累计 80k 未到 100k 上限")
-    await _run_auto_once(pg)
     st = await pg.evaluate(f"{_sent('cap:state')}.at(-1)")
     tt = await pg.text_content("#toast")
-    check(st["mode"] == "ask" and "100k" in tt, f"无价格资料时自动提问累计到 100k Token 自动停并提示 {st} {tt!r}")
+    check(st["mode"] == "ask" and ("没有可靠价格资料" in tt or "不能自动提问" in tt),
+          f"无价格资料：开启自动提问前就拦截并说明原因 {st} {tt!r}")
+    check(await pg.evaluate(chats) == c0 and await pg.evaluate(caps) == n0,
+          "无价格资料：拦截后不截图也不发模型请求")
+    # 中间 3 次是纯手动提问：每次都要等真正完成，且 chat / capture_shared 各严格 +1、请求不带自动标记。
+    for k in range(3):
+        text = f"手动大 Token {k}"
+        bchat, bcap = await pg.evaluate(chats), await pg.evaluate(caps)
+        await pg.fill("#ask", text)
+        await pg.press("#ask", "Enter")
+        await pg.wait_for_function(
+            """([text, wantChat]) => {
+                const c = __mock.lastMessages?.at(-1)?.content;
+                const t = typeof c === 'string' ? c : c?.[0]?.text;
+                return !S.busy && t === text && __mock.calls.filter(x => x === 'chat').length === wantChat;
+            }""",
+            arg=[text, bchat + 1],
+            timeout=8000,
+        )
+        marker_free = await pg.evaluate(
+            """([text]) => {
+                const last = __mock.lastMessages?.at(-1);
+                const c = last?.content;
+                const parts = Array.isArray(c) ? c : [{ type: 'text', text: c }];
+                return last?.role === 'user' && parts.some(p => p?.type === 'text' && p.text === text) &&
+                    parts.every(p => p?.type !== 'fb_auto_share');
+            }""",
+            [text],
+        )
+        check(await pg.evaluate(chats) == bchat + 1,
+              f"手动第 {k + 1} 次：chat 严格 +1（{bchat}→{bchat + 1}）")
+        check(await pg.evaluate(caps) == bcap + 1,
+              f"手动第 {k + 1} 次：capture_shared 严格 +1（{bcap}→{bcap + 1}）")
+        check(marker_free, f"手动第 {k + 1} 次：请求是手动路径，不带 fb_auto_share 标记")
+        if k == 1:
+            check((await pg.evaluate(f"{_sent('cap:state')}.at(-1)"))["mode"] == "ask",
+                  "手动提问累计 80k 不计入自动提问，也不会放行无价自动请求")
+    check(await pg.evaluate(chats) == c0 + 3 and await pg.evaluate(caps) == n0 + 3,
+          "三次手动提问后总增量严格为 3 次手动 chat 与 3 次手动 capture_shared")
+    c_before, n_before = await pg.evaluate(chats), await pg.evaluate(caps)
+    await _act(pg, "auto", "自动 Token 测试 2")
+    st = await pg.evaluate(f"{_sent('cap:state')}.at(-1)")
+    check(st["mode"] == "ask", "手动提问累计超过 100k 仍不计入自动提问，无价自动请求继续被拦")
+    check(await pg.evaluate(chats) == c_before and await pg.evaluate(caps) == n_before,
+          "无价自动尝试（紧邻点击前基线）：没有新增 chat 或 capture_shared")
+    check(await pg.evaluate(chats) == c0 + 3 and await pg.evaluate(caps) == n0 + 3,
+          "总增量严格等于那 3 次手动提问，没有额外自动发送或自动截图")
+    check(await pg.evaluate("!JSON.stringify(__mock.lastMessages?.at(-1)?.content).includes('fb_auto_share')"),
+          "最后一次请求仍是手动提问，自动标记为空（无自动请求发出）")
     await pg.evaluate("delete __mock.mockCost; delete __mock.mockUsage; __mock.replyText = ''")
     check(not errs, "自动提问上限测试无 JS 错误 " + "; ".join(errs))

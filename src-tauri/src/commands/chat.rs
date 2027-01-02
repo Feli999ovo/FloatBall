@@ -54,7 +54,7 @@ pub fn chat(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-    messages: Vec<Value>,
+    mut messages: Vec<Value>,
     temporary: Option<bool>,
     plan: Option<bool>,
     routine_run: Option<routine::RoutineStart>,
@@ -62,6 +62,10 @@ pub fn chat(
     on_event: Channel<ChatEvent>,
 ) -> Result<(), String> {
     let review = review_agent.is_some();
+    let auto_share = agent::share_budget::take_auto_share(&mut messages)?;
+    if auto_share.is_some() && (review || routine_run.is_some()) {
+        return Err("自动提问不能用于定时任务或审查模式".into());
+    }
     let protected = commands::routine::protected_paths(&state);
     let (cfg, messages, routine_access) = if let Some(start) = routine_run {
         if review {
@@ -86,19 +90,40 @@ pub fn chat(
     } else {
         (state.cfg.lock().unwrap().clone(), messages, None)
     };
-    let lead = match review_agent {
+    let mut lead = match review_agent {
         Some(id) => review_agent_for(&cfg, &id)?,
         None => cfg.lead().clone(),
     };
     let plan = review || (routine_access.is_none() && plan.unwrap_or_default());
     let catalog = state.catalog.lock().unwrap().clone();
+    // 仅自动提问：用后端目录价格与模型明确支持的上下文上限，在真正发请求前复核最坏费用。
+    let auto_plan = match &auto_share {
+        Some(req) => {
+            let model = cfg
+                .effective_model_for(&lead)
+                .ok_or_else(|| "还没有设置模型。右键小球 → 设置，添加一个模型。".to_string())?;
+            Some(agent::share_budget::validate_auto_share(
+                &cfg, &catalog, model, req,
+            )?)
+        }
+        None => None,
+    };
+    if let Some(plan) = &auto_plan {
+        js_log(format!("自动提问预估约 ¥{:.2}", plan.estimate_cny));
+        // 自动提问不换备用模型（即使配置了备用也不偷偷重试）。
+        lead.fallback = 0;
+    }
+    let auto_max = auto_plan.as_ref().map(|p| p.max_output_tokens);
     let got = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (g2, ch) = (got.clone(), on_event.clone());
     // 每轮的 Done / Usage 不转给界面，整个任务结束时发一次
     let emit: Arc<dyn Fn(ChatEvent) + Send + Sync> = Arc::new(move |ev: ChatEvent| {
         if matches!(
             ev,
-            ChatEvent::Done | ChatEvent::Usage { .. } | ChatEvent::ToolCall { .. }
+            ChatEvent::Done
+                | ChatEvent::Usage { .. }
+                | ChatEvent::UsagePartial { .. }
+                | ChatEvent::ToolCall { .. }
         ) {
             return;
         }
@@ -168,6 +193,9 @@ pub fn chat(
             changes.clone(),
             backup.clone(),
         );
+        if let Some(max) = auto_max {
+            t.set_auto_max_tokens(max);
+        }
         let _ = t.task_id.set(task_id.clone());
         *t.catalog.lock().unwrap() = Some(catalog.clone());
         t.use_mcp(mcp.clone());

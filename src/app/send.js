@@ -41,7 +41,7 @@ export function renderQueue(conv) {
   }
 }
 
-export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDone }) {
+export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDone, marker }) {
   const shown = shared ? [...attach, shared] : attach;
   addUserBubble(text, shown, conv);
   conv.msgs.push({ role: "user", content: buildContent(text, attach) });
@@ -61,7 +61,14 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
     if (conv === S.conv) $("#title").textContent = conv.title;
   }
   saveMsg(conv, "user", historyText(text, shown), null, first ? conv.title : null).catch(() => {});
-  run(shared ? buildContent(text, shown) : undefined, conv, plan, null, null, onDone);
+  const content = shared ? buildContent(text, shown) : undefined;
+  // 仅本轮请求临时附加标记，不写进 conv.msgs / 保存的历史。
+  const current = marker
+    ? Array.isArray(content)
+      ? [...content, marker]
+      : [{ type: "text", text: content ?? "" }, marker]
+    : content;
+  run(current, conv, plan, null, null, onDone);
 }
 
 function canSend(conv) {

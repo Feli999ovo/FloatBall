@@ -5,6 +5,7 @@ import { feedLeave, feedOver, feedRestore, feedSwallow } from "./feed.js";
 import { feedLook, mood, swallowFx } from "./orb.js";
 import { hidePeek, peekBox, showPeek } from "./peek.js";
 import { sendExplicit } from "./send.js";
+import { createAutoBudget } from "./share-budget.js";
 import { capStop, syncCap } from "./sharecap.js";
 import * as stage from "./stage.js";
 import { $, appWin, ask, chatTitle, invoke, listen, orb, S, T } from "./state.js";
@@ -255,11 +256,7 @@ export function startSharing(conv, source) {
     left: 0,
     mode: "ask", // 每次开始共享默认关闭自动提问（ask = 我问才看；不记住上一次开启状态）
     instr: "",
-    autoAsks: 0,
-    autoCny: 0,
-    autoTokens: 0,
-    autoHasCost: false,
-    autoUnpriced: false,
+    autoBudget: createAutoBudget(), // 严格金额模式：20 次 / ¥1，不再用 Token 兜底
   });
   syncShare();
 }

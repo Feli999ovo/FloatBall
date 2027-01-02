@@ -130,15 +130,19 @@ pub fn provider_for(endpoint: &str) -> &'static Provider {
         .unwrap_or(&FALLBACK)
 }
 
-/// 顶层的 usage → Usage 事件
+/// 顶层的 usage → Usage 事件。
+/// 输入/输出都明确时发 Usage；单边缺失或只有 total_tokens 时发内部 UsagePartial，
+/// 保留现有单边统计但标记费用不完整（不能按 0 计费）。
 pub fn usage_event(v: &Value, d: &Dialect) -> Option<ChatEvent> {
     let u = v.pointer(d.usage).filter(|u| u.is_object())?;
-    Some(ChatEvent::Usage {
-        prompt: u.get(d.prompt_tokens).and_then(Value::as_u64).unwrap_or(0),
-        completion: u
-            .get(d.completion_tokens)
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
+    let prompt = u.get(d.prompt_tokens).and_then(Value::as_u64);
+    let completion = u.get(d.completion_tokens).and_then(Value::as_u64);
+    Some(match (prompt, completion) {
+        (Some(prompt), Some(completion)) => ChatEvent::Usage { prompt, completion },
+        _ => ChatEvent::UsagePartial {
+            prompt: prompt.unwrap_or(0),
+            completion: completion.unwrap_or(0),
+        },
     })
 }
 
@@ -367,6 +371,9 @@ impl TurnBuilder {
             }
             ChatEvent::Reasoning { .. } => emit(ev),
             ChatEvent::Usage { prompt, completion } => record_usage(t, prompt, completion),
+            ChatEvent::UsagePartial { prompt, completion } => {
+                super::record_partial_usage(t, prompt, completion)
+            }
             ChatEvent::ToolCall {
                 index,
                 id,
