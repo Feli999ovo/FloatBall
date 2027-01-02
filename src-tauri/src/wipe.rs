@@ -292,26 +292,20 @@ enum TreeErr {
 }
 
 fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 fn canonical_existing(p: &Path) -> PathBuf {
     crate::agent::guard::canon(p).unwrap_or_else(|_| p.to_path_buf())
-}
-
-fn same_path(a: &Path, b: &Path) -> bool {
-    crate::agent::guard::within(a, b) && crate::agent::guard::within(b, a)
 }
 
 fn validate_root(root: &Path, forbidden: &[PathBuf]) -> Result<Option<PathBuf>, String> {
@@ -967,7 +961,13 @@ mod tests {
         let f = fixture();
         let secrets = FakeSecrets::new(&[], &[]);
         let trash = FakeTrash::new(&f.external.join("trash"));
-        let report = run_wipe(&f.roots, &[], &[f.cfg.clone()], &secrets, &trash);
+        let report = run_wipe(
+            &f.roots,
+            &[],
+            std::slice::from_ref(&f.cfg),
+            &secrets,
+            &trash,
+        );
         assert!(!report.complete);
         assert!(f.cfg.join("config.json").exists());
 
@@ -1004,10 +1004,6 @@ mod tests {
 
     #[test]
     fn linked_entry_is_not_followed() {
-        #[cfg(not(unix))]
-        {
-            return;
-        }
         #[cfg(unix)]
         {
             let f = fixture();
