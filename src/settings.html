@@ -258,7 +258,7 @@
       </div>
       <p class="x-note" style="margin:14px 0 0">长按小球、按住「按住说话」快捷键（默认右 <span id="vcAltK">Alt</span>），或点输入框旁的麦克风。只在按住或听写时录音。</p>
     </div>
-    <!-- 通用（原型之外新加的）：更新、悬浮球回收站、诊断包。结构和样式沿用其他页的 x-bud / x-ar / x-sb -->
+    <!-- 通用（原型之外新加的）：更新、悬浮球回收站、诊断包、清除数据。结构和样式沿用其他页的 x-bud / x-ar / x-sb -->
     <div class="x-pane" id="paneGen" hidden>
       <section class="x-genbud" aria-labelledby="updT">
         <p class="x-bh" id="updT">更新</p>
@@ -277,6 +277,16 @@
         <div class="x-ar" style="margin:0"><span id="diagL">导出诊断包<small>遇到问题时发给开发者看。包含最近的日志、去掉 Key 和自己写的文字的设置结构、系统和程序版本、显示器数和缩放、扫描到的命令行工具</small></span><button type="button" class="x-sb" id="diagGo" aria-describedby="diagL">导出诊断包</button></div>
         <p class="x-note" id="diagRes" aria-live="polite" hidden></p>
         <p class="x-note" style="margin:8px 0 0">保存到下载文件夹，只留在你的电脑上，不会自动上传。</p>
+      </section>
+      <section class="x-bud x-genbud" aria-labelledby="wipeT">
+        <p class="x-bh" id="wipeT">清除所有数据和密钥</p>
+        <p class="x-note" id="wipeN" style="margin:0 0 8px">卸载前建议先点一次。会清除本机设置、对话历史和记忆、技能附带文件、定时任务、权限、文件改动记录、日志和模型资料缓存，清掉主 WebView 的输入历史，以及系统钥匙串或凭据管理器里悬浮球保存的 API Key 和 MCP 密钥。运行中的 WebView 本地配置和界面缓存会保留并作为残留报告，不会实删正在使用的配置，因此不会声称全部清空。应用内回收站和改动备份里的文件会尽量移到系统回收站，并失去应用内恢复和撤销能力；不会删除你的原文件、项目里的 .floatball/handoff.md、下载文件夹里的诊断包，也不会修改开机启动和系统权限。清除开始后本窗口会停止写入设置和输入历史；完成后会在界面显示残留，失败或残留都可重试，或点「退出应用」后重新打开。</p>
+        <div class="x-wf" style="margin-top:0"><span class="x-res" id="wipeRes" aria-live="polite"></span><button type="button" class="x-sb" id="wipeGo" aria-describedby="wipeN">清除所有数据和密钥</button></div>
+        <div id="wipeConfirm" hidden>
+          <p class="x-note" id="wipeConfirmN" style="margin:10px 0 0">再确认一次：此操作不可恢复；清除开始后写入会停止，运行中的 WebView 本地配置和界面缓存会保留为残留；失败或残留可重试，或退出应用后重新打开。</p>
+          <div class="x-wf"><button type="button" class="x-sb" id="wipeCancel">取消</button><button type="button" class="x-sb" id="wipeConfirmGo">确认清除全部数据和密钥</button></div>
+        </div>
+        <div class="x-wf" id="wipeExitRow" hidden><button type="button" class="x-sb" id="wipeExit">退出应用</button></div>
       </section>
     </div>
   </div>

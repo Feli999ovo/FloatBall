@@ -38,6 +38,26 @@ pub use shortcuts::*;
 use update::{CATALOG_AUTO_DEFAULT, UPDATE_CHECK_DEFAULT};
 pub use voice::*;
 
+/// 清除数据时删除一条系统凭据；普通写入走 secret::set，受停写保护
+pub(crate) fn delete_secret(user: &str) -> Result<(), String> {
+    secret::delete(user)
+}
+
+/// 模型库里所有可能的 API Key 条目名（1..=MAX_MODELS）
+pub(crate) fn api_key_users() -> Vec<String> {
+    model::key_users()
+}
+
+/// MCP 密钥清单文件的位置
+pub(crate) fn mcp_ledger_path(dir: &Path) -> PathBuf {
+    dir.join(mcp::MCP_LEDGER)
+}
+
+/// 清单里认的条目名规则（和卸载程序一致）
+pub(crate) fn mcp_secret_name_ok(user: &str) -> bool {
+    mcp::ledger_name_ok(user)
+}
+
 pub const DEFAULT_USD_CNY: f64 = 7.2;
 fn default_usd_cny() -> f64 {
     DEFAULT_USD_CNY
@@ -373,6 +393,7 @@ impl Config {
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        let _guard = crate::wipe::lock_writes()?;
         if let Some(reason) = &self.save_blocked {
             let prefix = "原设置文件读不出来且备份失败";
             let suffix = "已禁止保存以免覆盖原文件";

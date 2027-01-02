@@ -1,7 +1,8 @@
 use crate::*;
+use std::path::Path;
 
 /// 更新和诊断包只在设置窗口里用：别的窗口（小球、菜单、划词条）调用时拒绝
-fn settings_only(window: &WebviewWindow) -> Result<(), String> {
+pub(crate) fn settings_only(window: &WebviewWindow) -> Result<(), String> {
     if window.label() == "settings" {
         Ok(())
     } else {
@@ -48,6 +49,13 @@ pub fn save_update_prefs(
     let mut next = state.cfg.lock().unwrap().clone();
     next.update_check = update_check;
     commit(&app, &state, next)
+}
+
+/// 在写锁保护下创建目录并写诊断包；停写后直接拒绝，不落盘。
+fn write_diag_package(dir: &Path, out: &Path, refs: &[(&str, Vec<u8>)]) -> Result<(), String> {
+    let _guard = wipe::lock_writes()?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    diag::write_zip(out, refs)
 }
 
 /// 导出诊断包：生成 zip 放进下载文件夹，在文件管理器里选中它。返回保存的路径。不上传。
@@ -109,12 +117,11 @@ pub async fn diag_export(app: AppHandle, window: WebviewWindow) -> Result<String
             .map(|(n, b)| (n.as_str(), b.clone()))
             .collect();
         let dir = out_dir.unwrap_or(fallback_dir);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let out = dir.join(format!(
             "floatball-diagnostics-{}.zip",
             now.format("%Y%m%d-%H%M%S")
         ));
-        diag::write_zip(&out, &refs)?;
+        write_diag_package(&dir, &out, &refs)?;
         Ok(out)
     })
     .await
@@ -124,4 +131,59 @@ pub async fn diag_export(app: AppHandle, window: WebviewWindow) -> Result<String
         log::warn!("在文件管理器里显示诊断包失败：{e}");
     }
     Ok(path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHILD: &str = "FLOATBALL_TEST_DIAG_WIPE_CHILD";
+    const DONE: &str = "FLOATBALL_TEST_DIAG_WIPE_CHILD_OK";
+
+    #[test]
+    fn diag_export_stop_write_blocks_new_package() {
+        let exe = std::env::current_exe().unwrap();
+        let output = std::process::Command::new(exe)
+            .args([
+                "commands::update::tests::diag_export_stop_write_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "子进程停写导出回归失败：stdout={stdout} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains(DONE),
+            "子进程没有执行验收断言（--exact 未命中会 0 tests 也返回 0）：stdout={stdout} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    // 只由父测试通过子进程显式调用（带 CHILD 环境变量）来隔离全局停写状态；
+    // 正常测试会运行父测试，不会跳过任何现有测试。
+    #[test]
+    #[ignore]
+    fn diag_export_stop_write_child() {
+        if std::env::var_os(CHILD).is_none() {
+            panic!("diag_export_stop_write_child 只由父测试通过子进程调用");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("not-yet-created");
+        let out = dir.join("diag.zip");
+        assert!(!dir.exists());
+        wipe::block_writes();
+        let err = write_diag_package(&dir, &out, &[]).unwrap_err();
+        assert!(err.contains("正在清除全部数据和密钥"), "{err}");
+        assert!(!dir.exists(), "停写后不应创建诊断目录");
+        assert!(!out.exists(), "停写后不应创建诊断包");
+        println!("{DONE}");
+    }
 }

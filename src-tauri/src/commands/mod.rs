@@ -10,3 +10,4 @@ pub mod selection;
 pub mod update;
 pub mod voice;
 pub mod window;
+pub mod wipe;

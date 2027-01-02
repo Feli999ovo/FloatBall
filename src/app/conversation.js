@@ -1,5 +1,6 @@
 import { needOn } from "./agents.js";
 import { msgsEl, needsSetup } from "./appearance.js";
+import { ASK_HISTORY_STOP_EVENT, canWriteAskHistory } from "./ask-history-guard.js";
 import { renderAttach, syncShare } from "./attach.js";
 import { autosize } from "./input.js";
 import { moreBtn, moreDd } from "./peek.js";
@@ -324,10 +325,16 @@ export function initConversation() {
   };
   askHistory = [];
   mutable.historyDraft = "";
-  try {
-    const saved = JSON.parse(localStorage.getItem("fb.askHistory") || "[]");
-    if (Array.isArray(saved)) askHistory = saved.filter((text) => typeof text === "string").slice(0, 50);
-  } catch {}
+  if (canWriteAskHistory()) {
+    try {
+      const saved = JSON.parse(localStorage.getItem("fb.askHistory") || "[]");
+      if (Array.isArray(saved)) askHistory = saved.filter((text) => typeof text === "string").slice(0, 50);
+    } catch {}
+  }
+  window.addEventListener(ASK_HISTORY_STOP_EVENT, () => {
+    askHistory.length = 0;
+    mutable.historyIndex = -1;
+  });
   mutable.historyIndex = -1;
   tmpQ = $("#tmpQ");
   tmpOk = $("#tmpOk");

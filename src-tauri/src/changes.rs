@@ -413,13 +413,26 @@ impl Changes {
         changes
     }
 
+    /// 清除数据前关掉数据库连接并清空内存，之后不再回写 history.db
+    pub fn close_for_wipe(&self) {
+        let mut inner = self.0.lock().unwrap();
+        inner.db = None;
+        inner.entries.clear();
+    }
+
     /// 清理超过 7 天的改动记录和备份（启动时调用；列出、撤回前也会顺手清一次）
     pub fn prune(&self, now: SystemTime) {
+        if crate::wipe::is_wiping() {
+            return;
+        }
         self.0.lock().unwrap().prune(now);
     }
 
     /// 这一轮的回复存进历史对话后，把它的改动归到这个对话
     pub fn link(&self, task_id: &str, conv_id: i64) {
+        if crate::wipe::is_wiping() {
+            return;
+        }
         let mut inner = self.0.lock().unwrap();
         let mut any = false;
         for c in inner.entries.values_mut() {
@@ -464,7 +477,13 @@ impl Changes {
         agent_id: &str,
         task_id: &str,
     ) -> io::Result<Change> {
+        if crate::wipe::is_wiping() {
+            return Err(io::Error::other("正在清除全部数据和密钥"));
+        }
         let mut inner = self.0.lock().unwrap();
+        if crate::wipe::is_wiping() {
+            return Err(io::Error::other("正在清除全部数据和密钥"));
+        }
         let path = std::path::absolute(path)?;
         let parent = path
             .parent()
@@ -532,7 +551,13 @@ impl Changes {
         agent_id: &str,
         task_id: &str,
     ) -> io::Result<Change> {
+        if crate::wipe::is_wiping() {
+            return Err(io::Error::other("正在清除全部数据和密钥"));
+        }
         let mut inner = self.0.lock().unwrap();
+        if crate::wipe::is_wiping() {
+            return Err(io::Error::other("正在清除全部数据和密钥"));
+        }
         let path = std::path::absolute(path)?;
         if stamp(&path)?.is_none() {
             return Err(io::Error::other("找不到这个文件（文件夹不能删）"));
@@ -556,7 +581,13 @@ impl Changes {
     }
 
     pub fn undo(&self, id: &str, confirm_changed: bool, trash: &Path) -> Result<bool, AppError> {
+        if crate::wipe::is_wiping() {
+            return Err(AppError::new(ErrorKind::Conflict, "正在清除全部数据和密钥"));
+        }
         let mut inner = self.0.lock().unwrap();
+        if crate::wipe::is_wiping() {
+            return Err(AppError::new(ErrorKind::Conflict, "正在清除全部数据和密钥"));
+        }
         inner.prune(SystemTime::now());
         let change = inner
             .entries
@@ -708,6 +739,9 @@ fn load(inner: &mut Inner) -> rusqlite::Result<()> {
 
 /// 清理「改动备份」下超过 7 天的目录：老版本留下的、没有记录对应的备份也一起清掉
 pub fn prune_dirs(root: &Path, now: SystemTime) {
+    if crate::wipe::is_wiping() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
