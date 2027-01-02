@@ -6,7 +6,7 @@ import { addSkillAction, hoOpen } from "./handoff.js";
 import { autosize } from "./input.js";
 import { md } from "./markdown.js";
 import { mood, poke } from "./orb.js";
-import { showPeek } from "./peek.js";
+import { showPeek, syncPendingCards } from "./peek.js";
 import { showBudgetWarning, syncProgress } from "./progress.js";
 import { agentModel, renderChanges, renderReceipt, setMeta } from "./receipt.js";
 import { addRewriteAction, rewriteForMessage } from "./rewrite-undo.js";
@@ -81,10 +81,13 @@ export function run(
     renderChanges(el, changes, conv);
   };
   const clearPending = (ask) => {
-    if (pendingCards.delete(ask)) syncPending();
+    if (pendingCards.delete(ask)) {
+      syncPending();
+      syncPendingCards(pendingCards, S.conv);
+    }
   };
-  const addPending = (ev, card, desc) => {
-    pendingCards.set(ev.ask, { conv, card, desc, call: ev.call });
+  const addPending = (ev, card, desc, safe) => {
+    pendingCards.set(ev.ask, { conv, card, desc, call: ev.call, safe, go: () => goConv(conv) });
     if (S.open && conv === S.conv) showCard(); // 只开了胶囊时有等你确认的事：卡片出来
     syncPending();
     mood("wait");
@@ -153,7 +156,7 @@ export function run(
       showBudgetWarning(ev.kind);
     } else if (ev.type === "budget") {
       const card = budgetCard(el, ev, task, () => clearPending(ev.ask));
-      addPending(ev, card, "预算用完，已暂停");
+      addPending(ev, card, "预算用完，已暂停", "预算用完，已暂停");
       if (!S.open || !here()) showPeek(`预算用完，已暂停：${task.title}`, false, () => goConv(conv));
       scrollEnd();
     } else if (ev.type === "ask") {
@@ -162,8 +165,8 @@ export function run(
         confirmations.set(ev.ask, allow);
         clearPending(ev.ask);
       });
-      addPending(ev, card, ev.desc);
-      if (!S.open || !here()) showPeek("需要你确认：" + ev.desc, false, () => goConv(conv));
+      addPending(ev, card, ev.desc, [ev.hi ? "高风险" : "", ev.kind || "操作"].filter(Boolean).join(" · "));
+      syncPendingCards(pendingCards, S.conv);
       scrollEnd();
     } else if (ev.type === "usage") {
       usage = ev;
@@ -270,6 +273,7 @@ export function run(
       agSync();
     }
     needOn(pendingCards.size > 0);
+    syncPendingCards(pendingCards, S.conv);
     if (task.st === "run") {
       task.st = st;
       task.t1 = Date.now();

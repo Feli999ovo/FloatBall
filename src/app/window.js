@@ -5,7 +5,17 @@ import { calm, jellyDragStart, jellyGrab, jellyKick, jellyNow, jellyRelease, jel
 import { grabCapLens, lensSoon, setCapBackdrop, syncLensWin } from "./lens.js";
 import { barWidth, morph, morphing as morphRunning, morphTo } from "./morph.js";
 import { mood, poke } from "./orb.js";
-import { hidePeek, moreDd, moreOpen, peekBox, placeMore } from "./peek.js";
+import {
+  dismissPendingPeek,
+  hidePeek,
+  moreDd,
+  moreOpen,
+  peekBox,
+  placeMore,
+  releasePendingPeek,
+  syncPendingCards,
+  waitPendingPeek,
+} from "./peek.js";
 import * as stage from "./stage.js";
 import {
   $,
@@ -505,6 +515,7 @@ async function changeStage(open, view, from) {
     }
   }
   await stage.paint();
+  if (!open && !S.open && pendingCards?.size) await syncPendingCards(pendingCards, S.conv);
 }
 
 /* ───────── 对话卡片（原型 openChat 的 .x-chat.on） ─────────
@@ -590,8 +601,12 @@ export async function expand(view, from, releasedAt) {
 
 async function expandNow(view, from, releasedAt) {
   if (dragRestore) await dragRestore;
+  dismissPendingPeek();
+  const pendingGrow = waitPendingPeek();
+  if (pendingGrow) await pendingGrow;
   const t0 = releasedAt ?? performance.now();
   const peek = !stage.host && !from && !S.open ? peekBox?.take() : null;
+  if (peek?.kind === "pending") releasePendingPeek();
   // 形变的头一段 —— 压扁 + 腮红 + 眯眼，只动小球本身，
   // 和往哪边长、版面都无关 —— 在这里就开始，不等下面取窗口位置、显示器、换版面这几次程序调用（真机上约 20–35ms）；
   // 换好版面后 morphTo(true, dir) 只校正方向，同一个时钟走到 900ms
@@ -849,6 +864,7 @@ export async function collapse() {
     S.redock = 0;
     settle(false);
   } // 展开前贴着边：缩回后贴回去
+  if (!S.open && !morphRunning() && pendingCards?.size) await syncPendingCards(pendingCards, S.conv);
 }
 
 /* ───────── 卡片随内容长高（照原型 placeChat） ─────────
