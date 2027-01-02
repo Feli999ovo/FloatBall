@@ -669,21 +669,6 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
         Ok(())
     }
 
-    /// 悬停暂停倒计时：延长栈顶撤销窗口，返回剩余毫秒。
-    pub(crate) fn extend_undo(&mut self, undo_id: u64, extra_ms: u64) -> Result<u64, ReplaceError> {
-        let now_ms = self.now_ms();
-        self.prune(now_ms);
-        let Some(top) = self.undo.back_mut() else {
-            return Err(ReplaceError::NothingToUndo);
-        };
-        if top.id != undo_id {
-            return Err(ReplaceError::NotTop);
-        }
-        let base = top.expires_at_ms.max(now_ms);
-        top.expires_at_ms = base.saturating_add(extra_ms);
-        Ok(top.expires_at_ms.saturating_sub(now_ms))
-    }
-
     /// 把栈顶撤销窗口对齐到「从现在起 remaining_ms 毫秒」；悬停暂停/恢复时用。
     pub(crate) fn refresh_undo(
         &mut self,
@@ -1299,24 +1284,64 @@ mod tests {
     #[test]
     fn refresh_undo_sets_remaining_window() {
         let (mut m, _state, now) = manager("hello", 0..5);
+        assert_eq!(m.refresh_undo(1, 2_000), Err(ReplaceError::NothingToUndo));
         let token = m.capture_current("hello").unwrap();
         m.stage_candidate(token.id, "hi").unwrap();
         let receipt = m.commit_replace(token.id).unwrap();
+        assert_eq!(
+            m.refresh_undo(receipt.undo_id + 99, 2_000),
+            Err(ReplaceError::NotTop)
+        );
         now.store(1_000 + 5_000, Ordering::SeqCst);
         assert_eq!(m.refresh_undo(receipt.undo_id, 2_000), Ok(2_000));
         now.store(1_000 + 6_999, Ordering::SeqCst);
         assert!(m.undo(receipt.undo_id).is_ok());
+        assert_eq!(
+            m.refresh_undo(receipt.undo_id, 2_000),
+            Err(ReplaceError::NothingToUndo)
+        );
     }
 
     #[test]
     fn hover_extension_keeps_top_undo_alive() {
-        let (mut m, _state, now) = manager("hello", 0..5);
+        let (mut m, state, now) = manager("hello world", 0..5);
         let token = m.capture_current("hello").unwrap();
         m.stage_candidate(token.id, "hi").unwrap();
-        let receipt = m.commit_replace(token.id).unwrap();
+        let first = m.commit_replace(token.id).unwrap();
+        let token2 = m.capture_current("hi").unwrap();
+        m.stage_candidate(token2.id, "hey").unwrap();
+        let top = m.commit_replace(token2.id).unwrap();
+        assert_eq!(m.undo_len(), 2);
+        assert_eq!(
+            m.refresh_undo(first.undo_id, 60_000),
+            Err(ReplaceError::NotTop)
+        );
         now.store(1_000 + 5_000, Ordering::SeqCst);
-        assert!(m.extend_undo(receipt.undo_id, 2_000).unwrap() >= 2_000);
-        now.store(1_000 + 7_000, Ordering::SeqCst);
-        assert!(m.undo(receipt.undo_id).is_ok());
+        // 悬停暂停：把栈顶窗口重置为 60 秒，并在保持悬停时续期。
+        assert_eq!(m.refresh_undo(top.undo_id, 60_000), Ok(60_000));
+        now.store(1_000 + 29_000, Ordering::SeqCst);
+        assert_eq!(m.refresh_undo(top.undo_id, 60_000), Ok(60_000));
+        // 移开恢复：按暂停时剩余 1000 毫秒对齐，仍只允许撤销栈顶。
+        now.store(1_000 + 39_000, Ordering::SeqCst);
+        assert_eq!(m.refresh_undo(top.undo_id, 1_000), Ok(1_000));
+        assert_eq!(
+            m.refresh_undo(first.undo_id, 1_000),
+            Err(ReplaceError::NotTop)
+        );
+        now.store(1_000 + 39_999, Ordering::SeqCst);
+        assert_eq!(m.undo(first.undo_id), Err(ReplaceError::NotTop));
+        assert!(m.undo(top.undo_id).is_ok());
+        assert_eq!(state.lock().unwrap().full_text, encode_utf16("hi world"));
+        assert_eq!(m.undo(first.undo_id), Err(ReplaceError::NothingToUndo));
+
+        let (mut expired, _state, now) = manager("hello", 0..5);
+        let token = expired.capture_current("hello").unwrap();
+        expired.stage_candidate(token.id, "hi").unwrap();
+        let receipt = expired.commit_replace(token.id).unwrap();
+        now.store(1_000 + UNDO_TTL_MS, Ordering::SeqCst);
+        assert_eq!(
+            expired.refresh_undo(receipt.undo_id, 1_000),
+            Err(ReplaceError::NothingToUndo)
+        );
     }
 }
