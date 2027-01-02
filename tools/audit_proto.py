@@ -95,6 +95,26 @@ class Run:
             await self.move(x0 + (x1 - x0) * e, y0 + (y1 - y0) * e)
             await asyncio.sleep(0.015)
 
+    async def glide_s05(self, x0, y0, x1, y1, ms):
+        """s05 专用：按实耗绝对截止派发同样的 n 步二次路径（步间隔 15ms、末步后留 15ms 尾等待）。
+        mouse.move 的往返延迟不拖长整段时长；返回待收尾的任务，由调用方在松手后统一等待响应。"""
+        n = max(1, ms // 15)
+        t0 = time.monotonic()
+        tasks = []
+        for i in range(1, n + 1):
+            target = t0 + (i - 1) * (ms / 1000) / n
+            delay = target - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            k = i / n; e = 1 - (1 - k) ** 2
+            tasks.append(asyncio.create_task(self.move(x0 + (x1 - x0) * e, y0 + (y1 - y0) * e)))
+            await asyncio.sleep(0)
+        end = t0 + ms / 1000
+        delay = end - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        return tasks
+
     async def click(self, x, y, button="left"):
         await self.move(x, y); await asyncio.sleep(0.12)
         await self.page.mouse.down(button=button); await asyncio.sleep(0.09); await self.page.mouse.up(button=button)
@@ -129,9 +149,11 @@ async def s03(r):
 async def s04(r): r.mark("esc"); await r.key("Escape")
 async def s05(r):
     await r.move(BX, BY); await r.sleep(150); r.mark("down"); await r.page.mouse.down(); await r.sleep(60)
-    await r.glide(BX, BY, 700, 400, 300); r.mark("fling")
-    await r.glide(700, 400, 780, 330, 150); await r.glide(780, 330, 720, 380, 150)
+    moves = await r.glide_s05(BX, BY, 700, 400, 300); r.mark("fling")
+    moves += await r.glide_s05(700, 400, 780, 330, 150)
+    moves += await r.glide_s05(780, 330, 720, 380, 150)
     await r.sleep(120); r.mark("release"); await r.page.mouse.up()
+    await asyncio.gather(*moves)
 async def ball(r):
     b = await r.page.evaluate("(() => { const q = document.querySelector('#orb').getBoundingClientRect(); return [q.left + q.width / 2, q.top + q.height / 2]; })()")
     return b
