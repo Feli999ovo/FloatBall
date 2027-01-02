@@ -136,9 +136,15 @@ def main():
         "Key 0xBF",
         "S33Click $opt 'select_skill'",
         "S33Click $pill 'remove_skill'",
+        "S33MainWindow",
+        "S33Foreground",
+        "GetWindowRect",
         "GetForegroundWindow",
         "RootAt",
         "PidAt",
+        "S33Find '悬浮球' -Prefix",
+        "S33MainWindow 12000",
+        "S33MainWindow 4000",
         "audit_s33_config.py",
         "M 'slash'",
         "M 'options'",
@@ -147,6 +153,8 @@ def main():
     ):
         assert token in s33_src, token
     assert "0x0D" not in s33_src and "SendKeys" not in s33_src
+    assert "Start-Sleep -Milliseconds 500" not in s33_src
+    assert "Start-Sleep -Seconds" not in s33_src
     print("ok audit_s33_offline")
 
 

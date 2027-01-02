@@ -51,4 +51,49 @@ try {
 } catch { if ($_.Exception.Message -notmatch 'GitHub') { throw } } finally {
   Restore-S33Env
 }
+# Stub readiness checks: main window must be PID/HWND visible and real-sized, bounded polling, no fixed post-start sleep.
+$s33Path = Join-Path $PSScriptRoot 'audit_s33_slash.ps1'
+$s33Src = [IO.File]::ReadAllText($s33Path)
+if ($s33Src -notmatch 'function S33MainWindow' -or $s33Src -notmatch 'function S33Foreground') { throw 'missing bounded readiness helpers' }
+if ($s33Src -match 'Start-App\s*\r?\n\s*MoveTo 120 700\s*\r?\n\s*Start-Sleep') { throw 'fixed sleep after Start-App' }
+if ($s33Src -match 'Start-Sleep -Milliseconds 500') { throw 'fixed 500ms readiness sleep must stay removed' }
+$stub = @'
+using System;
+namespace Audit {
+  public static class W {
+    public struct RECT { public int Left, Top, Right, Bottom; }
+    public static int Calls = 0;
+    public static int Mode = 1;
+    public static int ReadyAfter = 3;
+    public static IntPtr NamedWindow(uint pid, string title) {
+      Calls++;
+      if (pid != 4242 || title != "悬浮球") return IntPtr.Zero;
+      if (Mode == 0) return new IntPtr(0x10);
+      if (Calls < ReadyAfter) return new IntPtr(0x10);
+      return new IntPtr(0x20);
+    }
+    public static bool IsWindowVisible(IntPtr h) { return h == new IntPtr(0x10) || h == new IntPtr(0x20); }
+    public static bool GetWindowRect(IntPtr h, out RECT r) {
+      r = new RECT();
+      if (h == new IntPtr(0x20)) { r.Right = 120; r.Bottom = 120; }
+      else { r.Right = 16; r.Bottom = 16; }
+      return true;
+    }
+    public static IntPtr GetForegroundWindow() { return IntPtr.Zero; }
+  }
+}
+'@
+Add-Type -TypeDefinition $stub
+$script:appPid = 4242
+[Audit.W]::Mode = 1; [Audit.W]::ReadyAfter = 3; [Audit.W]::Calls = 0
+$main = S33MainWindow 1500
+if ($main -ne [IntPtr]0x20) { throw 'bounded readiness did not wait for real main window' }
+if ([Audit.W]::Calls -lt 3) { throw 'readiness did not poll until main window was ready' }
+[Audit.W]::Mode = 0; [Audit.W]::Calls = 0
+try {
+  [void](S33MainWindow 350)
+  throw 'helper 16x16 window was accepted as main window'
+} catch {
+  if ($_.Exception.Message -notmatch '主窗') { throw }
+}
 Write-Host 'ok audit_s33_offline.ps1'
