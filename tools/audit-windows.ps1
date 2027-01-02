@@ -49,6 +49,10 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetPhysicalCursorPos(out POINT p);
+  [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize, dwTime; }
+  [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -673,33 +677,124 @@ function MemoryNote([string]$label, $ids) {
   if (-not $count) { Note 'memory' "$label pid=$script:appPid 无有效内存样本"; return }
   Note 'memory' "$label pid=$script:appPid 进程树实取 $count/$($ids.Count)，工作集合计 $ws B，私有提交量合计 $privateBytes B"
 }
-function CpuMs($ids) {
+function CpuMs($ids, $probe) {
   $t = 0.0
+  if ($probe) { foreach ($id in $ids) { $t += CpuOne $id $probe }; return $t }
   foreach ($id in $ids) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { $t += $p.TotalProcessorTime.TotalMilliseconds } catch { } } }
   return $t
 }
 # 每个进程一个短名：floatball（Rust 主进程）/ 浏览器主进程 / renderer（网页）/ gpu-process（合成）/ utility……，分开看 CPU 花在哪
-function ProcKind([int]$id) {
+function ProcKind([int]$id, $probe) {
   if ($id -eq $script:appPid) { return 'floatball' }
   $c = (Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine
+  if ($probe -and -not $c) { throw "无法核实分项类别 pid=$id" }
   if ($c -match '--type=([\w-]+)') { return $Matches[1] } else { return 'webview-main' }
 }
-function CpuOne([int]$id) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { return $p.TotalProcessorTime.TotalMilliseconds } catch { } }; return 0.0 }
-function CpuPhase([string]$name, [int]$ms, [scriptblock]$act) {
+function CpuOne([int]$id, $probe) {
+  # 新对照的四次读数（分项前、总前、总后、分项后）都必须来自同一实例，不用 0 代替失败。
+  if ($probe) {
+    $p = Get-Process -Id $id -ErrorAction Stop
+    $value = $p.TotalProcessorTime.TotalMilliseconds
+    $key = "$id@$($p.StartTime.ToUniversalTime().Ticks)"
+    if ($null -eq $value) { throw "CPU 读数缺失 $key" }
+    if ($probe.last.ContainsKey($id)) {
+      if ($probe.last[$id].key -ne $key -or $value -lt $probe.last[$id].ms) { throw "进程更替或 CPU 读数倒退 $key" }
+    }
+    $probe.last[$id] = @{ key = $key; ms = $value }
+    return $value
+  }
+  $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { return $p.TotalProcessorTime.TotalMilliseconds } catch { } }; return 0.0
+}
+function CpuPhase([string]$name, [int]$ms, [scriptblock]$act, $probe) {
   $ids = TreePids $script:appPid   # 先取好进程树，量的时候不再查（查进程树本身也费 CPU，但算在 PowerShell 头上）
-  $kinds = @{}; foreach ($id in $ids) { $kinds[$id] = ProcKind $id }
+  $kinds = @{}; foreach ($id in $ids) { $kinds[$id] = ProcKind $id $probe }
+  if ($probe) {
+    $probe.before = CpuStillPosition $probe
+    if ($probe.before -ne $probe.landed) { throw '预停期间有输入或光标移动' }
+    $probe.start_utc = [DateTime]::UtcNow.ToString('o')
+  }
   # 计时器不能叫 $sw：PowerShell 变量名不分大小写，会盖住屏幕宽 $SW（MoveTo 里要用）
-  $per0 = @{}; foreach ($id in $ids) { $per0[$id] = CpuOne $id }
-  $c0 = CpuMs $ids; $clock = [Diagnostics.Stopwatch]::StartNew()
+  $per0 = @{}; foreach ($id in $ids) { $per0[$id] = CpuOne $id $probe }
+  $c0 = CpuMs $ids $probe; $clock = [Diagnostics.Stopwatch]::StartNew()
   & $act
   while ($clock.ElapsedMilliseconds -lt $ms) { Start-Sleep -Milliseconds 50 }
-  $c1 = CpuMs $ids; $wall = $clock.ElapsedMilliseconds
-  $by = [ordered]@{}; foreach ($id in $ids) { $k = $kinds[$id]; $v = [Math]::Round(100.0 * ((CpuOne $id) - $per0[$id]) / [Math]::Max(1, $wall), 2); if ($by.Contains($k)) { $by[$k] += $v } else { $by[$k] = $v } }
+  $c1 = CpuMs $ids $probe; $wall = $clock.ElapsedMilliseconds
+  $byKind = [ordered]@{}; foreach ($id in $ids) { $k = $kinds[$id]; $v = [Math]::Round(100.0 * ((CpuOne $id $probe) - $per0[$id]) / [Math]::Max(1, $wall), 2); if ($byKind.Contains($k)) { $byKind[$k] += $v } else { $byKind[$k] = $v } }
+  if ($probe) {
+    $probe.end_utc = [DateTime]::UtcNow.ToString('o')
+    $probe.wall_ms = $wall
+    $probe.after = CpuStillPosition $probe
+    $probe.tree = ($ids | Sort-Object | ForEach-Object { "$($probe.last[$_].key):$($kinds[$_])" }) -join ','
+    $probe.end_pids = ((TreePids $script:appPid) | Sort-Object) -join ','
+    if ($probe.end_pids -ne (($ids | Sort-Object) -join ',')) { throw '段内进程树成员变化' }
+    if ($probe.after -ne $probe.before) { throw '段内有输入或光标移动' }
+  }
   $pct = 100.0 * ($c1 - $c0) / [Math]::Max(1, $wall)
-  $parts = ($by.Keys | ForEach-Object { '{0} {1:n2}%' -f $_, $by[$_] }) -join '，'
+  $parts = ($byKind.Keys | ForEach-Object { '{0} {1:n2}%' -f $_, $byKind[$_] }) -join '，'
   Log ("CPU {0}：{1:n2}% 单核（{2:n0} ms CPU / {3} ms，进程树 {4} 个进程：{5}）" -f $name, $pct, ($c1 - $c0), $wall, $ids.Count, $parts)
-  $script:cpu += [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $ids.Count; by_process = $by }
+  $script:cpu += [pscustomobject]@{ phase = $name; pct_of_one_core = [Math]::Round($pct, 2); cpu_ms = [Math]::Round($c1 - $c0); wall_ms = $wall; processes = $ids.Count; by_process = $byKind }
   if ($script:cpuEvidence) { MemoryNote "$name 段末" $ids }
+}
+# 只接受本次审计的默认收起窗。以实际矩形核对球心；非 100% 缩放不把物理像素冒充逻辑像素。
+function CpuStillBall {
+  $hw = [Audit.W]::NamedWindow([uint32]$script:appPid, '悬浮球')
+  $r = New-Object Audit.W+RECT
+  if ($script:proc.HasExited -or $hw -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($hw) -or
+      -not [Audit.W]::GetWindowRect($hw, [ref]$r)) { throw '未找到本次可见球窗' }
+  $dpi = [Audit.W]::GetDpiForWindow($hw)
+  $box = "hwnd=$hw dpi=$dpi LTRB=$($r.Left),$($r.Top),$($r.Right),$($r.Bottom)"
+  if ($dpi -ne 96 -or $r.Left -ne $BX - 60 -or $r.Right -ne $BX + 60 -or
+      $r.Top -ne $BY - 60 -or $r.Bottom -ne $BY + 60 -or [Audit.W]::RootAt($BX, $BY) -ne $hw) {
+    throw "球位、尺寸、DPI 或球心命中异常：$box"
+  }
+  return $box
+}
+function CpuStillPosition($probe) {
+  $box = CpuStillBall
+  if ($box -ne $probe.ball) { throw "球窗变化：$box" }
+  $pt = New-Object Audit.W+POINT
+  $last = New-Object Audit.W+LASTINPUTINFO; $last.cbSize = 8
+  if (-not [Audit.W]::GetPhysicalCursorPos([ref]$pt) -or -not [Audit.W]::GetLastInputInfo([ref]$last)) { throw '未读到实际光标或最后输入时间' }
+  $pos = "cursor=$($pt.X),$($pt.Y) last_input=$($last.dwTime)"
+  if ($pt.X -ne $BX - $probe.dx -or $pt.Y -ne $BY) { throw "光标不在目标点：$pos" }
+  return $pos
+}
+function CpuStillAudit {
+  # cursor.rs：gap < 120 才走 3ms 分支。两点都在球外、同一水平线、同属眼睛 NEAR (<=360)。
+  # 两轮交错，预停、几何核对和树枚举均在计时区外；不在测量中移鼠、录帧或轮询桌面。
+  $rows = @()
+  foreach ($round in 1, 2) {
+    foreach ($dx in 140, 240) {
+      $zone = if ($dx -eq 140) { '近' } else { '远' }
+      $name = "待机·同水平$($zone)静 #$round"
+      $probe = @{ dx = $dx; gap = $dx - 48; last = @{}; valid = $false }
+      $index = $script:cpu.Count
+      try {
+        $probe.ball = CpuStillBall
+        MoveTo ($BX - $dx) $BY
+        Start-Sleep -Milliseconds 50   # 等 MoveTo 的绝对移动事件送达，再核对落点并起算预停
+        $probe.landed = CpuStillPosition $probe
+        $settle = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep -Seconds 2
+        $probe.settle_ms = $settle.ElapsedMilliseconds
+        CpuPhase $name 10000 { } $probe
+        $probe.valid = $true
+      } catch {
+        $probe.failed_utc = [DateTime]::UtcNow.ToString('o')
+        $probe.reason = $_.Exception.Message
+        Note 'cpu_still' "$name 无效：$($probe.reason)"
+        if ($script:cpu.Count -eq $index) { $script:cpu += [pscustomobject]@{ phase = $name } }
+      }
+      $probe.Remove('last')
+      $script:cpu[$index] | Add-Member -NotePropertyName still -NotePropertyValue $probe
+      $rows += $probe
+    }
+  }
+  $reason = if ($rows.valid -contains $false) { '存在无效段' }
+    elseif (($rows.tree | Sort-Object -Unique).Count -ne 1) { '段间进程实例或类别更替' }
+    elseif (($rows.ball | Sort-Object -Unique).Count -ne 1) { '段间球窗更替' }
+  foreach ($row in $rows) { $row.comparable = -not $reason; $row.comparison_error = $reason }
+  if ($reason) { Note 'cpu_still' "同水平近远静四段不可比：$reason" }
+  MoveTo 120 700; Start-Sleep -Seconds 1
 }
 # 指针绕 (cx,cy) 半径 r 转圈，持续 ms 毫秒（每 30ms 一步，像手在动）
 function Circle([int]$cx, [int]$cy, [int]$r, [int]$ms) {
@@ -1164,6 +1259,9 @@ $work = Join-Path $env:TEMP 'fb-audit'; New-Item -ItemType Directory -Force $wor
 $delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '审计：重复的文件，假模型会要求删除它'
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
+# 单独量 cpu 不需要启动或探测假模型；混录仍沿用原场景的准备流程。
+$mock = $null
+if ($Only -cne 'cpu') {
 $mockPath = Join-Path $PSScriptRoot 'audit_mock_llm.py'
 $mock = Start-Process -FilePath $py -ArgumentList @("`"$mockPath`"", '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
 # Python 冷启动有时超过 2 秒：最多等 15 秒
@@ -1173,6 +1271,7 @@ for ($k = 0; $k -lt 15; $k++) {
   try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; $mockErr = ''; Log "假模型已启动（等了 $($k + 1) 秒）"; break } catch { $mockErr = $_.Exception.Message }
 }
 if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
+}
 
 $script:starts = 0
 # 小球透镜底图：第一次截图时探测「窗口不进截图」要等多久才生效，写进 floatball.log（见 commands/capture.rs lens::probe_wait）
@@ -1227,6 +1326,7 @@ try { if (-not $d2Only) {
     CpuPhase '待机·光标在球附近一直动' 10000 { Circle $BX $BY 140 10000 }
     MoveTo 120 700; Start-Sleep -Seconds 1
     CpuPhase '待机·光标在远处不动（第二次）' 10000 { MoveTo 120 700 }
+    if ($script:cpuEvidence) { CpuStillAudit }
     # 睡着：cursor.rs 的 SLEEP_POLL 每 50ms 读一次光标，宽限期后移动可唤醒；静止量两段各 10 秒。
     RClick $BX $BY; Start-Sleep -Milliseconds 900
     for ($k = 0; $k -lt 10; $k++) { Key 0x28 }   # ↓ 10 次 = 第 10 项「睡眠」（同 s11）
