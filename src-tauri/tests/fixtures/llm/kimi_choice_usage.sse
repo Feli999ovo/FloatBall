@@ -1,0 +1,5 @@
+data: {"id":"chatcmpl-kimi-choice","object":"chat.completion.chunk","created":1700000000,"model":"kimi-k2.6","choices":[{"index":0,"delta":{"role":"assistant","content":"好"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-kimi-choice","object":"chat.completion.chunk","created":1700000000,"model":"kimi-k2.6","choices":[{"index":0,"delta":{},"finish_reason":"stop","usage":{"prompt_tokens":19,"completion_tokens":13,"total_tokens":32}}]}
+
+data: [DONE]
