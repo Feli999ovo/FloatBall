@@ -139,6 +139,7 @@ export const commands = {
 	 *  之后迟到写入不会重建该对话。
 	 */
 	historyDelete: (convId: number, temporary: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("history_delete", { convId, temporary }, options),
+	/**  全部清空：对话历史和收藏快照一起清空。 */
 	historyClear: (options?: InvokeOptions) => __TAURI_INVOKE<null>("history_clear", undefined, options),
 	/**  收藏列表（按收藏时间倒序） */
 	favoriteList: (options?: InvokeOptions) => __TAURI_INVOKE<Favorite[]>("favorite_list", undefined, options),
