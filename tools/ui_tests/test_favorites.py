@@ -116,7 +116,8 @@ async def test_favorite_survives_delete_and_clears_with_history(orb_page):
     pg, shot, errors = orb_page
     await _open_chat(pg)
     await pg.evaluate("__mock.replyText = '普通删除后保留的回答'")
-    await _send(pg, '普通删除测试', 1)
+    # 普通提问避开 mock 桩的「删除」关键词分支；历史删除由下方历史列表按钮真实触发。
+    await _send(pg, '普通记录测试', 1)
     conv_id = await pg.evaluate("S.conv.id")
     row = pg.locator('#msgs .m.ai .fvr').last
     await row.locator('.fvs').click()
