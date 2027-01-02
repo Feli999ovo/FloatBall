@@ -62,6 +62,7 @@ function fill(box, items) {
 T.event.listen("ctx:show", (e) => {
   const { items, bd, origin, menu_left = 8, hide_items = [] } = e.payload;
   closeSub();
+  menu.classList.remove("on");
   menu.style.transformOrigin = origin || "0 0";
   place(menu, menu_left, 8);
   fill(menu, items);
@@ -81,9 +82,10 @@ T.event.listen("ctx:show", (e) => {
   menu.classList.toggle("glassy", !!bd);
   sub.classList.toggle("glassy", !!bd);
   open = true;
-  requestAnimationFrame(() => {
-    if (open) menu.classList.add("on");
-  });
+  // 照原型 openMenu：先去掉 on、强制回流，再同步加上 on，过渡从收到 ctx:show 的同一刻开始，
+  // 不等下一帧（窗口显示前 rAF 会被节流）。
+  void menu.offsetWidth;
+  menu.classList.add("on");
   menu.focus({ preventScroll: true }); // 焦点放在菜单上（不高亮任何一项，和原型一样）；方向键从第一项开始
 });
 menu.addEventListener("pointerover", (e) => {
