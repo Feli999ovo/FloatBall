@@ -211,6 +211,17 @@ mutable.fitNow = () => {
 };
 initSlash();
 assert.equal(ask, askEl);
+const css = document.getElementById("fbSlashStyles").textContent;
+assert.ok(!css.includes("@container (width < 210px)"), "默认胶囊不再套用 88px 窄容器上限");
+assert.ok(!/\.fb-skpill\{[^}]*max-width:88px/.test(css), "药丸不再被固定 88px 截半名");
+assert.ok(/\.fb-skpill\{[^}]*flex:0 1 auto/.test(css), "药丸可随窄容器收缩而不撑出胶囊");
+assert.ok(/\.fb-skpill\{[^}]*max-width:132px/.test(css), "药丸保留长名省略上限");
+assert.ok(css.includes(".fb-skpill-name{min-width:0;overflow:hidden;text-overflow:ellipsis}"), "药丸名字单行省略");
+assert.ok(css.includes(".fb-skpill-x::after{content:\"\";position:absolute;inset:-11px}"), "移除按钮保留 44px 命中区");
+assert.ok(css.includes("#ask.fb-has-pill{min-width:16px}"), "有药丸时给输入框保留最小宽度");
+assert.ok(css.includes("#ask.fb-has-pill:placeholder-shown{height:20px;max-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"), "有药丸且空输入时占位提示单行裁切");
+assert.ok(css.includes("#ask.fb-has-pill:placeholder-shown{") && !css.includes("#ask{white-space:nowrap"), "不改有文字输入的换行");
+assert.equal(ask.classList.contains("fb-has-pill"), false, "初始没有药丸时不加输入框窄样式");
 
 const cfg = {
   agents: [{ id: "lead", skills: ["s1", "s2", "s4"] }, { id: "research", skills: ["s3"] }],
@@ -273,10 +284,12 @@ const pill = document.getElementById("skillPill");
 assert.ok(pill && pill.isConnected, "选中后药丸放进胶囊");
 assert.equal(pill.children[0].textContent, "✦ 代码审查");
 assert.equal(ask.getAttribute("aria-label"), "输入问题（用技能：代码审查）");
+assert.equal(ask.classList.contains("fb-has-pill"), true, "有药丸时输入框加上窄样式类");
 
 pill.children[1].dispatchEvent(new Event("click", { cancelable: true }));
 assert.equal(pill.isConnected, false, "点 × 移除药丸");
 assert.equal(ask.getAttribute("aria-label"), "输入问题");
+assert.equal(ask.classList.contains("fb-has-pill"), false, "移除药丸后去掉输入框窄样式类");
 
 ask.value = "/";
 ask.dispatchEvent(new Event("input", { bubbles: true }));

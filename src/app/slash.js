@@ -43,14 +43,15 @@ const ICONS = {
 };
 
 const CSS = `
-.fb-skpill{display:inline-flex;align-items:center;gap:2px;flex:none;height:26px;max-width:132px;min-width:0;box-sizing:border-box;padding:0 2px 0 9px;margin-inline-end:4px;border-radius:999px;
+.fb-skpill{display:inline-flex;align-items:center;gap:2px;flex:0 1 auto;height:26px;max-width:132px;min-width:0;box-sizing:border-box;padding:0 2px 0 9px;margin-inline-end:4px;border-radius:999px;
   background:rgba(255,241,220,.16);box-shadow:inset 0 0 0 1px rgba(255,241,220,.3);color:#FFF1DC;font:var(--type-caption);white-space:nowrap}
 .fb-skpill[hidden]{display:none}
 .fb-skpill-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .fb-skpill-x{position:relative;display:grid;place-items:center;flex:none;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:none;color:inherit;cursor:pointer;font:var(--type-small)}
 .fb-skpill-x::after{content:"";position:absolute;inset:-11px}
 .fb-skpill-x:hover,.fb-skpill-x:focus-visible{background:rgba(255,241,220,.2);outline:none}
-@container (width < 210px){.fb-skpill{max-width:88px}}
+#ask.fb-has-pill{min-width:16px}
+#ask.fb-has-pill:placeholder-shown{height:20px;max-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fb-slash{position:fixed;z-index:30;width:280px;max-width:calc(100vw - 16px);overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;padding:6px;border-radius:14px;
   background:#1d1a42;box-shadow:inset 0 0 0 1px #3a3668,0 12px 32px rgba(0,0,0,.4);color:#fff}
 .fb-slash[hidden]{display:none}
@@ -160,9 +161,11 @@ function renderPill() {
   if (!skill) {
     pill.remove();
     pill.hidden = true;
+    ask.classList.remove("fb-has-pill");
     ask.setAttribute("aria-label", "输入问题");
     return;
   }
+  ask.classList.add("fb-has-pill");
   if (!pill.isConnected) {
     const capsule = $("#capsule"),
       attach = $("#attach");

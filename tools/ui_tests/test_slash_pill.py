@@ -319,3 +319,96 @@ async def test_slash_menu_stage_hit_region(orb_page_72):
         Math.abs(w - rect[2]) < 1 && Math.abs(h - rect[3]) < 1)""", arg=rect)
     check(True, "关闭候选菜单后舞台命中区移除菜单矩形")
     check(not errs, "舞台候选菜单命中区无页面错误 " + "; ".join(errs))
+
+
+async def pill_geometry(pg):
+    return await pg.evaluate("""() => {
+        const q = (s) => document.querySelector(s);
+        const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
+        const capsuleEl = q('#capsule'), pillEl = q('#skillPill'), nameEl = q('#skillPill .fb-skpill-name'),
+            removeEl = q('#skillPill .fb-skpill-x'), askEl = q('#ask'), micEl = q('#vcMic'), execEl = q('#execToggle');
+        const cs = getComputedStyle(askEl), ns = getComputedStyle(nameEl);
+        return {
+            barWidth: q('#bar').offsetWidth,
+            capsule: box(capsuleEl), pill: box(pillEl), name: box(nameEl), remove: box(removeEl),
+            ask: box(askEl), mic: box(micEl), exec: box(execEl),
+            nameScrollWidth: nameEl.scrollWidth, nameClientWidth: nameEl.clientWidth,
+            pillScrollWidth: pillEl.scrollWidth, pillClientWidth: pillEl.clientWidth,
+            askScrollHeight: askEl.scrollHeight, askClientHeight: askEl.clientHeight,
+            askWhiteSpace: cs.whiteSpace, askOverflowX: cs.overflowX, askTextOverflow: cs.textOverflow,
+            askLineHeight: parseFloat(cs.lineHeight), placeholder: askEl.placeholder,
+            pillText: nameEl.textContent, pillHasClass: askEl.classList.contains('fb-has-pill'),
+            nameTextOverflow: ns.textOverflow, micWidth: micEl.offsetWidth, execWidth: execEl.offsetWidth,
+            micDisplay: getComputedStyle(micEl).display, execDisplay: getComputedStyle(execEl).display,
+        };
+    }""")
+
+
+async def test_slash_pill_default_geometry_and_long_name(orb_page):
+    pg, _, errs = orb_page
+    await setup(pg)
+    await pg.fill("#ask", "/")
+    await pg.wait_for_function("!document.querySelector('#slash').hidden")
+    await pg.locator("#slash button", has_text="周报写法").click()
+    await pg.wait_for_function("""() => {
+        const c = getComputedStyle(document.querySelector('#capsule'));
+        const p = document.querySelector('#skillPill');
+        return document.body.classList.contains('big') && document.querySelector('#bar').offsetWidth === 288 &&
+            c.opacity === '1' && c.transform === 'none' && p && !p.hidden;
+    }""")
+    await pg.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    g = await pill_geometry(pg)
+    eps = 0.75
+    check(g["barWidth"] == 288, f"默认胶囊保持 288px（{g['barWidth']}）")
+    check(g["pillText"] == "✦ 周报写法", "默认短技能名完整显示")
+    check(g["nameScrollWidth"] <= g["nameClientWidth"] + 1 and g["pillScrollWidth"] <= g["pillClientWidth"] + 1,
+          f"默认短技能名和药丸无溢出 {g['nameScrollWidth']}/{g['nameClientWidth']} {g['pillScrollWidth']}/{g['pillClientWidth']}")
+    check(g["placeholder"] == "有什么可以帮你？", "占位中文文案保持不变")
+    check(g["pillHasClass"] and g["askWhiteSpace"] == "nowrap" and g["askOverflowX"] == "hidden",
+          f"有药丸且空输入时占位单行裁切 {g['askWhiteSpace']} {g['askOverflowX']}")
+    check(g["ask"]["height"] <= g["askLineHeight"] + 1 and g["askScrollHeight"] <= g["askClientHeight"] + 1,
+          f"空输入占位保持单行高度 {g['ask']['height']} line={g['askLineHeight']} scroll={g['askScrollHeight']}/{g['askClientHeight']}")
+    check(g["ask"]["width"] >= 15.5, f"空输入框仍有可见宽度 {g['ask']['width']}")
+    check(g["pill"]["left"] >= g["capsule"]["left"] - eps and g["pill"]["right"] <= g["ask"]["left"] + eps and
+          g["ask"]["right"] <= g["mic"]["left"] + eps and g["mic"]["right"] <= g["exec"]["left"] + eps and
+          g["exec"]["right"] <= g["capsule"]["right"] + eps,
+          "药丸、输入框、麦克风、执行钮依次排列且不溢出胶囊")
+    check(g["pill"]["top"] >= g["capsule"]["top"] - eps and g["pill"]["bottom"] <= g["capsule"]["bottom"] + eps,
+          "药丸垂直方向不溢出胶囊")
+    check(g["micWidth"] >= 24 and g["execWidth"] >= 24 and g["micDisplay"] != "none" and g["execDisplay"] != "none",
+          "麦克风和执行钮保持可见")
+    check(g["remove"]["width"] >= 21.5 and g["remove"]["height"] >= 21.5 and
+          g["remove"]["left"] >= g["pill"]["left"] - eps and g["remove"]["right"] <= g["pill"]["right"] + eps,
+          "移除按钮完整留在药丸内")
+
+    await pg.fill("#ask", "第一行\n第二行")
+    await pg.wait_for_function("document.querySelector('#ask').value === '第一行\\n第二行'")
+    await pg.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    g = await pill_geometry(pg)
+    check(g["askWhiteSpace"] != "nowrap" and g["ask"]["height"] > g["askLineHeight"] + 1,
+          f"有文字输入时仍按多行换行 {g['askWhiteSpace']} {g['ask']['height']}")
+    await pg.fill("#ask", "")
+    await pg.wait_for_function("document.querySelector('#ask').value === ''")
+
+    long_name = "周报写法与项目进度整理归档超长技能名称"
+    await pg.evaluate("""name => {
+        __mock.cfg.skills = __mock.cfg.skills.map((s) => s.id === 's1' ? { ...s, name } : s);
+        __emit('skills:changed');
+    }""", long_name)
+    await pg.wait_for_function("name => S.cfg.skills.find((s) => s.id === 's1').name === name && document.querySelector('#skillPill .fb-skpill-name').textContent === '✦ ' + name", arg=long_name)
+    await pg.evaluate("() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    g = await pill_geometry(pg)
+    check(g["pillText"] == "✦ " + long_name, "长名仍写入同一药丸")
+    check(g["nameScrollWidth"] > g["nameClientWidth"] + 1 and g["nameTextOverflow"] == "ellipsis",
+          f"长名在窄容器内省略 {g['nameScrollWidth']}/{g['nameClientWidth']} {g['nameTextOverflow']}")
+    check(g["pill"]["right"] <= g["ask"]["left"] + eps and g["ask"]["right"] <= g["mic"]["left"] + eps and
+          g["mic"]["right"] <= g["exec"]["left"] + eps and g["exec"]["right"] <= g["capsule"]["right"] + eps and
+          g["ask"]["width"] >= 15.5,
+          "长名仍不溢出胶囊和右侧按钮")
+    check(g["remove"]["width"] >= 21.5 and g["remove"]["height"] >= 21.5 and
+          g["remove"]["left"] >= g["pill"]["left"] - eps and g["remove"]["right"] <= g["pill"]["right"] + eps,
+          "长名时移除按钮仍完整留在药丸内")
+    await pg.locator("#skillPill button").click()
+    await pg.wait_for_function("!document.querySelector('#skillPill') && !document.querySelector('#ask').classList.contains('fb-has-pill')")
+    check(True, "长名药丸的移除按钮仍可命中并移除")
+    check(not errs, "药丸窄容器几何无页面错误 " + "; ".join(errs))
