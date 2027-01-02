@@ -33,6 +33,9 @@ window.__ev = [];
 for (const t of ['pointerdown', 'pointerup', 'keydown'])
   addEventListener(t, (e) => __ev.push([(Date.now() - (performance.now() - e.timeStamp)) / 1000, t, e.button ?? -1, e.key || '']), true);
 """
+# 高卡片卡顶在 y=16：wide 从 y=0 起、高 680，保留原 y=40..680 覆盖并补全顶部页签。
+# 原始 REG 行保持与 fbe547b 一致（别的审计分支也改这一行加 share），隔开后再覆盖 wide。
+REG["wide"] = (384, 0, 640, 680)
 # 动作标记 → 页面里对应的第一个输入事件（标记之后 1 秒内）。click 之后另记一个 up（页面收到松手的时刻，展开从这一刻起）。
 # Windows 那边 M 'click' 紧挨着 SendInput 按下，M 'up' 紧挨着松开，两边这样才对得上
 EV_MARK = {"click": ("pointerdown", 0), "down": ("pointerdown", 0), "rclick": ("pointerdown", 2), "dbl": ("pointerdown", 0),
