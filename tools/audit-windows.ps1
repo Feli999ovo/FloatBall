@@ -26,6 +26,14 @@ Initialize-S34bFavAlias $Only $Wallpaper $PSScriptRoot
 # s33 专用驱动：只认显式 Only 别名 d1slash（内部按 s33 场景）；默认和其他过滤不会触发。
 . (Join-Path $PSScriptRoot 'audit_s33_slash.ps1')
 Initialize-S33SlashAlias $Only $Wallpaper $PSScriptRoot
+# D1 旧前缀：只处理 s31 预算和 s34 历史，不捆绑 s34b，也不混录旧场景。
+$d1Keys = @('s31', 's34')
+$d1Only = $Only -match '(^|,)\s*(s31|s34)(,|$)'
+if ($d1Only) {
+  if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'D1 仅限 GitHub 托管 Windows CI' }
+  if (@($Only.Split(',') | Where-Object { $_ -cnotin $d1Keys }).Count) { throw 'D1 请单独调度 -Only s31,s34，不混录旧场景' }
+  if (-not $Wallpaper -or (Resolve-Path -LiteralPath $Wallpaper).Path -ne (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\design-reference\wallpaper.jpg')).Path) { throw 'D1 必须指定同原型壁纸' }
+}
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
 using System;
@@ -42,6 +50,15 @@ public static class W {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] public struct CURSORINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+  static extern uint GetLongPathNameW(string path, StringBuilder buffer, uint size);
+  // D1：TEMP 可能含 8.3 短目录名。只展开自己新建的目录，不对日志里的路径做文件操作。
+  public static string LongDirectory(string path) {
+    var buffer = new StringBuilder(32768);
+    uint n = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
+    if (n == 0 || n >= buffer.Capacity) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    return buffer.ToString();
+  }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
@@ -965,7 +982,7 @@ function D2Wait([scriptblock]$probe, [string]$missing, [int]$ms = 5000) {
   } while ($clock.ElapsedMilliseconds -lt $ms)
   throw $missing
 }
-function D2Target([string]$title, [string]$name, [int]$ms = 5000, [switch]$Scroll, [switch]$Prefix) {
+function D2Target([string]$title, [string]$name, [int]$ms = 5000, [switch]$Scroll, [switch]$Prefix, [string]$Control = '') {
   $condition = if ($Prefix) {
     New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   } else {
@@ -978,6 +995,7 @@ function D2Target([string]$title, [string]$name, [int]$ms = 5000, [switch]$Scrol
       $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
       foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
         if ($Prefix -and -not $el.Current.Name.StartsWith($name)) { continue }
+        if ($Control -and $el.Current.ControlType.ProgrammaticName -ne "ControlType.$Control") { continue }
         if (-not $el.Current.IsEnabled) { continue }
         $pt = New-Object System.Windows.Point
         if (-not $el.Current.IsOffscreen -and $el.TryGetClickablePoint([ref]$pt)) {
@@ -1218,6 +1236,328 @@ function D2Audits {
   }
 }
 
+# ── D1 旧前缀：预算和历史走真实输入链路；s32/s33/s34b 由 main 专用别名驱动 ──
+# 两条输入链路都使用全新便携目录，空输入框失焦会被收起。
+# 等首轮透镜探测完成、同 PID 技能库已建好并隐藏。只等状态，绝不重放点击或提问。
+function D1Ready {
+  $ready = @{ reason = '尚未看到透镜底图' }
+  try {
+    [void](D2Wait {
+      if ($script:proc.HasExited -or (D2Window '悬浮球') -ne $main) { throw '启动主窗已变化' }
+      $logText = Get-Content -LiteralPath $appLog -Raw -Encoding UTF8
+      if ($logText -notmatch '透镜底图探测：' -or $logText -notmatch '透镜底图 \d+×\d+：共 \d+ms，窗口不进截图') { return }
+      $ready.reason = '技能库未完成预建或未隐藏'
+      $skills = D2Window '技能库'
+      if ($logText -match '技能库窗口预先建好' -and $skills -ne [IntPtr]::Zero -and -not [Audit.W]::IsWindowVisible($skills)) { $skills }
+    } 'WebView 冷启动超时' 10000)
+  } catch { throw "$($_.Exception.Message)：$($ready.reason)" }
+  Start-Sleep -Milliseconds 700   # 让预建期间的焦点事件（window-glass.js 延迟 150ms 检查）先结束
+}
+# 每次新建的便携目录都可能首次提示截屏快捷键。startup.js 等 100ms 后尝试显示，
+# peek.js 将窗口扩为 380×180，6000ms 后淡出 220ms，再恢复原窗。只观察，不点泡。
+function D1BallSample {
+  $hw = D2Window '悬浮球'
+  if ($script:proc.HasExited -or $hw -ne $main -or -not [Audit.W]::IsWindowVisible($hw)) {
+    throw "主窗不可用：预期 HWND=$main 实际 HWND=$hw"
+  }
+  $rect = New-Object Audit.W+RECT
+  if (-not [Audit.W]::GetWindowRect($hw, [ref]$rect)) { throw "无法读取主窗 HWND=$hw 的矩形" }
+  $w = $rect.Right - $rect.Left; $h = $rect.Bottom - $rect.Top
+  $bounds = "HWND=$hw rect=($($rect.Left),$($rect.Top)) ${w}x${h}"
+  $point = $null
+  try { $point = D2Target '悬浮球' '悬浮球：点一下打开，拖动换位置，右键更多' 350 -Control Button }
+  catch { $diag.last = "$bounds UIA 未就绪：$($_.Exception.Message)"; return }
+  $diag.last = "$bounds UIA=($($point.x),$($point.y)) HWND=$($point.hwnd)"
+  if ($point.hwnd -ne $main) { throw 'UIA 小球不属于原主窗' }
+  if ($w -ne 120 -or $h -ne 120 -or [Math]::Abs($point.x - $rect.Left - 60) -gt 8 -or
+      [Math]::Abs($point.y - $rect.Top - 60) -gt 8) { return }
+  $point.bounds = $bounds
+  return $point
+}
+function D1OpenBall {
+  $diag = @{ last = '等待主窗'; first = $true; held = $null }
+  try {
+    $ballPoint = D2Wait {
+      $p = D1BallSample
+      if ($diag.first) { Note $run.id "启动观察：$($diag.last)"; $diag.first = $false }
+      if (-not $p) { $diag.held = $null; return }
+      if (-not $diag.held -or $diag.held.bounds -ne $p.bounds -or
+          [Math]::Abs($diag.held.x - $p.x) -gt 8 -or [Math]::Abs($diag.held.y - $p.y) -gt 8) {
+        $diag.held = $p
+        $diag.timer = [Diagnostics.Stopwatch]::StartNew()
+        return
+      }
+      if ($diag.timer.ElapsedMilliseconds -ge 350) { $p }
+    } '未等到启动泡自然收回且球心稳定' 12000
+    Note $run.id "收稳：$($diag.last)"
+    MoveTo $ballPoint.x $ballPoint.y; Start-Sleep -Milliseconds 120
+    $again = D1BallSample
+    if (-not $again -or $again.bounds -ne $ballPoint.bounds -or
+        [Math]::Abs($again.x - $ballPoint.x) -gt 8 -or [Math]::Abs($again.y - $ballPoint.y) -gt 8 -or
+        [Audit.W]::RootAt($ballPoint.x, $ballPoint.y) -ne $main -or
+        [System.Windows.Forms.Cursor]::Position.X -ne $ballPoint.x -or [System.Windows.Forms.Cursor]::Position.Y -ne $ballPoint.y) {
+      throw '移入后球窗或落点已变化'
+    }
+  } catch { throw "$($_.Exception.Message)；$($diag.last)；未点击" }
+  LDown; Start-Sleep -Milliseconds 90; LUp
+}
+function D1Input([string]$question, [switch]$Budget) {
+  D1Ready
+  D1OpenBall
+  Start-Sleep -Milliseconds 1400
+  if ($Budget) {
+    $state = @{ last = '等待展开' }
+    try {
+      [void](D2Wait {
+        $bounds = New-Object Audit.W+RECT
+        if ((D2Window '悬浮球') -ne $main -or -not [Audit.W]::GetWindowRect($main, [ref]$bounds)) { throw '单击后主窗已变化' }
+        $width = $bounds.Right - $bounds.Left; $height = $bounds.Bottom - $bounds.Top
+        $focused = [Audit.W]::GetForegroundWindow() -eq $main
+        $state.last = "主窗 HWND=$main rect=($($bounds.Left),$($bounds.Top)) ${width}x${height} 前台=$focused"
+        # state.js：BIG_W = 340 + 12 × 2。只轮询原窗口，不补点。
+        $width -eq 364 -and $height -ge 120 -and $focused
+      } '单击后未保持展开或失焦，不再点击' 3000)
+    } finally { Note $run.id "实点一次后：$($state.last)" }
+  }
+  $box = D2Target '悬浮球' '输入问题'
+  Note $run.id "输入问题 HWND=$($box.hwnd) UIA=($($box.x),$($box.y))"
+  if ($Budget -and ($box.hwnd -ne $main -or [Audit.W]::GetForegroundWindow() -ne $main)) { throw '输入框不在原前台主窗' }
+  D2Click $box
+  if ([Audit.W]::GetForegroundWindow() -ne $box.hwnd) { throw '悬浮球输入框不在前台' }
+  TypeText $question
+  return $box.hwnd
+}
+function D1Budget {
+  if ([Audit.W]::GetForegroundWindow() -ne $inputWindow) { throw '输入后焦点已离开悬浮球' }
+  M 'submit'; Key 0x0D
+  [void](D2Target '悬浮球' '再给 2万' 10000 -Control Button)
+  M 'paused'
+  [void](D2Target '悬浮球' '停止' 1500 -Control Button)
+  [void](D2Target '悬浮球' '已用 5.0万 / 5万 tokens，已暂停' 2000 -Control Text)
+  Start-Sleep -Milliseconds 550
+  D2Click (D2Target '悬浮球' '再给 2万' 1500 -Control Button) 'extend'
+  [void](D2Target '悬浮球' '上限加到 7万 tokens，继续' 2000 -Control Text)
+  M 'continued'
+  # 不以按钮变色为继续成功：还须看到委派结束后的主控回复。
+  [void](D2Target '悬浮球' 'D1 budget resumed' 6000 -Control Text)
+  Start-Sleep -Milliseconds 350
+  M 'resumed'
+}
+# history.js：li[tabindex] 包含标题、时间、删除按钮。WebView2 有时把标题合并进
+# ListItem 的可访问名称，并不单独提供一个可点 Text；不能从窗口或列表中心推落点。
+# 行高可能超出可见列表视口；落点必须同时落在行、列表与主窗的可见交集内。
+function D1HistoryPick([hashtable]$Row, [hashtable]$List, [hashtable]$Window, [object[]]$Titles, [object[]]$Buttons) {
+  $left = [Math]::Max([double]$Row.left, [Math]::Max([double]$List.left, [double]$Window.left))
+  $top = [Math]::Max([double]$Row.top, [Math]::Max([double]$List.top, [double]$Window.top))
+  $right = [Math]::Min([double]$Row.right, [Math]::Min([double]$List.right, [double]$Window.right))
+  $bottom = [Math]::Min([double]$Row.bottom, [Math]::Min([double]$List.bottom, [double]$Window.bottom))
+  if ($right - $left -lt 24 -or $bottom - $top -lt 4) {
+    return @{ reason = "历史行可见区域不足 ($left,$top)-($right,$bottom)" }
+  }
+  $half = [Math]::Min($right, [double]$Row.left + ([double]$Row.right - [double]$Row.left) / 2)
+  if ($half - $left -lt 16) { return @{ reason = '历史行左半区不可见' } }
+  $xLeft = $left; $xRight = $half
+  foreach ($t in $Titles) {
+    if (-not $t) { continue }
+    $tl = [Math]::Max($left, [double]$t.left); $tr = [Math]::Min($half, [double]$t.right)
+    if ($tr - $tl -ge 8) { $xLeft = $tl; $xRight = $tr; break }
+  }
+  if ($xRight - $xLeft -lt 8) { return @{ reason = '历史标题横向不可见' } }
+  $x = [int][Math]::Floor(($xLeft + $xRight) / 2)
+  $y = [int][Math]::Floor(($top + $bottom) / 2)
+  foreach ($b in $Buttons) {
+    if (-not $b) { continue }
+    if ($x -ge [double]$b.left -and $x -le [double]$b.right -and $y -ge [double]$b.top -and $y -le [double]$b.bottom) {
+      return @{ reason = '落点与按钮相交' }
+    }
+  }
+  return @{ x = $x; y = $y; reason = '' }
+}
+function D1HistoryHitCheck([object]$Hit, [object]$Item, [object]$Window, [object]$Walker, [string]$Merged) {
+  if (-not $Hit) { return @{ ok = $false; reason = '落点无控件' } }
+  $role = $Hit.Current.ControlType.ProgrammaticName
+  $hitName = ([string]$Hit.Current.Name).Trim()
+  if (-not $Hit.Equals($Item) -and $hitName -cne 'd1 history' -and $hitName -cnotmatch $Merged) {
+    return @{ ok = $false; reason = "落点命中 $role，未核实属于同一历史行或标题" }
+  }
+  $node = $Hit
+  $inside = $false
+  while ($node) {
+    if ($node.Equals($Item)) { $inside = $true; break }
+    if ($node.Equals($Window)) { break }
+    if ($node.Current.ControlType.ProgrammaticName -eq 'ControlType.Button') {
+      return @{ ok = $false; reason = '落点命中按钮或按钮后代，拒绝点击' }
+    }
+    $node = $Walker.GetParent($node)
+  }
+  if (-not $inside) { return @{ ok = $false; reason = "落点命中 $role，未核实属于同一历史行或标题" } }
+  return @{ ok = $true; role = $role; reason = '' }
+}
+function D1HistoryPoint {
+  $hw = D2Window '悬浮球'
+  if ($hw -ne $inputWindow -or -not [Audit.W]::IsWindowVisible($hw) -or [Audit.W]::GetForegroundWindow() -ne $hw) { return }
+  try {
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+    $desc = [System.Windows.Automation.TreeScope]::Descendants
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+    $rows = @($window.FindAll($desc, $condition) | Where-Object { $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
+    $diag.reason = "可见 ListItem 数 $($rows.Count)"
+    if ($rows.Count -ne 1) { return }  # 本次独立目录只有一条问答
+    $item = $rows[0]; $rect = $item.Current.BoundingRectangle
+    if ($rect.IsEmpty -or $rect.Width -lt 160 -or $rect.Height -lt 16) { return }
+    $parts = @($item.FindAll($desc, [System.Windows.Automation.Condition]::TrueCondition))
+    $title = @($parts | Where-Object { $_.Current.Name.Trim() -ceq 'd1 history' -and $_.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button })
+    $diag.reason = "未核实标题：行名「$($item.Current.Name)」，子项 $($parts.Count)"
+    $labels = @($item.Current.Name) + @($parts | Where-Object { $_.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button } | ForEach-Object { $_.Current.Name })
+    # 名称合并时仍须完整匹配题名和 fmtTime 的时间，不能只匹配前缀。
+    $merged = '^\s*d1 history\s*(?:(?:[01]\d|2[0-3]):[0-5]\d|\d{1,2}月\d{1,2}日)\s*(?:删除)?\s*$'
+    if (-not $title.Count -and -not ($labels -cmatch $merged) -and $item.Current.Name.Trim() -cne 'd1 history') { return }
+    $parent = $walker.GetParent($item)
+    $list = $null
+    while ($parent -and -not $parent.Equals($window)) {
+      if ($parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::List) { $list = $parent; break }
+      $parent = $walker.GetParent($parent)
+    }
+    if (-not $list) { $diag.reason = '未找到历史行所在的列表控件'; return }
+    $listRect = $list.Current.BoundingRectangle
+    $wr = New-Object Audit.W+RECT
+    if ($listRect.IsEmpty -or $listRect.Width -lt 160 -or $listRect.Height -lt 4 -or
+        -not [Audit.W]::GetWindowRect($hw, [ref]$wr)) {
+      $diag.reason = '历史列表或主窗可见区域无效'; return
+    }
+    $titleRects = @(foreach ($t in $title) {
+      $r = $t.Current.BoundingRectangle
+      if (-not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1) {
+        @{ left = $r.Left; top = $r.Top; right = $r.Right; bottom = $r.Bottom }
+      }
+    })
+    $buttonRects = @(foreach ($part in $parts) {
+      if ($part.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+        $r = $part.Current.BoundingRectangle
+        if (-not $r.IsEmpty -and $r.Width -ge 1 -and $r.Height -ge 1) {
+          @{ left = $r.Left; top = $r.Top; right = $r.Right; bottom = $r.Bottom }
+        }
+      }
+    })
+    $pick = D1HistoryPick @{ left = $rect.Left; top = $rect.Top; right = $rect.Right; bottom = $rect.Bottom } @{ left = $listRect.Left; top = $listRect.Top; right = $listRect.Right; bottom = $listRect.Bottom } @{ left = $wr.Left; top = $wr.Top; right = $wr.Right; bottom = $wr.Bottom } $titleRects $buttonRects
+    $diag.reason = $pick.reason
+    if ($pick.reason) { return }
+    $pt = New-Object System.Windows.Point($pick.x, $pick.y)
+    if ([Audit.W]::RootAt($pick.x, $pick.y) -ne $hw) { $diag.reason = '落点不在本次主窗或已被遮挡'; return }
+    $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+    $guard = D1HistoryHitCheck $hit $item $window $walker $merged
+    $diag.reason = $guard.reason
+    if (-not $guard.ok) { return }
+    return @{ x = $pick.x; y = $pick.y; hwnd = $hw; role = $guard.role; item = $item }
+  } catch [System.Windows.Automation.ElementNotAvailableException] { $diag.reason = 'UIA 历史行已更新' }
+    catch [System.Runtime.InteropServices.COMException] { $diag.reason = $_.Exception.Message }
+}
+function D1History {
+  D2Click (D2Target '悬浮球' '历史记录' -Control Button) 'history'
+  $diag = @{ reason = '主窗口不可见或焦点不符' }
+  try {
+    [void](D2Wait { D1HistoryPoint } '未验历史记录' 5000)
+    Start-Sleep -Milliseconds 500
+    $row = D2Wait { D1HistoryPoint } '未验历史记录' 1500
+  } catch { throw "未验历史记录：$($diag.reason)" }
+  M 'listed'
+  # hover 会显出该行的删除按钮；移入后重查 UIA 树、原控件和落点才按下。
+  MoveTo $row.x $row.y; Start-Sleep -Milliseconds 150
+  $again = D1HistoryPoint
+  if (-not $again -or -not $again.item.Equals($row.item) -or $again.x -ne $row.x -or $again.y -ne $row.y -or
+      [Audit.W]::RootAt($row.x, $row.y) -ne $inputWindow -or [System.Windows.Forms.Cursor]::Position.X -ne $row.x -or
+      [System.Windows.Forms.Cursor]::Position.Y -ne $row.y) { throw '移入后不能再次确认同一历史行和安全标题落点' }
+  M "hit:reopen $($again.role) ($($row.x),$($row.y)) pid=$script:appPid"
+  LDown; Start-Sleep -Milliseconds 90; M 'reopen'; LUp
+  $restored = D2Target '悬浮球' 'D1 history answer' 3000 -Control Text
+  if ($restored.hwnd -ne $inputWindow) { throw '未在原主窗口恢复历史回答' }
+  Start-Sleep -Milliseconds 500
+  M 'restored'
+}
+function D1CheckStartupLog([string]$text, [string[]]$allowed) {
+  # applog.rs 每行立即 flush。只认完整日志行；不靠目录尾缀或相同的 GUID 猜测。
+  $logDirs = [regex]::Match($text, '(?m) 数据目录 ([^\r\n]+)\r?\n')
+  $logCfg = [regex]::Match($text, '(?m) 配置目录 ([^\r\n]+)，划词 ([^\r\n]+)\r?\n')
+  if (-not $logDirs.Success) { return '日志尚无完整数据目录行' }
+  if (-not $logCfg.Success) { return '日志尚无完整配置目录/划词行' }
+  foreach ($entry in @($logDirs, $logCfg)) {
+    $actual = $entry.Groups[1].Value
+    if ($actual.StartsWith('\\?\')) { $actual = $actual.Substring(4) }
+    if ($actual -notin $allowed) { throw "启动目录不符：$($entry.Value.Trim())；预期 $($allowed -join ' / ')" }
+  }
+  if ($logCfg.Groups[2].Value -cne 'false') { throw '本次配置未关闭划词' }
+  if ($text -match '(?m) history db: ([^\r\n]+)') { throw "程序打开历史库失败：$($Matches[1])" }
+}
+function D1Audits {
+  Add-Type -AssemblyName WindowsBase, UIAutomationClient, UIAutomationTypes
+  foreach ($run in @(
+    @{ id = 's31_超出预算卡'; title = '本地假模型 → 用满 5 万 → 再给 2 万 → 继续'; act = { D1Budget } },
+    @{ id = 's34_历史记录'; title = '本地合成问答 → 新对话 → 历史记录 → 回到原问答'; act = { D1History } }
+  )) {
+    if (-not (Want $run.id)) { continue }
+    $ExeDir = Join-Path $work ('d1-' + [Guid]::NewGuid().ToString('N'))
+    $ExeFull = Join-Path $ExeDir 'floatball.exe'
+    $data = Join-Path $ExeDir 'data'; $cfg = Join-Path $data 'config.json'
+    $appLog = Join-Path $data 'logs\floatball.log'
+    $prepErr = $null
+    try {
+      if ($SW -ne 1024 -or $SH -ne 768) { throw 'D1 需要与原型一致的 1024×768 桌面' }
+      if ($mockErr -or $mock.HasExited) { throw '未核实本次本机假模型监听，拒绝发送' }
+      New-Item -ItemType Directory $data | Out-Null
+      Copy-Item -LiteralPath (Resolve-Path $Exe).Path -Destination $ExeFull
+      & $py (Join-Path $PSScriptRoot 'audit_patch_config.py') $cfg ($BX - 48) ($BY - 48) --d1 | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw '初始化 D1 隔离配置失败' }
+      Start-App; MoveTo 120 700
+      # 冷启动时会先出现两个 16×16 辅助窗，Start-App 的 MainRect 不能代表 Tauri 已经完成 setup。
+      $db = Join-Path $data 'history.db'
+      $longData = [Audit.W]::LongDirectory($data)
+      $gate = @{ reason = '等待程序初始化' }
+      try {
+        $main = D2Wait {
+          if ($script:proc.HasExited) { throw "便携程序提前退出，exit=$($script:proc.ExitCode)" }
+          $gate.reason = '未创建本次便携日志'
+          if (-not [IO.File]::Exists($appLog)) { return }
+          $gate.reason = '正在核对便携启动日志'
+          $gate.reason = D1CheckStartupLog (Get-Content -LiteralPath $appLog -Raw -Encoding UTF8) @($data, $longData)
+          if ($gate.reason) { return }
+          $h = D2Window '悬浮球'
+          $gate.reason = "同 PID 主窗未就绪，HWND=$h"
+          if ($h -eq [IntPtr]::Zero -or -not [Audit.W]::IsWindowVisible($h)) { return }
+          # store.rs 在 setup 中启用 WAL，不能靠等首次对话或关闭连接触发 checkpoint。
+          $file = [IO.FileInfo]::new($db); $wal = [IO.FileInfo]::new("$db-wal")
+          $gate.reason = "主窗 HWND=$h 已可见，仍未创建本次 history.db"
+          if (-not $file.Exists) { return }
+          $gate.dbBytes = $file.Length
+          $gate.walBytes = if ($wal.Exists) { $wal.Length } else { 0 }
+          $gate.reason = "主窗 HWND=$h 已可见，history.db=$($gate.dbBytes) B，WAL=$($gate.walBytes) B，未见数据页"
+          # 只有 WAL 头（32 B）和帧头（24 B）还不够。
+          if ($gate.dbBytes -gt 0 -or $gate.walBytes -gt 56) { return $h }
+        } '便携启动超时' 15000
+      } catch { throw "D1 PID=$script:appPid，目录 $longData；$($_.Exception.Message)；$($gate.reason)" }
+      Note $run.id "便携启动核实 PID=$script:appPid HWND=$main，短路径展开=$($data -ne $longData)，history.db=$($gate.dbBytes) B，WAL=$($gate.walBytes) B"
+      if ($run.id.StartsWith('s31')) {
+        $inputWindow = D1Input 'd1 budget' -Budget
+      } else {
+        $inputWindow = D1Input 'd1 history'
+        if ([Audit.W]::GetForegroundWindow() -ne $inputWindow) { throw '输入后焦点已离开悬浮球' }
+        Key 0x0D
+        [void](D2Target '悬浮球' 'D1 history answer' 8000 -Control Text)
+        [void](D2Target '悬浮球' '存为技能' 3000 -Control Button)
+        D2Click (D2Target '悬浮球' '新对话' -Control Button)
+        Start-Sleep -Milliseconds 700
+        [void](D2Target '悬浮球' '新对话' -Control Text)
+      }
+    } catch { $prepErr = $_.Exception.Message }
+    Scene $run.id $run.title 'full' 25 300 {
+      if ($prepErr) { throw $prepErr }
+      & $run.act
+    }
+    Stop-D2App
+    if (Test-Path -LiteralPath $appLog) { Copy-Item -LiteralPath $appLog -Destination (Join-Path $Out ($run.id + '.log')) }
+  }
+}
+
 # ── 准备：壁纸（填充，和原型的 cover 一样）、最小化别的窗口、假模型、要删的测试文件 ──
 if ($Only -ceq 's36') {
   if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $SW -ne 1024 -or $SH -ne 768 -or
@@ -1232,7 +1572,9 @@ if ($Only -ceq 's36') {
   $w = (Resolve-Path $Wallpaper).Path
   Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
   Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
-  Log "壁纸：$w 设置结果 $([Audit.W]::SystemParametersInfoW(0x0014, 0, $w, 3))"
+  $wallSet = [Audit.W]::SystemParametersInfoW(0x0014, 0, $w, 3)
+  Log "壁纸：$w 设置结果 $wallSet"
+  if ($d1Only -and -not $wallSet) { throw 'D1 未能设置同原型壁纸' }
   Start-Sleep -Seconds 2
 }
 # 云端 Windows Server 默认「调整为最佳性能」：关了「窗口内动画」（Chromium/WebView2 据此报告 prefers-reduced-motion: reduce，
@@ -1256,18 +1598,27 @@ if ($Only -ceq 's36') {
   return
 }
 $work = Join-Path $env:TEMP 'fb-audit'; New-Item -ItemType Directory -Force $work | Out-Null
-$delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '审计：重复的文件，假模型会要求删除它'
+if ($d1Only) { $mockArg = '--d1' } else {
+  $delFile = Join-Path $work 'dup-copy.txt'; Set-Content -Encoding UTF8 $delFile '审计：重复的文件，假模型会要求删除它'
+  $mockArg = "`"$delFile`""
+}
 $py = (Get-Command python -ErrorAction SilentlyContinue).Source
 if (-not $py) { $py = (Get-Command py -ErrorAction SilentlyContinue).Source }
 # 单独量 cpu 不需要启动或探测假模型；混录仍沿用原场景的准备流程。
 $mock = $null
 if ($Only -cne 'cpu') {
 $mockPath = Join-Path $PSScriptRoot 'audit_mock_llm.py'
-$mock = Start-Process -FilePath $py -ArgumentList @("`"$mockPath`"", '8765', "`"$delFile`"") -PassThru -WindowStyle Hidden
+$mock = Start-Process -FilePath $py -ArgumentList @("`"$mockPath`"", '8765', $mockArg) -PassThru -WindowStyle Hidden
 # Python 冷启动有时超过 2 秒：最多等 15 秒
 $mockErr = ''
 for ($k = 0; $k -lt 15; $k++) {
   Start-Sleep -Seconds 1
+  if ($d1Only) {
+    $mockErr = '未找到本次启动的本机假模型监听'
+    if ($mock.HasExited) { break }
+    if (Get-NetTCPConnection -State Listen -LocalAddress '127.0.0.1' -LocalPort 8765 -OwningProcess $mock.Id -ErrorAction SilentlyContinue) { $mockErr = ''; break }
+    continue
+  }
   try { $null = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8765/v1/models -TimeoutSec 5; $mockErr = ''; Log "假模型已启动（等了 $($k + 1) 秒）"; break } catch { $mockErr = $_.Exception.Message }
 }
 if ($mockErr) { Note 'setup' "假模型没起来：$mockErr" }
@@ -1281,7 +1632,7 @@ $d2Only = $Only -and -not ($Only.Split(',') | Where-Object { $_ -notin 's25', 's
 if ($script:S32UndoOnly) { $d2Only = $true }
 if ($script:S34bOnly) { $d2Only = $true }
 if ($script:S33SlashOnly) { $d2Only = $true }
-try { if (-not $d2Only) {
+try { if ($d1Only) { D1Audits } elseif (-not $d2Only) {
   Start-App; Shot '00_第一次启动'; Reset-App
   Shot '01_小球待机'
 
@@ -1571,7 +1922,7 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     }
   }
 }
-  D2Audits
+  if (-not $d1Only) { D2Audits }
   if ($script:S32UndoOnly) { Invoke-S32UndoAudit }
   if ($script:S34bOnly) { Invoke-S34bFavAudit }
   if ($script:S33SlashOnly) { Invoke-S33SlashAudit }
@@ -1582,12 +1933,12 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   Shot 'zz_出错时'
 } finally {
   if ($rec) { try { $rec.Stop() } catch { } }
-  if ($d2Only) { Stop-D2App } else { Stop-App }
+  if ($d2Only -or $d1Only) { Stop-D2App } else { Stop-App }
   if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -Force -ErrorAction SilentlyContinue }
 }
 
-# 日志：D2 每个场景已单独留日志；旧录制照常收集其程序日志与配置。
-if (-not $d2Only) {
+# 日志：D1/D2 每个实录场景已单独留日志；旧录制照常收集其程序日志与配置。
+if (-not ($d2Only -or $d1Only)) {
   $logs = Get-ChildItem $ExeDir, $env:LOCALAPPDATA, $env:APPDATA -Recurse -Filter floatball.log -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'fblog-' }
   $n = 0
   foreach ($f in $logs) { $n++; Copy-Item $f.FullName (Join-Path $Out "floatball-$n.log"); Log "日志 $($f.FullName)"; Get-Content $f.FullName -Encoding UTF8 | ForEach-Object { Write-Host "LOG $_" } }

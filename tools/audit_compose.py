@@ -82,7 +82,11 @@ KEYS = {
     **{key: [("open_skill", t) for t in (0, 80, 180, 400)] + [("steady", 0)] for key in ("s26", "s27", "s28")},
     "s30": [("tray_icon", -80), ("tray_settings", -80), ("settings_visible", 0),
             ("open_skill", 0), ("open_skill", 180), ("steady", 0)],
+    # 预算前奏不同（演示按钮 / 实际发送），对齐首次核实的加额按钮，不把它当成精确首绘时刻。
+    "s31": [("paused", t) for t in (-250, -100, 0, 180, 450)] + [("extend", t) for t in (0, 80, 200)] + [("continued", 500)],
+    "s34": [("history", t) for t in (0, 80, 180, 350)] + [("listed", 0)] + [("reopen", t) for t in (0, 80, 180, 350)] + [("restored", 0)],
 }
+D1 = {"s31": "超出预算卡", "s34": "历史记录"}
 D2 = {"s25", "s26", "s27", "s28", "s30"}
 MISSING = {
     "proto": {"s14": "原型没有「出错」表情", "s10": "（网页演示：文件卡从左下飞来）",
@@ -115,8 +119,21 @@ def load(d):
     return {"dir": d, "ts": ts, "marks": marks}
 
 
+def load_d1(path):
+    # CI 上传中断时保留其余场景；缺索引、缺帧均不能用相邻帧冒充。
+    try:
+        side = load(path)
+        if side and all(os.path.isfile(fpath(path, i)) for i in range(len(side["ts"]))):
+            return side
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
 def check_d2(side, key, platform):
     """补录必须真的到达入口和相应稳态；不以 start 帧代替缺失的动作。"""
+    if key in D1 and key in MISSING[platform]:
+        return None, MISSING[platform][key]
     if key == "s30" and platform == "proto":
         return None, MISSING[platform][key]
     if side is None or not side["ts"]:
@@ -126,10 +143,18 @@ def check_d2(side, key, platform):
             meta = json.load(f)
     except (OSError, ValueError):
         return None, "缺少有效的 meta.json"
+    if key in D1 and (not isinstance(meta, dict) or meta.get("id") != f"{key}_{D1[key]}" or "error" not in meta
+                      or meta.get("frames") != len(side["ts"]) or meta.get("region") != [0, 0, 1024, 768]
+                      or (platform == "proto" and not meta.get("screencast_frames"))):
+        return None, "场景、区域或帧数与录制元数据不符"
     if meta.get("error"):
         return None, "录制动作失败，详情见 meta.json / 日志"
     required = (["prewarmed"] if platform == "win" else []) + ["open_skill", "steady"]
-    if key == "s25":
+    if key in D1:
+        required = list(dict.fromkeys(m for m, _ in KEYS[key]))
+        if key == "s31":
+            required = ["demo"] + required if platform == "proto" else ["submit"] + required + ["resumed"]
+    elif key == "s25":
         required += ["esc", "hidden"]
     elif key == "s30":
         required[1:1] = (["tray_overflow"] if "tray_overflow" in side["marks"] else []) + ["tray_icon", "tray_settings", "settings_visible"]
@@ -139,6 +164,8 @@ def check_d2(side, key, platform):
     times = [marks[m] for m in required]
     if not ts[0] <= times[0] or not times[-1] <= ts[-1] or times != sorted(set(times)):
         return None, "动作标记顺序或帧覆盖不完整"
+    if key in D1 and (ts != sorted(ts) or not all(ts[0] <= marks[m] + off <= ts[-1] for m, off in KEYS[key])):
+        return None, "关键帧时刻超出有效录制范围"
     return side, ""
 
 
@@ -225,13 +252,18 @@ def main():
     ids = s32_ids(ids, raw_only)
     ids = s34b_ids(ids, raw_only)
     ids = s33_ids(ids, raw_only)
+    # 旧 D1 前缀只保留 s31/s34；显式补录即使两侧都无产物也列缺口，空 only 不把旧目录里的 D1 帧带进来。
+    ids = sorted({sid for sid in ids if sid.split("_")[0] not in D1} | {f"{k}_{D1[k]}" for k in only if k in D1})
     for sid in ids:
         key = sid.split("_")[0]
         if key == "s36" and (not grab_only or sid != grab):
             continue
         if only and key not in only:
             continue
-        P, Wn = load(os.path.join(pdir, sid)), load(os.path.join(wdir, sid))
+        if key in D1:
+            P, Wn = load_d1(os.path.join(pdir, sid)), load_d1(os.path.join(wdir, sid))
+        else:
+            P, Wn = load(os.path.join(pdir, sid)), load(os.path.join(wdir, sid))
         if key == "s34b":
             ref = next((side for side in (P, Wn) if side and side["ts"]), None)
             P, pe = check_s34b_side(P, "proto")
@@ -243,14 +275,18 @@ def main():
                     if not msg.startswith("未验"):
                         missing[sk] = "未验：" + msg
                     print("未验", sid, sk, msg)
-        elif key in D2:
+        elif key in D2 or key in D1:
             # 失败侧保留原始帧和 meta，但不纳入对拍。若两侧都未成功，仍产出标明缺口的关键帧表。
             ref = next((side for side in (P, Wn) if side and side["ts"]), None)
             P, pe = check_d2(P, key, "proto")
             Wn, we = check_d2(Wn, key, "win")
+            if key in D1:
+                ref = P or Wn
             missing = {"proto": pe, "win": we}
             for sk, msg in missing.items():
                 if msg:
+                    if key in D1 and not msg.startswith("未验"):
+                        missing[sk] = "未验：" + msg
                     print("未验", sid, sk, msg)
         elif key == "s32":
             ref = next((side for side in (P, Wn) if side and side["ts"]), None)
@@ -323,7 +359,7 @@ def main():
                     hit = next((m[len(prefix):] for m in side["marks"] if m.startswith(prefix)), "未记录落点")
                     d.text((x + 2, y + ch + 20), hit[:32], font=Fs, fill=(255, 241, 220))
         sheet.save(os.path.join(out, f"cmp_{sid}.png"))
-        if (key in D2 or key == "s34b" or key == "s33") and not (P or Wn):
+        if (key in D2 or key in D1 or key == "s34b" or key == "s33") and not (P or Wn):
             continue
         if os.environ.get("AUDIT_NOVIDEO"):
             print("ok", sid); continue
@@ -339,7 +375,7 @@ def main():
             fr = Image.new("RGB", (w * 2 + 10, h + 30), (24, 22, 34)); dd = ImageDraw.Draw(fr)
             for j, (name, side, t0) in enumerate([("原型", P, t0p), ("Windows 真机", Wn, t0w)]):
                 if side is None:
-                    msg = missing[("proto", "win")[j]] if key in ("s30", "s34b", "s33") else "没有"
+                    msg = missing[("proto", "win")[j]] if key in ("s30", "s34b", "s33") or key in D1 else "没有"
                     fr.paste(placeholder(w, h, msg, Fs), (j * (w + 10), 30))
                 else:
                     fr.paste(frame_at(side, t0 + i)[0], (j * (w + 10), 30))
