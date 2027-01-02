@@ -100,8 +100,9 @@ class C2StillAuditOfflineTests(unittest.TestCase):
         self.assertIn("Start-Sleep -Milliseconds 50", block)
         self.assertIn("Start-Sleep -Seconds 2", block)
         cpu_calls = [line.strip() for line in block.splitlines() if "CpuPhase $name 10000" in line]
-        self.assertEqual(cpu_calls, ["C2CpuPhase $name 10000 { } $before"])
+        self.assertEqual(cpu_calls, ["$entry = C2CpuPhase $name 10000 { } $before"])
         self.assertIn("$entry = $script:cpu[-1]", block)
+        self.assertIn("[object]::ReferenceEquals($entry, $script:cpu[-1])", block)
         self.assertIn("$probe.wall_ms = $entry.wall_ms", block)
         self.assertIn("$entry | Add-Member -NotePropertyName still -NotePropertyValue $probe", block)
         self.assertIn("$probe.settle_ms = $settle.ElapsedMilliseconds", block)

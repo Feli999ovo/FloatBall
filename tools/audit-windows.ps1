@@ -990,7 +990,7 @@ try { if (-not $d2Only) {
     $script:cpu += [pscustomobject]@{ phase = '唤醒延迟（光标一动到眼睛亮起）'; ms = $woke }
     Start-Sleep -Milliseconds 800; MoveTo 120 700; Start-Sleep -Seconds 1
     if ($script:c2Still) { C2StillAudit }
-    $script:cpu | ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')
+    $script:cpu | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')
   }
 
   if ($script:c2StillScene) {

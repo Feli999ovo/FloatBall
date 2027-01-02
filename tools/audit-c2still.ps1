@@ -225,9 +225,9 @@ function C2StillAudit {
         $probe.before = C2StillPosition $probe
         if ($probe.before -ne $probe.landed) { throw '预停期间有输入或光标移动' }
         $probe.start_utc = [DateTime]::UtcNow.ToString('o')
-        C2CpuPhase $name 10000 { } $before
-        $entry = $script:cpu[-1]
-        if (-not $entry -or $entry.phase -ne $name) { throw 'CpuPhase 未返回对应记录' }
+        $entry = C2CpuPhase $name 10000 { } $before
+        if (-not $entry -or $entry.phase -ne $name) { throw 'C2CpuPhase 未返回对应记录' }
+        if ($script:cpu.Count -eq 0 -or -not [object]::ReferenceEquals($entry, $script:cpu[-1])) { throw 'C2CpuPhase 返回对象与 cpu 末项不一致' }
         $probe.end_utc = [DateTime]::UtcNow.ToString('o')
         $probe.wall_ms = $entry.wall_ms
         $probe.after = C2StillPosition $probe

@@ -234,7 +234,8 @@ class AuditC2AbOfflineTests(unittest.TestCase):
         self.assertIn("$probe.snapshot_count = $before.Ids.Count", c2)
         self.assertIn("$probe.excluded = @($before.Excluded)", c2)
         self.assertIn("$probe.excluded_count = $before.ExcludedCount", c2)
-        self.assertIn("C2CpuPhase $name 10000 { } $before", c2)
+        self.assertIn("$entry = C2CpuPhase $name 10000 { } $before", c2)
+        self.assertIn("[object]::ReferenceEquals($entry, $script:cpu[-1])", c2)
         self.assertIn("if ($after.Root -ne $before.Root -or $after.RootTicks -ne $before.RootTicks)", c2)
         self.assertIn("if ($cticks -lt $rootTicks -or $cticks -lt [long]$parent.ticks)", c2)
         self.assertNotIn("function CpuPhase", c2)
@@ -287,6 +288,7 @@ if ($ej -match 'old-secret|CommandLine|msedgewebview2') { throw "excluded leaked
 if ((($ej | ConvertFrom-Json).PSObject.Properties.Name) -join ',' -ne 'pid,start_ticks,kind') { throw "excluded keys=$ej" }
 if ($script:stopped) { throw 'stopped process' }
 $entry = C2CpuPhase 'owned' 1 { $script:cpuMs[1244] += 100; $script:cpuMs[2000] += 50; $script:cpuMs[3000] += 25; $script:cpuMs[3816] += 10000 } $snap
+if (-not [object]::ReferenceEquals($entry, $script:cpu[-1])) { throw 'entry ref' }
 if ($entry.processes -ne 3) { throw "processes=$($entry.processes)" }
 if (-not $entry.by_process.Contains('floatball') -or -not $entry.by_process.Contains('renderer') -or -not $entry.by_process.Contains('gpu-process')) { throw "by_process=$($entry.by_process | ConvertTo-Json)" }
 if ($entry.by_process.Contains('webview-main')) { throw 'old excluded kind counted' }
@@ -666,6 +668,46 @@ Write-Output 'owned-ok'
             s = ab.summarize_out(out)
             self.assertFalse(s["comparability"]["valid"])
             self.assertTrue(any("同时出现在 owned tree" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+
+    def test_cpu_json_depth6_roundtrip_keeps_excluded_objects(self):
+        win = WINDOWS_SCRIPT.read_text(encoding="utf-8-sig")
+        self.assertIn("$script:cpu | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 (Join-Path $Out 'cpu.json')", win)
+        self.assertNotIn("$script:cpu | ConvertTo-Json -Depth 3", win)
+        ps = shutil.which("pwsh") or shutil.which("powershell") or ""
+        if not ps:
+            self.skipTest("需要 PowerShell 做纯逻辑检查")
+        harness = r'''
+$ErrorActionPreference = 'Stop'
+$probe1 = @{
+  dx = 140; root_pid = 1244; root_ticks = 2000
+  tree = '1244@2000:floatball,2000@2100:renderer,3000@2200:gpu-process'
+  excluded = @([pscustomobject]@{ pid = 3816; start_ticks = 1000; kind = 'webview-main' })
+  excluded_count = 1; valid = $true; comparable = $true
+}
+$probe2 = @{
+  dx = 240; root_pid = 1244; root_ticks = 2000
+  tree = '1244@2000:floatball,2000@2100:renderer,3000@2200:gpu-process'
+  excluded = @(); excluded_count = 0; valid = $true; comparable = $true
+}
+$script:cpu = @(
+  [pscustomobject]@{ phase = 'p1'; pct_of_one_core = 0.5; cpu_ms = 50; wall_ms = 10000; processes = 3; by_process = [ordered]@{ floatball = 0.2; renderer = 0.3 }; still = $probe1 },
+  [pscustomobject]@{ phase = 'p2'; pct_of_one_core = 0.6; cpu_ms = 60; wall_ms = 10000; processes = 3; by_process = [ordered]@{ floatball = 0.3; renderer = 0.3 }; still = $probe2 }
+)
+$json = $script:cpu | ConvertTo-Json -Depth 6
+$parsed = $json | ConvertFrom-Json
+if ($parsed.Count -ne 2) { throw "count=$($parsed.Count)" }
+$ex0 = @($parsed[0].still.excluded)
+if ($ex0.Count -ne 1) { throw "excluded0 count=$($ex0.Count) json=$json" }
+if ($null -eq $ex0[0].pid -or $ex0[0].pid -ne 3816 -or $ex0[0].start_ticks -ne 1000 -or $ex0[0].kind -ne 'webview-main') { throw "excluded0=$($ex0[0] | ConvertTo-Json -Compress)" }
+if (($ex0[0].PSObject.Properties.Name -join ',') -ne 'pid,start_ticks,kind') { throw "keys=$($ex0[0].PSObject.Properties.Name -join ',')" }
+$ex1 = @($parsed[1].still.excluded)
+if ($ex1.Count -ne 0) { throw "excluded1 count=$($ex1.Count)" }
+if ($parsed[0].still.excluded_count -ne 1 -or $parsed[1].still.excluded_count -ne 0) { throw 'excluded_count mismatch' }
+Write-Output 'depth6-ok'
+'''
+        r = subprocess.run([ps, "-NoProfile", "-Command", harness], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("depth6-ok", r.stdout)
 
     def test_verify_recomputes_raw_instead_of_trusting_paired_json(self):
         with tempfile.TemporaryDirectory() as tmp:
