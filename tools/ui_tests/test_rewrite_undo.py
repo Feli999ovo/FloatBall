@@ -112,3 +112,52 @@ async def test_rewrite_undo_synthetic(orb_page):
 
     check(not errs, "页面无 JS 错误 " + "; ".join(errs))
     await shot("rewrite_undo_synthetic")
+
+
+async def test_rewrite_undo_cold_start(orb_page):
+    pg, shot, errs = orb_page
+    await enable_model(pg)
+    # 不先调用 newChat()：覆盖真实冷启动时 S.conv 由 initConversation 建好的初始态。
+    initial = await pg.evaluate(
+        "({same: S.msgs === S.conv.msgs, count: S.conv.msgs.length, ai: document.querySelectorAll('.m.ai').length})"
+    )
+    check(initial == {"same": True, "count": 0, "ai": 0}, f"冷启动初始会话与消息数组已对齐 {initial}")
+
+    await pg.evaluate("r => { __mock.replyText = r; }", "冷启动改写结果")
+    await pg.evaluate(
+        "p => __emit('sel:act', p)",
+        {
+            "act": "rew",
+            "text": "冷启动原文",
+            "rewrite": {"supported": True, "requestId": 77, "expiresInMs": 6000},
+        },
+    )
+    await pg.wait_for_function(
+        "() => { const b = document.querySelector('.m.ai .rw-replace'); return !!(b && !S.busy); }",
+        timeout=8000,
+    )
+    state = await pg.evaluate(
+        "({same: S.msgs === S.conv.msgs, roles: S.conv.msgs.map(m => m.role), user: S.conv.msgs.at(-2)?.content, ai: S.conv.msgs.at(-1)?.content})"
+    )
+    check(
+        state["same"]
+        and state["roles"] == ["user", "assistant"]
+        and "冷启动原文" in str(state["user"])
+        and state["ai"] == "冷启动改写结果",
+        f"冷启动 sel:act 消息进入当前会话并产生改写结果 {state}",
+    )
+    button = pg.locator(".m.ai .rw-replace")
+    check(
+        await button.count() == 1 and await button.text_content() == "替换原文",
+        "冷启动改写回答产生可用的「替换原文」按钮",
+    )
+    await button.click()
+    await pg.wait_for_selector("#undoToast.on")
+    calls = await pg.evaluate("__mock.selReplaceCalls || []")
+    check(
+        calls == [{"requestId": 77, "candidate": "冷启动改写结果"}],
+        f"冷启动替换绑定正确请求与候选 {calls}",
+    )
+    check(await pg.text_content("#undoMsg") == "已替换原文", "冷启动替换后出现撤销条")
+    check(not errs, "冷启动页面无 JS 错误 " + "; ".join(errs))
+    await shot("rewrite_undo_cold_start")

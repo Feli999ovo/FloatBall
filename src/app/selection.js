@@ -60,6 +60,7 @@ export async function selAct({ act, text, rewrite: rawRewrite }) {
     return;
   }
   await expand("chat");
+  const c = S.conv;
   if (act === "ask") {
     // 问问它：引用放进输入框，不自动发送
     const flat = t.replace(/\s+/g, " ");
@@ -69,17 +70,16 @@ export async function selAct({ act, text, rewrite: rawRewrite }) {
     ask.setSelectionRange(ask.value.length, ask.value.length);
     return;
   }
-  if (S.busy) return;
+  if (c.busy) return;
   showView("chat");
   const label = sk ? "✦ " + sk.name : SEL_LABEL[act];
   addSelBubble(t, label);
   const msg = { role: "user", content: sk ? `用技能「${sk.name}」处理下面这段文字：\n\n${t}` : selPrompt(act, t) };
-  S.msgs.push(msg);
+  c.msgs.push(msg);
   if (act === "rew") {
     const rewrite = bindRewriteMessage(msg, rawRewrite);
     if (!rewrite.supported) toast(rewrite.message);
   }
-  const c = S.conv;
   const first = c.msgs.length === 1;
   if (first) {
     // 原型 selReply / selSkill 的 u.title：「动作：原文」（技能是「技能名：原文」，不带 ✦），再照 syncChat 截到 16 个字
@@ -87,7 +87,7 @@ export async function selAct({ act, text, rewrite: rawRewrite }) {
     $("#title").textContent = c.title;
   }
   saveMsg(c, "user", label + " · " + t, null, first ? c.title : null).catch(() => {});
-  run();
+  run(undefined, c);
 }
 
 export function closeFeedPermission() {

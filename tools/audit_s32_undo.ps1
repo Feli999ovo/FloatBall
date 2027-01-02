@@ -118,7 +118,7 @@ function Get-S32Rect([IntPtr]$h) { Initialize-S32Msg; return [S32Msg]::Rect($h) 
 function New-S32TargetExe([string]$dir) {
   New-Item -ItemType Directory -Force $dir | Out-Null
   $exe = Join-Path $dir 's32-target.exe'
-  if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
+  if (Test-Path -LiteralPath $exe) { throw 's32 目标程序已存在，拒绝覆盖' }
   $src = @'
 using System;
 using System.IO;
@@ -207,14 +207,15 @@ static class Program {
 }
 '@
   $cs = Join-Path $dir 's32-target.cs'
+  if (Test-Path -LiteralPath $cs) { throw 's32 目标源码已存在，拒绝覆盖' }
   [IO.File]::WriteAllText($cs, $src, (New-Object Text.UTF8Encoding($false)))
   $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
   if (-not (Test-Path -LiteralPath $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
   if (Test-Path -LiteralPath $csc) {
-    $out = & $csc /nologo /target:exe "/out:$exe" /r:System.dll $cs 2>&1
+    $out = & $csc /nologo /target:winexe "/out:$exe" /r:System.dll $cs 2>&1
     if ($LASTEXITCODE -ne 0) { throw ("s32 合成窗口测试进程编译失败：" + ($out -join ' ')) }
   } else {
-    Add-Type -TypeDefinition $src -OutputAssembly $exe -OutputType ConsoleApplication -ErrorAction Stop
+    Add-Type -TypeDefinition $src -OutputAssembly $exe -OutputType WindowsApplication -ErrorAction Stop
   }
   if (-not (Test-Path -LiteralPath $exe)) { throw '未能编译 s32 合成窗口测试进程' }
   return $exe

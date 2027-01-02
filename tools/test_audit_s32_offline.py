@@ -110,6 +110,25 @@ def main():
     assert "if ($script:S32UndoOnly -and $id.StartsWith('s32'))" in win_src
     assert "if ($script:S32UndoOnly) { Invoke-S32UndoAudit }" in win_src
     assert "if ($script:S32UndoOnly) { $d2Only = $true }" in win_src
+    audit_src = open(os.path.join(root, "tools", "audit_s32_undo.ps1"), encoding="utf-8-sig").read()
+    # 触发门禁保持不变：仅显式 d1undo、仅 GitHub 托管 Windows、同原型壁纸。
+    assert "$env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows'" in audit_src
+    assert "if ($tokens.Count -ne 1) { throw 'd1undo 必须单独调度，不能与 s32/s3 或其他场景混录' }" in audit_src
+    assert "design-reference\\wallpaper.jpg" in audit_src
+    # 目标归属核验保持不变：独立测试 PID/HWND、宿主/经典 Edit 类名与初始文本、前台和焦点。
+    assert "if ($targetPid -ne $proc.Id)" in audit_src
+    assert "(Get-S32Pid $hostHwnd) -ne $targetPid -or (Get-S32Pid $editHwnd) -ne $targetPid" in audit_src
+    assert "(Get-S32ClassName $hostHwnd) -ne 'S32UndoTargetHost'" in audit_src
+    assert "(Get-S32ClassName $editHwnd) -ine 'Edit'" in audit_src
+    assert "(Get-S32Text $editHwnd) -cne $text" in audit_src
+    assert "[Audit.W]::GetForegroundWindow() -ne $target.Host" in audit_src
+    assert "[S32Msg]::FocusControl() -ne $target.Edit" in audit_src
+    # 合成目标改为 GUI 子系统，且拒绝覆盖已有文件。
+    assert "/target:winexe" in audit_src and "-OutputType WindowsApplication" in audit_src
+    assert "/target:exe" not in audit_src and "ConsoleApplication" not in audit_src
+    assert "Remove-Item" not in audit_src
+    assert "if (Test-Path -LiteralPath $exe) { throw 's32 目标程序已存在，拒绝覆盖' }" in audit_src
+    assert "if (Test-Path -LiteralPath $cs) { throw 's32 目标源码已存在，拒绝覆盖' }" in audit_src
     print("ok audit_s32_offline")
 
 
