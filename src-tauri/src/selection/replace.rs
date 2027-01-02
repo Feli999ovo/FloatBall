@@ -657,10 +657,11 @@ impl<B: ControlBackend, C: Clock> ReplaceManager<B, C> {
             .read(&entry.target, self.own_pid)
             .map_err(|_| ReplaceError::PostVerifyFailed)?;
         let post_text = splice(&snapshot.full_text, &entry.range, &entry.original);
+        let restored = entry.range.start..entry.range.start + entry.original.len();
         let post_expect = ExpectedState {
             identity: entry.target,
             body_hash: hash_utf16(&post_text),
-            selection: entry.range,
+            selection: restored,
             selected: entry.original,
             check_selection: false,
         };
@@ -1122,6 +1123,38 @@ mod tests {
     }
 
     #[test]
+    fn undo_restores_unicode_original_at_middle_range_with_utf16_length() {
+        let full = "A🙂BCDE🙂F";
+        let range = 1..7; // UTF-16：🙂BCDE，6 个码元（5 个字符）
+        let expected = "🙂BCDE";
+        for candidate in ["x", "🙂🙂LONGER"] {
+            let (mut m, state, _now) = manager(full, range.clone());
+            let token = m.capture_current(expected).unwrap();
+            m.stage_candidate(token.id, candidate).unwrap();
+            let receipt = m.commit_replace(token.id).unwrap();
+            assert_eq!(
+                state.lock().unwrap().full_text,
+                encode_utf16(&format!("A{candidate}🙂F"))
+            );
+            assert!(m.undo(receipt.undo_id).is_ok());
+            let st = state.lock().unwrap();
+            assert_eq!(st.full_text, encode_utf16(full));
+            assert_eq!(st.selection, range);
+        }
+    }
+
+    #[test]
+    fn undo_post_verify_failure_is_not_swallowed() {
+        let (mut m, state, _now) = manager("hello", 0..5);
+        let token = m.capture_current("hello").unwrap();
+        m.stage_candidate(token.id, "hi").unwrap();
+        let receipt = m.commit_replace(token.id).unwrap();
+        state.lock().unwrap().corrupt_write = true;
+        assert_eq!(m.undo(receipt.undo_id), Err(ReplaceError::PostVerifyFailed));
+        assert_eq!(m.undo(receipt.undo_id), Err(ReplaceError::NothingToUndo));
+    }
+
+    #[test]
     fn undo_rejects_changed_body_and_consumes_entry() {
         let (mut m, state, _now) = manager("hello", 0..5);
         let token = m.capture_current("hello").unwrap();
@@ -1228,7 +1261,10 @@ mod tests {
         m.stage_request(handle.id, "hi").unwrap();
         assert!(m.commit_request(handle.id).is_ok());
         assert_eq!(state.lock().unwrap().full_text, encode_utf16("hi world"));
-        m.stage_request(handle.id, "again").unwrap();
+        assert_eq!(
+            m.stage_request(handle.id, "again"),
+            Err(ReplaceError::NoSelection)
+        );
         assert_eq!(m.commit_request(handle.id), Err(ReplaceError::NoSelection));
         assert_eq!(state.lock().unwrap().full_text, encode_utf16("hi world"));
     }
