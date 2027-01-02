@@ -1278,6 +1278,26 @@ function D1HistoryPick([hashtable]$Row, [hashtable]$List, [hashtable]$Window, [o
   }
   return @{ x = $x; y = $y; reason = '' }
 }
+function D1HistoryHitCheck([object]$Hit, [object]$Item, [object]$Window, [object]$Walker, [string]$Merged) {
+  if (-not $Hit) { return @{ ok = $false; reason = '落点无控件' } }
+  $role = $Hit.Current.ControlType.ProgrammaticName
+  $hitName = ([string]$Hit.Current.Name).Trim()
+  if (-not $Hit.Equals($Item) -and $hitName -cne 'd1 history' -and $hitName -cnotmatch $Merged) {
+    return @{ ok = $false; reason = "落点命中 $role，未核实属于同一历史行或标题" }
+  }
+  $node = $Hit
+  $inside = $false
+  while ($node) {
+    if ($node.Equals($Item)) { $inside = $true; break }
+    if ($node.Equals($Window)) { break }
+    if ($node.Current.ControlType.ProgrammaticName -eq 'ControlType.Button') {
+      return @{ ok = $false; reason = '落点命中按钮或按钮后代，拒绝点击' }
+    }
+    $node = $Walker.GetParent($node)
+  }
+  if (-not $inside) { return @{ ok = $false; reason = "落点命中 $role，未核实属于同一历史行或标题" } }
+  return @{ ok = $true; role = $role; reason = '' }
+}
 function D1HistoryPoint {
   $hw = D2Window '悬浮球'
   if ($hw -ne $inputWindow -or -not [Audit.W]::IsWindowVisible($hw) -or [Audit.W]::GetForegroundWindow() -ne $hw) { return }
@@ -1331,22 +1351,10 @@ function D1HistoryPoint {
     $pt = New-Object System.Windows.Point($pick.x, $pick.y)
     if ([Audit.W]::RootAt($pick.x, $pick.y) -ne $hw) { $diag.reason = '落点不在本次主窗或已被遮挡'; return }
     $hit = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
-    $diag.reason = '落点无控件'
-    if (-not $hit) { return }
-    $role = $hit.Current.ControlType.ProgrammaticName
-    $hitName = ([string]$hit.Current.Name).Trim()
-    $diag.reason = "落点命中 $role，未核实属于同一历史行或标题"
-    $node = $hit
-    $inside = $false
-    while ($node) {
-      if ($node.Equals($item)) { $inside = $true; break }
-      if ($node.Equals($window)) { break }
-      $node = $walker.GetParent($node)
-    }
-    if (-not $inside) { return }
-    if ($role -eq 'ControlType.Button') { $diag.reason = '落点命中按钮，拒绝点击'; return }
-    if ($role -eq 'ControlType.Text' -and $hitName -cne 'd1 history') { $diag.reason = "落点命中其他文本「$hitName」"; return }
-    return @{ x = $pick.x; y = $pick.y; hwnd = $hw; role = $role; item = $item }
+    $guard = D1HistoryHitCheck $hit $item $window $walker $merged
+    $diag.reason = $guard.reason
+    if (-not $guard.ok) { return }
+    return @{ x = $pick.x; y = $pick.y; hwnd = $hw; role = $guard.role; item = $item }
   } catch [System.Windows.Automation.ElementNotAvailableException] { $diag.reason = 'UIA 历史行已更新' }
     catch [System.Runtime.InteropServices.COMException] { $diag.reason = $_.Exception.Message }
 }
