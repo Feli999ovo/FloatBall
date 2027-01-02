@@ -80,6 +80,7 @@ impl Catalog {
     }
 
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        let _guard = crate::wipe::lock_writes()?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let tmp = dir.join("models-dev.json.tmp");
         std::fs::write(

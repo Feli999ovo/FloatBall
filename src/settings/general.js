@@ -66,6 +66,28 @@ export async function renderGeneral() {
 
 export function initGeneral() {
   info = null;
+  let wipeToken = null;
+  let wipeBusy = false;
+  let wipeStopped = false;
+  const wipeStatus = (text, bad) => {
+    const el = $("wipeRes");
+    el.textContent = text;
+    el.classList.toggle("bad", !!bad);
+  };
+  const resetWipe = () => {
+    wipeToken = null;
+    wipeBusy = false;
+    $("wipeConfirm").hidden = true;
+    $("wipeGo").disabled = false;
+    $("wipeConfirmGo").disabled = false;
+    $("wipeCancel").disabled = false;
+    $("wipeExit").disabled = false;
+  };
+  const showWipeExit = () => {
+    $("wipeExitRow").hidden = false;
+  };
+  resetWipe();
+  $("wipeExitRow").hidden = true;
   T.event.listen("update", (e) => renderUpdate(e.payload));
   $("updAuto").addEventListener("click", async () => {
     const on = !sw("updAuto");
@@ -117,6 +139,80 @@ export function initGeneral() {
       toast(`导出失败：${e}`);
     } finally {
       b.disabled = false;
+    }
+  });
+  $("wipeGo").addEventListener("click", async () => {
+    if (wipeBusy) return;
+    wipeBusy = true;
+    $("wipeGo").disabled = true;
+    try {
+      const challenge = await invoke("wipe_prepare");
+      wipeToken = challenge.token;
+      $("wipeConfirm").hidden = false;
+      wipeStatus("请再确认一次", false);
+      $("wipeCancel").focus({ preventScroll: true });
+    } catch (e) {
+      wipeStatus(String(e), true);
+      wipeToken = null;
+      $("wipeConfirm").hidden = true;
+    } finally {
+      wipeBusy = false;
+      $("wipeGo").disabled = false;
+    }
+  });
+  $("wipeCancel").addEventListener("click", () => {
+    resetWipe();
+    wipeStatus("已取消", false);
+  });
+  $("wipeConfirmGo").addEventListener("click", async () => {
+    if (wipeBusy || !wipeToken) return;
+    wipeBusy = true;
+    const token = wipeToken;
+    wipeToken = null;
+    $("wipeConfirmGo").disabled = true;
+    $("wipeCancel").disabled = true;
+    $("wipeGo").disabled = true;
+    $("wipeExitRow").hidden = true;
+    wipeStatus("正在清除，完成后可退出应用", false);
+    try {
+      const report = await invoke("wipe_all_data", { token });
+      wipeStopped = true;
+      const residual = (report.residual || []).join("；");
+      if (report.complete && !residual) {
+        $("wipeConfirm").hidden = true;
+        wipeStatus("已清除，应用将退出", false);
+      } else if (report.complete) {
+        resetWipe();
+        showWipeExit();
+        wipeStatus(`已清除可清除的数据，但以下缓存未清理：${residual}。写入已停止，可重试或退出应用后重新打开。`, true);
+      } else {
+        const failures = (report.failures || []).concat(report.residual || []).join("；");
+        resetWipe();
+        showWipeExit();
+        wipeStatus(`清除未完成：${failures || "请重试"}。写入已停止，可重试或退出应用后重新打开。`, true);
+      }
+    } catch (e) {
+      const raw = String(e);
+      const marked = raw.startsWith("写入已停止：");
+      if (marked) wipeStopped = true;
+      const stopped = wipeStopped;
+      const msg = marked ? raw.replace(/^写入已停止：\s*/, "") : raw;
+      resetWipe();
+      if (stopped) {
+        showWipeExit();
+        wipeStatus(`${msg}。写入已停止，可重试或退出应用后重新打开。`, true);
+      } else {
+        wipeStatus(`${msg}。可重试。`, true);
+      }
+    }
+  });
+  $("wipeExit").addEventListener("click", async () => {
+    $("wipeExit").disabled = true;
+    try {
+      await invoke("wipe_exit");
+    } catch (e) {
+      $("wipeExit").disabled = false;
+      wipeStatus(String(e), true);
     }
   });
 }

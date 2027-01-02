@@ -195,6 +195,7 @@ pub fn prompt_for(file: &Path) -> String {
 /// 写交接说明：开关开着写到 项目/.floatball/handoff.md（旁边放一个只有「*」的 .gitignore，Git 看不到这个文件夹），
 /// 关着写到 data/handoff/（下次交接或退出时删）。返回写好的文件
 pub fn write(md: &str, dir: &Path, in_project: bool, data_dir: &Path) -> Result<PathBuf, String> {
+    let _guard = crate::wipe::lock_writes()?;
     let f = if in_project {
         let d = dir.join(".floatball");
         std::fs::create_dir_all(&d).map_err(|e| format!("写不进项目文件夹：{e}"))?;

@@ -107,6 +107,10 @@ macro_rules! floatball_commands {
             commands::mcp::save_mcp_server,
             commands::mcp::delete_mcp_server,
             commands::mcp::test_mcp_server,
+            commands::wipe::wipe_prepare,
+            commands::wipe::wipe_all_data,
+            commands::wipe::wipe_local_cleared,
+            commands::wipe::wipe_exit,
             commands::window::cursor_watch,
             stage::stage_host,
             stage::stage_hit,
@@ -137,6 +141,7 @@ mod stage;
 mod store;
 mod stt;
 mod update;
+mod wipe;
 
 use catalog::Catalog;
 use commands::capture::*;
@@ -196,6 +201,8 @@ pub struct AppState {
     mcp: Arc<mcp::Manager>,
     /// 由 cursor 采样线程消费的拖动和悬停输入
     orb_drag: Arc<orb_drag::OrbDrag>,
+    /// 清除数据的二次确认口令和重试状态
+    wipe_gate: Mutex<wipe::Gate>,
 }
 
 impl AppState {
@@ -480,6 +487,7 @@ pub fn run() {
                 dropped: Mutex::new(vec![]),
                 mcp,
                 orb_drag: Arc::default(),
+                wipe_gate: Mutex::new(wipe::Gate::default()),
             });
             #[cfg(windows)]
             capture::watch_foreground();
@@ -490,7 +498,7 @@ pub fn run() {
             spawn_routines(handle.clone());
             app.manage(update::Updates::default());
             update::spawn(handle.clone(), |app| {
-                app.state::<AppState>().cfg.lock().unwrap().update_check
+                !wipe::is_wiping() && app.state::<AppState>().cfg.lock().unwrap().update_check
             });
 
             // 托盘 / 菜单栏图标
@@ -563,7 +571,8 @@ pub fn run() {
             if let tauri::RunEvent::Exit = ev {
                 cursor::shutdown();
                 let m = app.state::<AppState>().mcp.clone();
-                tauri::async_runtime::block_on(m.shutdown(std::time::Duration::from_secs(3)));
+                let _ =
+                    tauri::async_runtime::block_on(m.shutdown(std::time::Duration::from_secs(3)));
             }
         });
 }

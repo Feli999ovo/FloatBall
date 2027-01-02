@@ -28,7 +28,7 @@ const MCP_SECRET_USER: &str = "mcp-";
 pub const MCP_LEDGER: &str = "mcp-secrets.txt";
 
 /// 清单里认的条目名：mcp- 开头，后面只有字母、数字和 -（卸载程序也只删这样的）
-fn ledger_name_ok(u: &str) -> bool {
+pub(super) fn ledger_name_ok(u: &str) -> bool {
     u.len() > MCP_SECRET_USER.len()
         && u.len() <= 64
         && u.starts_with(MCP_SECRET_USER)
@@ -49,6 +49,7 @@ pub fn ledger_read(dir: &Path) -> Vec<String> {
 
 /// 整份写回（先写临时文件再改名）；空了就删掉文件
 fn ledger_write(dir: &Path, v: &[String]) -> Result<(), String> {
+    let _guard = crate::wipe::lock_writes()?;
     let p = dir.join(MCP_LEDGER);
     if v.is_empty() {
         return match fs::remove_file(&p) {

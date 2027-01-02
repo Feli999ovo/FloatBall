@@ -225,6 +225,9 @@ impl Task {
         stats: Option<Arc<DelegateStats>>,
     ) -> futures_util::future::BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
+            if crate::wipe::is_wiping() {
+                return Err("正在清除全部数据和密钥".into());
+            }
             let m = self
                 .model(agent)
                 .ok_or("还没有设置模型。右键小球 → 设置，添加一个模型。")?;
@@ -269,6 +272,9 @@ impl Task {
             }
             msgs = crate::prepare_messages(&prompt, m.vision, msgs);
             loop {
+                if crate::wipe::is_wiping() {
+                    return Err("正在清除全部数据和密钥".into());
+                }
                 self.budget().await?;
                 if !self.routine_current() {
                     return Err("定时任务的批准已失效".into());
@@ -306,6 +312,9 @@ impl Task {
                     },
                 )
                 .await;
+                if crate::wipe::is_wiping() {
+                    return Err("正在清除全部数据和密钥".into());
+                }
                 let t = match r {
                     // 有的服务 / 模型不认 tools：去掉工具再问一次
                     Err(e)

@@ -147,6 +147,10 @@ pub(super) fn key_user(id: u32) -> String {
     }
 }
 
+pub(super) fn key_users() -> Vec<String> {
+    (1..=MAX_MODELS).map(key_user).collect()
+}
+
 pub fn get_api_key(id: u32) -> Option<String> {
     secret::get(&key_user(id))
 }

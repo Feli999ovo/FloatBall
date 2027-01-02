@@ -105,5 +105,5 @@
 ### 卸载
 
 - [ ] **20. 卸载与数据位置**
-  - 步骤：确认数据在这些位置：设置 `~/Library/Application Support/com.floatball.desktop/config.json`，历史 `…/history.db`，日志 `~/Library/Logs/com.floatball.desktop/floatball.log`，Key 在「钥匙串访问」里以 `com.floatball.desktop` 为服务名。退出程序，把「悬浮球」从「应用程序」拖到废纸篓，按 README 删除上面这些目录和钥匙串条目，并在「登录项」里确认已经没有悬浮球。
-  - 通过：上面这些位置和实际情况一致（不一致就要更新 README）。删除后重新安装，程序就像第一次打开一样，直接进入「添加模型」。
+  - 步骤：确认数据在这些位置：设置 `~/Library/Application Support/com.floatball.desktop/config.json`，历史 `…/history.db`，日志 `~/Library/Logs/com.floatball.desktop/floatball.log`，Key 在「钥匙串访问」里以 `com.floatball.desktop` 为服务名。先在「设置 → 通用 → 清除所有数据和密钥」点两次确认（焦点应先落在取消上），无残留时等应用退出；有残留或失败提示时确认界面写明写入已停止、可重试或点退出应用。再检查这些目录、钥匙串条目和 `~/Library/WebKit/com.floatball.desktop` / `~/Library/Caches/com.floatball.desktop` 是否已清；重开程序后输入框历史里不应再出现清除前的 `fb.askHistory`。最后把「悬浮球」从「应用程序」拖到废纸篓，并在「登录项」里确认已经没有悬浮球。
+  - 通过：上面这些位置和实际情况一致（不一致就要更新 README）。清除过程中不删项目里的 `.floatball/handoff.md` 和下载文件夹里的诊断包；回收站/改动备份无法可靠移到系统回收站时文件保留并报失败；清除后重新安装，程序就像第一次打开一样，直接进入「添加模型」。

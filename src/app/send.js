@@ -1,4 +1,5 @@
 import { isScreenPermission } from "../error-message.js";
+import { canWriteAskHistory } from "./ask-history-guard.js";
 import { activeShare, renderAttach, sharePermission } from "./attach.js";
 import { run } from "./chat.js";
 import { addUserBubble, askHistory, saveMsg, scrollEnd } from "./conversation.js";
@@ -45,7 +46,7 @@ export function submitPrompt(conv, { text, attach, shared, plan, temporary, onDo
   const shown = shared ? [...attach, shared] : attach;
   addUserBubble(text, shown, conv);
   conv.msgs.push({ role: "user", content: buildContent(text, attach) });
-  if (!temporary && !conv.tmp && !conv.tmpChanging && text) {
+  if (!temporary && !conv.tmp && !conv.tmpChanging && text && canWriteAskHistory()) {
     askHistory.unshift(text);
     askHistory.length = Math.min(askHistory.length, 50);
     mutable.historyIndex = -1;

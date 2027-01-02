@@ -414,6 +414,22 @@
         st.diagExports = (st.diagExports || 0) + 1;
         if (st.diagFail) throw st.diagFail;
         return "/Users/j/Downloads/floatball-diagnostics-20261129-103000.zip";
+      case "wipe_prepare":
+        st.wipePrepares = (st.wipePrepares || 0) + 1;
+        st.wipeToken = `wipe-token-${st.wipePrepares}`;
+        return { token: st.wipeToken, expires_in: 120 };
+      case "wipe_all_data":
+        st.wipes = (st.wipes || 0) + 1;
+        if (!a.token || a.token !== st.wipeToken) throw new Error("确认已过期，请重新确认");
+        if (st.wipeFail) throw st.wipeFail;
+        if (st.wipeReport) return st.wipeReport;
+        return { complete: true, deleted: 1, trashed: 0, residual: [], failures: [] };
+      case "wipe_local_cleared":
+        st.wipeLocalAcks = (st.wipeLocalAcks || 0) + 1;
+        return true;
+      case "wipe_exit":
+        st.wipeExits = (st.wipeExits || 0) + 1;
+        return null;
       // MCP 服务器：测试用 st.mcpTools[名称] 定工具数，st.mcpErr[名称] 让它出错；
       // 命令或地址里带 bad 的「测试连接」失败。保存时和 Rust 一样校验名称、沿用没改的密钥值
       case "mcp_status":

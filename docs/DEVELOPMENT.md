@@ -91,6 +91,7 @@ floatball/
 - 设置：Mac `~/Library/Application Support/com.floatball.desktop/config.json`，Windows `安装目录\data\config.json`
 - 历史：同目录下的 `history.db`
 - Windows 上界面（WebView2）的缓存也在 `安装目录\data` 里。这是 `src-tauri/tauri.windows.conf.json` 里的 `appDirectoriesOverride` 决定的；开发时（`npm run dev`）对应 `src-tauri\target\debug\data`。
+- 应用内清除：设置 → 通用「清除所有数据和密钥」由 `src-tauri/src/wipe.rs` 和 `commands/wipe.rs` 实现；设置窗口先拿一次性确认口令再执行，停写后只删白名单里的自有文件和系统凭据，不立即重启。开始后关闭 SQLite 和日志句柄、等待聊天任务和 MCP 握手/测试子进程真正结束，并用写锁防止删完又被写回；清除前在主 WebView 里清掉 localStorage 的 `fb.askHistory` 并等确认，不强行删正在使用的 WebView 数据库。Windows 用 `IFileOperation` 的 `FOFX_RECYCLEONDELETE + FOFX_EARLYFAILURE` 保证只回收，macOS 只进入已存在且不是链接的 `~/.Trash`；做不到时保留并报失败。缓存目录必须是 bundle id 对应的独立目录，与配置/数据/日志任一目录重叠或身份不确定时不扫，清不掉的缓存如实报告残留。用户原文件、项目内 `.floatball/handoff.md`、下载目录诊断包、开机启动和系统权限不动。无残留成功才自动退出；有残留或失败时留在界面显示，可重试或点退出应用。
 - Windows 的卸载：卸载界面勾选「删除应用程序数据」时（静默卸载用 `uninstall.exe /S /CLEAN`），`src-tauri/windows/hooks.nsh` 会删掉 `data`、凭据管理器里的 API Key 和 MCP 密钥（按 `data\mcp-secrets.txt` 清单）；不勾选、升级和重装时都不删。`tools/check-windows-install.ps1` 会真装、重装、卸载一遍来检查，云端每次构建都跑；它会删数据，所以在已经装了悬浮球的电脑上会直接拒绝运行。
 
 ---
