@@ -520,6 +520,28 @@ fn read_ledger(root: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+fn is_uuid_config_tmp_name(name: &str) -> bool {
+    let Some(mid) = name
+        .strip_prefix("config.json.")
+        .and_then(|s| s.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+    if mid.len() != 36 {
+        return false;
+    }
+    for (i, b) in mid.bytes().enumerate() {
+        let ok = match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
 fn delete_config_backups(root: &Path, report: &mut WipeReport) {
     let rd = match fs::read_dir(root) {
         Ok(rd) => rd,
@@ -540,6 +562,8 @@ fn delete_config_backups(root: &Path, report: &mut WipeReport) {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with("config.json.bad-") {
             remove_file_at(&entry.path(), "config.json 备份", report);
+        } else if is_uuid_config_tmp_name(&name) {
+            remove_file_at(&entry.path(), "设置文件临时文件", report);
         }
     }
 }
@@ -897,6 +921,8 @@ mod tests {
     #[test]
     fn credential_failure_keeps_config_and_ledger_and_can_retry() {
         let f = fixture();
+        let canonical_tmp = format!("config.json.{}.tmp", uuid::Uuid::new_v4());
+        fs::write(f.cfg.join(&canonical_tmp), "partial").unwrap();
         let secrets = FakeSecrets::new(
             &["api_key", "mcp-aaaaaaaa", "mcp-bbbbbbbb"],
             &["mcp-aaaaaaaa"],
@@ -906,6 +932,9 @@ mod tests {
         assert!(!report.complete);
         assert!(f.cfg.join("config.json").exists());
         assert!(f.cfg.join("mcp-secrets.txt").exists());
+        assert!(f.cfg.join(&canonical_tmp).exists());
+        assert!(f.cfg.join("config.json.tmp").exists());
+        assert!(f.cfg.join("config.json.bad-20260101-000000").exists());
         assert!(f.data.join("history.db").exists());
         assert!(f.data.join("回收站").join("lost.txt").exists());
         // 失败的 MCP 密钥仍在；已删掉的 API Key 重试时再次删除是无害的
@@ -920,7 +949,68 @@ mod tests {
         assert!(report.complete, "{report:?}");
         assert!(!f.cfg.join("config.json").exists());
         assert!(!f.cfg.join("mcp-secrets.txt").exists());
+        assert!(!f.cfg.join(&canonical_tmp).exists());
         assert!(!f.data.join("history.db").exists());
+    }
+
+    #[test]
+    fn wipes_only_canonical_uuid_config_tmp_and_keeps_lookalikes() {
+        let f = fixture();
+        let canonical = format!("config.json.{}.tmp", uuid::Uuid::new_v4());
+        fs::write(f.cfg.join(&canonical), "partial").unwrap();
+        let u = uuid::Uuid::new_v4();
+        let lookalikes = [
+            "config.json.not-a-uuid.tmp".to_string(),
+            format!("config.json.{}.tmp", u.to_string().replace('-', "")),
+            format!("config.json.{}.tmp.tmp", u),
+            format!("config.json.{}.TMP", u),
+            format!("config.json.{}.tmp.bak", u),
+            format!("config.json.{}-extra.tmp", u),
+            format!("other.json.{}.tmp", u),
+            format!("user-config.json.{}.tmp", u),
+            format!("config.json.{}.tmp", u.to_string().to_uppercase()),
+        ];
+        for name in &lookalikes {
+            fs::write(f.cfg.join(name), "keep").unwrap();
+        }
+        let secrets = FakeSecrets::new(&["api_key"], &[]);
+        let trash = FakeTrash::new(&f.external.join("trash"));
+        let report = wipe_fixture(&f, &secrets, &trash);
+        assert!(report.complete, "{report:?}");
+        assert!(!f.cfg.join(&canonical).exists());
+        assert!(!f.cfg.join("config.json.tmp").exists());
+        assert!(!f.cfg.join("config.json.bad-20260101-000000").exists());
+        for name in &lookalikes {
+            assert!(f.cfg.join(name).exists(), "近似文件不应删除：{name}");
+        }
+        assert!(f.data.join("user-note.txt").exists());
+        assert!(f.external.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn linked_uuid_config_tmp_is_not_followed() {
+        #[cfg(unix)]
+        {
+            let f = fixture();
+            let outside = f.external.join("outside.txt");
+            fs::write(&outside, "keep").unwrap();
+            let canonical = format!("config.json.{}.tmp", uuid::Uuid::new_v4());
+            let link = f.cfg.join(&canonical);
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let secrets = FakeSecrets::new(&["api_key"], &[]);
+            let trash = FakeTrash::new(&f.external.join("trash"));
+            let report = wipe_fixture(&f, &secrets, &trash);
+            assert!(!report.complete, "{report:?}");
+            assert!(
+                report
+                    .failures
+                    .iter()
+                    .any(|s| s.contains("设置文件临时文件") && s.contains("链接")),
+                "{report:?}"
+            );
+            assert!(fs::symlink_metadata(&link).is_ok());
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
+        }
     }
 
     #[test]

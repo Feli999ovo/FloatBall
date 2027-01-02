@@ -78,16 +78,17 @@ pub fn handoff_go(
     handoff::open(&term, &d, &line)?;
     log::info!("交给终端：{tool} 在 {term}");
     // 记住这次的选择：最近用的文件夹排最前，最多 5 个
-    let mut next = state.cfg.lock().unwrap().clone();
-    let h = &mut next.handoff;
-    h.tool = tool;
-    h.term = term;
-    h.save = save;
-    h.custom = custom.trim().to_string();
-    let ds = d.display().to_string();
-    h.dirs.retain(|x| x != &ds);
-    h.dirs.insert(0, ds);
-    h.dirs.truncate(5);
-    commit(&app, &state, next)?;
+    commit(&app, &state, |next| {
+        let h = &mut next.handoff;
+        h.tool = tool;
+        h.term = term;
+        h.save = save;
+        h.custom = custom.trim().to_string();
+        let ds = d.display().to_string();
+        h.dirs.retain(|x| x != &ds);
+        h.dirs.insert(0, ds);
+        h.dirs.truncate(5);
+        Ok(())
+    })?;
     Ok((file.display().to_string(), paste))
 }
