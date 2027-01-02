@@ -118,6 +118,9 @@ function C2StillAudit {
         $settle = [Diagnostics.Stopwatch]::StartNew(); Start-Sleep -Seconds 2
         $probe.settle_ms = $settle.ElapsedMilliseconds
         $before = C2ProcSnapshot $script:appPid
+        $probe.root_pid = $before.Root
+        $probe.start_pids = $before.Pids
+        $probe.snapshot_count = $before.Ids.Count
         $probe.before = C2StillPosition $probe
         if ($probe.before -ne $probe.landed) { throw '预停期间有输入或光标移动' }
         $probe.start_utc = [DateTime]::UtcNow.ToString('o')
@@ -131,6 +134,7 @@ function C2StillAudit {
         $probe.tree = $before.Tree
         $probe.end_pids = $after.Pids
         if ($after.Pids -ne $before.Pids -or $after.Tree -ne $before.Tree) { throw '段内进程树或实例变化' }
+        if ($after.Root -ne $before.Root) { throw '段内根进程变化' }
         if ($probe.after -ne $probe.before) { throw '段内有输入或光标移动' }
         $probe.valid = $true
       } catch {

@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +36,7 @@ REPLACEMENT = "pub const NEAR_REST: Duration = NEAR_POLL;"
 ORDER = ["ON", "OFF", "OFF", "ON"]
 ONLY = "cpu,c2still,s37"
 S37_DIR = "s37_静止后回近"
+S37_REGION = [704, 210, 320, 320]
 WALLPAPER_REL = "design-reference/wallpaper.jpg"
 SCRIPT_RELS = ("tools/audit-windows.ps1", "tools/audit-c2still.ps1", "tools/audit_c2_ab.py")
 BX, BY = 922, 370
@@ -232,8 +234,12 @@ def record_off_exe(args):
 def require_windows_gh_env(env, confirm):
     if not confirm:
         raise AuditError("缺少 --confirm-isolated-windows-run，拒绝执行桌面审计")
-    if env.get("GITHUB_ACTIONS") != "true" or env.get("RUNNER_OS") != "Windows":
-        raise AuditError("s37 录帧与 CPU 静测只允许在 GitHub Windows 托管运行器执行")
+    if (
+        env.get("GITHUB_ACTIONS") != "true"
+        or env.get("RUNNER_OS") != "Windows"
+        or env.get("RUNNER_ENVIRONMENT") != "github-hosted"
+    ):
+        raise AuditError("s37 录帧与 CPU 静测只允许在 GitHub Windows 托管运行器（github-hosted）执行")
 
 
 def _run_ps(command, env=None, timeout=60):
@@ -276,8 +282,9 @@ foreach ($id in $ids) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinu
 """
     try:
         _run_ps(script, env=env, timeout=60)
-    except Exception:
-        pass
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def run_pair(args):
@@ -327,7 +334,7 @@ def run_pair(args):
         "created_utc": utc_now(),
         "head": head,
         "expected_head": expected,
-        "github": {k: os.environ.get(k) for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_WORKFLOW", "GITHUB_JOB", "RUNNER_OS", "RUNNER_NAME")},
+        "github": {k: os.environ.get(k) for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_WORKFLOW", "GITHUB_JOB", "RUNNER_OS", "RUNNER_NAME", "RUNNER_ENVIRONMENT")},
         "only": ONLY,
         "order": ORDER,
         "sequential": True,
@@ -401,7 +408,7 @@ def run_pair(args):
                 entry["timed_out"] = True
                 entry["error"] = f"audit-windows.ps1 超时 {args.timeout}s"
                 kill_portable_tree(portable_exe)
-            except Exception as exc:
+            except (OSError, subprocess.SubprocessError) as exc:
                 entry["error"] = f"启动审计失败：{exc}"
         ended = datetime.now(timezone.utc)
         entry["started_utc"] = started.isoformat(timespec="milliseconds")
@@ -410,11 +417,7 @@ def run_pair(args):
         post_ok = no_floatball()
         if not post_ok:
             kill_portable_tree(portable_exe)
-            try:
-                import time
-                time.sleep(1.0)
-            except Exception:
-                pass
+            time.sleep(1.0)
             post_ok = no_floatball()
         entry["post_no_floatball"] = post_ok
         if not post_ok:
@@ -482,6 +485,7 @@ def _parse_tree(tree, end_pids):
         kinds.append(kind)
     if pids != sorted(pids) or len(set(pids)) != len(pids):
         reasons.append("进程树 PID 未排序或有重复")
+    root_pid = pids[kinds.index("floatball")] if kinds.count("floatball") == 1 else None
     if kinds.count("floatball") != 1:
         reasons.append("进程树中 floatball 根进程不唯一")
     if not isinstance(end_pids, str) or not re.match(r"^\d+(,\d+)*$", end_pids):
@@ -490,7 +494,19 @@ def _parse_tree(tree, end_pids):
         ep = [int(x) for x in end_pids.split(",")]
         if ep != sorted(ep) or ep != pids:
             reasons.append(f"进程树成员与 end_pids 不一致：{ep} vs {pids}")
-    return {"pids": pids, "kinds": kinds, "ticks": ticks, "tree": tree, "end_pids": end_pids}, reasons
+    return {"pids": pids, "kinds": kinds, "ticks": ticks, "tree": tree, "end_pids": end_pids, "root_pid": root_pid}, reasons
+
+
+def _check_cpu_math(entry):
+    pct = entry.get("pct_of_one_core")
+    cpu_ms = entry.get("cpu_ms")
+    wall_ms = entry.get("wall_ms")
+    if not (_num(pct) and _num(cpu_ms) and _num(wall_ms)) or wall_ms <= 0:
+        return "pct/cpu_ms/wall_ms 缺失或非法"
+    expected = 100.0 * float(cpu_ms) / float(wall_ms)
+    if abs(float(pct) - expected) > 0.05:
+        return f"pct {pct} 与 100*cpu_ms/wall_ms={expected:.4f} 不一致"
+    return None
 
 
 def _validate_still_entry(entry, still):
@@ -521,6 +537,9 @@ def _validate_still_entry(entry, still):
     wall = entry.get("wall_ms")
     if not _num(wall) or not (9500 <= wall <= 15000):
         reasons.append(f"{phase} wall_ms 超出静测范围：{wall!r}")
+    math_reason = _check_cpu_math(entry)
+    if math_reason:
+        reasons.append(f"{phase} {math_reason}")
     settle = still.get("settle_ms")
     if not isinstance(settle, (int, float)) or isinstance(settle, bool) or settle < 1900:
         reasons.append(f"{phase} 预停不足：{settle!r}")
@@ -547,6 +566,21 @@ def _validate_still_entry(entry, still):
             reasons.append(f"{phase} 光标未落在目标点：{before}")
     tree, tree_reasons = _parse_tree(still.get("tree"), still.get("end_pids"))
     reasons.extend(f"{phase} {r}" for r in tree_reasons)
+    processes = entry.get("processes")
+    if tree:
+        if not isinstance(processes, int) or isinstance(processes, bool) or processes != len(tree["pids"]):
+            reasons.append(f"{phase} processes={processes!r} 与进程树数量 {len(tree['pids'])} 不一致")
+    root_pid = still.get("root_pid")
+    if not isinstance(root_pid, int) or isinstance(root_pid, bool) or root_pid <= 0:
+        reasons.append(f"{phase} root_pid 缺失/非法：{root_pid!r}")
+    elif tree and tree.get("root_pid") != root_pid:
+        reasons.append(f"{phase} root_pid={root_pid} 与进程树根 {tree.get('root_pid')} 不一致")
+    start_pids = still.get("start_pids")
+    if start_pids != still.get("end_pids"):
+        reasons.append(f"{phase} start_pids/end_pids 不一致：{start_pids!r} vs {still.get('end_pids')!r}")
+    snap_count = still.get("snapshot_count")
+    if tree and (not isinstance(snap_count, int) or isinstance(snap_count, bool) or snap_count != len(tree["pids"])):
+        reasons.append(f"{phase} snapshot_count={snap_count!r} 与进程树数量不一致")
     normalized = {
         "phase": phase,
         "zone": zone,
@@ -565,6 +599,9 @@ def _validate_still_entry(entry, still):
         "before": before,
         "after": after,
         "tree": tree,
+        "root_pid": root_pid,
+        "start_pids": start_pids,
+        "snapshot_count": snap_count,
         "reasons": reasons,
     }
     return normalized, reasons
@@ -591,87 +628,134 @@ def _parse_marks(path):
     return marks, reasons
 
 
+def _verify_frame_images(paths, expected_size):
+    try:
+        from PIL import Image
+    except ImportError:
+        return ["缺少 Pillow，无法校验 s37 帧解码"]
+    for path in paths:
+        try:
+            with Image.open(path) as im:
+                im.load()
+                if im.format != "JPEG":
+                    return [f"帧格式非 JPEG：{Path(path).name}={im.format!r}"]
+                if im.size != expected_size:
+                    return [f"帧尺寸异常：{Path(path).name}={im.size} 期望 {expected_size}"]
+        except (OSError, ValueError) as exc:
+            return [f"帧 JPEG 解码失败：{Path(path).name}：{exc}"]
+    return []
+
+
 def _validate_s37(run_dir):
     d = Path(run_dir) / S37_DIR
     reasons = []
-    meta = None
+    result = {
+        "dir": str(d), "valid": False, "reasons": reasons, "frames": 0, "ms": None,
+        "fps_target": None, "avg_fps": None, "marks": {}, "meta_error": None,
+        "last_frame_ms": None, "onto_ms": None, "end_ms": None,
+    }
     if not d.is_dir():
-        return {"dir": str(d), "valid": False, "reasons": ["缺少 s37 录帧目录"], "marks": {}, "frames": 0, "ms": None, "fps_target": None}
+        reasons.append("缺少 s37 录帧目录")
+        return result
+    meta = None
     meta_path = d / "meta.json"
     if not meta_path.is_file():
         reasons.append("缺少 s37 meta.json")
     else:
         try:
             meta = read_json(meta_path)
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             reasons.append(f"s37 meta.json 解析失败：{exc}")
-    if isinstance(meta, dict):
-        if meta.get("error"):
-            reasons.append(f"s37 录制报错：{meta.get('error')}")
-        if meta.get("id") != S37_DIR:
-            reasons.append(f"s37 meta.id 异常：{meta.get('id')!r}")
-        if meta.get("fps_target") != 30:
-            reasons.append(f"s37 fps_target 非 30：{meta.get('fps_target')!r}")
-        frames = meta.get("frames")
-        if not isinstance(frames, int) or frames < 1:
-            reasons.append(f"s37 frames 非法：{frames!r}")
-    else:
+    if not isinstance(meta, dict) or not meta:
+        reasons.append("s37 meta 为空或非对象")
+        meta = meta if isinstance(meta, dict) else {}
+    for key in ("id", "region", "fps_target", "frames", "ms", "error"):
+        if key not in meta:
+            reasons.append(f"s37 meta 缺少字段：{key}")
+    if "error" in meta:
+        err = meta.get("error")
+        result["meta_error"] = err
+        if err not in (None, ""):
+            reasons.append(f"s37 录制报错：{err!r}")
+    if meta.get("id") != S37_DIR:
+        reasons.append(f"s37 meta.id 异常：{meta.get('id')!r}")
+    fps = meta.get("fps_target")
+    if fps != 30:
+        reasons.append(f"s37 fps_target 非 30：{fps!r}")
+    region = meta.get("region")
+    if region != S37_REGION:
+        reasons.append(f"s37 region 异常：{region!r} 期望 {S37_REGION}")
+    frames = meta.get("frames")
+    if not isinstance(frames, int) or isinstance(frames, bool) or frames < 1:
+        reasons.append(f"s37 frames 非法：{frames!r}")
         frames = 0
+    result["frames"] = frames
+    result["fps_target"] = fps if isinstance(fps, int) and not isinstance(fps, bool) else None
+    ms = meta.get("ms")
+    if not isinstance(ms, int) or isinstance(ms, bool) or ms < 0:
+        reasons.append(f"s37 meta.ms 非法：{ms!r}")
+        ms = None
+    result["ms"] = ms
     marks, mark_reasons = _parse_marks(d / "marks.tsv")
     reasons.extend(mark_reasons)
+    result["marks"] = marks
+    result["onto_ms"] = marks.get("onto")
+    result["end_ms"] = marks.get("end")
     for required in ("start", "onto", "end"):
         if required not in marks:
             reasons.append(f"s37 缺少标记：{required}")
-    if all(k in marks for k in ("start", "onto", "end")) and not (marks["start"] <= marks["onto"] <= marks["end"]):
+    if all(k in marks for k in ("start", "onto", "end")) and not (0 <= marks["start"] <= marks["onto"] <= marks["end"]):
         reasons.append("s37 标记顺序异常")
-    frame_rows = 0
+    rows = []
     frames_tsv = d / "frames.tsv"
     if not frames_tsv.is_file():
         reasons.append("缺少 s37 frames.tsv")
     else:
         try:
             lines = [l for l in frames_tsv.read_text(encoding="utf-8-sig").splitlines() if l.strip()]
-            frame_rows = len(lines)
             prev_ms = None
-            for line in lines:
+            for expected_idx, line in enumerate(lines):
                 cols = line.split("\t")
                 if len(cols) != 4:
                     reasons.append(f"frames.tsv 行格式异常：{line[:80]}")
                     break
-                idx, ms = int(cols[0]), int(cols[1])
-                if idx < 0 or ms < 0:
-                    raise ValueError
-                if prev_ms is not None and ms < prev_ms:
-                    reasons.append("frames.tsv 时间戳倒退")
+                idx, fms = int(cols[0]), int(cols[1])
+                if idx != expected_idx:
+                    reasons.append(f"frames.tsv 编号不连续：行 {expected_idx} 帧号 {idx}")
                     break
-                prev_ms = ms
-        except Exception as exc:
+                if fms < 0:
+                    reasons.append(f"frames.tsv 时间非法：{line[:80]}")
+                    break
+                if prev_ms is not None and fms <= prev_ms:
+                    reasons.append(f"frames.tsv 时间未严格递增：{prev_ms} -> {fms}")
+                    break
+                rows.append((idx, fms))
+                prev_ms = fms
+        except (OSError, ValueError) as exc:
             reasons.append(f"frames.tsv 解析失败：{exc}")
-    if isinstance(frames, int) and frame_rows != frames:
-        reasons.append(f"frames.tsv 行数 {frame_rows} 与 meta.frames {frames} 不一致")
-    jpgs = sorted(d.glob("f_*.jpg"))
-    if isinstance(frames, int) and len(jpgs) != frames:
-        reasons.append(f"s37 帧文件数 {len(jpgs)} 与 meta.frames {frames} 不一致")
-    if frames and jpgs:
-        first = jpgs[0].name
-        last = jpgs[-1].name
-        if first != "f_0000.jpg" or last != f"f_{frames - 1:04d}.jpg":
-            reasons.append(f"s37 帧文件命名不连续：{first}..{last}")
-    ms = meta.get("ms") if isinstance(meta, dict) else None
-    avg_fps = None
-    if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms > 0 and isinstance(frames, int):
-        avg_fps = round(frames * 1000.0 / float(ms), 2)
-    return {
-        "dir": str(d),
-        "valid": not reasons,
-        "reasons": reasons,
-        "frames": frames if isinstance(frames, int) else 0,
-        "ms": ms,
-        "fps_target": meta.get("fps_target") if isinstance(meta, dict) else None,
-        "avg_fps": avg_fps,
-        "marks": marks,
-        "meta_error": meta.get("error") if isinstance(meta, dict) else None,
-    }
+    if frames and len(rows) != frames:
+        reasons.append(f"frames.tsv 行数 {len(rows)} 与 meta.frames {frames} 不一致")
+    expected_names = [f"f_{i:04d}.jpg" for i in range(frames)] if frames else []
+    actual_names = sorted(p.name for p in d.glob("f_*.jpg"))
+    if frames and actual_names != expected_names:
+        reasons.append(f"s37 帧文件编号不连续：{actual_names[:2]}..{actual_names[-2:]}")
+    if rows:
+        result["last_frame_ms"] = rows[-1][1]
+        if ms is not None and ms != rows[-1][1]:
+            reasons.append(f"s37 meta.ms={ms} 与末帧时间 {rows[-1][1]} 不一致")
+        if all(k in marks for k in ("start", "onto", "end")) and isinstance(fps, int) and not isinstance(fps, bool) and fps > 0:
+            first_ms, last_ms = rows[0][1], rows[-1][1]
+            if not (first_ms <= marks["onto"] <= last_ms):
+                reasons.append(f"s37 帧未覆盖 onto：first={first_ms} last={last_ms} onto={marks['onto']}")
+            allowed = 1000.0 / float(fps)
+            if marks["end"] - last_ms > allowed + 1e-6:
+                reasons.append(f"s37 帧未到达 end 末段：last={last_ms} end={marks['end']} 超出单帧 {allowed:.2f}ms")
+    if expected_names:
+        reasons.extend(_verify_frame_images([d / name for name in expected_names], (S37_REGION[2], S37_REGION[3])))
+    if isinstance(ms, int) and ms > 0 and frames:
+        result["avg_fps"] = round(frames * 1000.0 / float(ms), 2)
+    result["valid"] = not reasons
+    return result
 
 
 def _load_cpu(path):
@@ -683,7 +767,7 @@ def _load_cpu(path):
     return [e for e in data if isinstance(e, dict)]
 
 
-def summarize_out(out):
+def summarize_out(out, write=True):
     out = Path(out).resolve()
     meta_path = out / "meta" / "run_meta.json"
     prepare_path = out / "meta" / "prepare.json"
@@ -710,6 +794,8 @@ def summarize_out(out):
     gh = run_meta.get("github") or {}
     if gh.get("RUNNER_OS") != "Windows":
         global_reasons.append("非 GitHub Windows 托管运行器")
+    if gh.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        global_reasons.append("非 GitHub 托管运行器（RUNNER_ENVIRONMENT 非 github-hosted）")
     if run_meta.get("only") != ONLY:
         global_reasons.append(f"only 非 {ONLY}：{run_meta.get('only')!r}")
     if run_meta.get("sequential") is not True:
@@ -757,7 +843,7 @@ def summarize_out(out):
             if ended < started:
                 reasons.append("结束时间早于开始时间")
             intervals.append((started, ended, run_id))
-        except Exception:
+        except (TypeError, ValueError):
             reasons.append("缺少有效开始/结束时间")
         cpu_path = run_dir / "cpu.json"
         cpu_entries = []
@@ -766,11 +852,15 @@ def summarize_out(out):
         else:
             try:
                 cpu_entries = _load_cpu(cpu_path)
-            except Exception as exc:
+            except (OSError, ValueError, AuditError) as exc:
                 reasons.append(f"cpu.json 解析失败：{exc}")
         stills = []
         still_by_key = {}
         for e in cpu_entries:
+            if _num(e.get("pct_of_one_core")):
+                math_reason = _check_cpu_math(e)
+                if math_reason:
+                    reasons.append(f"{e.get('phase')}: {math_reason}")
             if "still" in e or STILL_RE.match(str(e.get("phase") or "")):
                 seg, seg_reasons = _validate_still_entry(e, e.get("still"))
                 if seg:
@@ -791,6 +881,12 @@ def summarize_out(out):
             reasons.append(f"静测四段不完整：{sorted(still_by_key)}")
         if len(stills) != 4:
             reasons.append(f"静测段数不是 4：{len(stills)}")
+        if len(stills) == 4:
+            trees = {s["tree"]["tree"] for s in stills if s.get("tree")}
+            pids = {s.get("start_pids") for s in stills}
+            roots = {s.get("root_pid") for s in stills}
+            if len(trees) != 1 or len(pids) != 1 or len(roots) != 1:
+                reasons.append("同轮四个静测段进程树实例/根 PID 不同")
         wake_ms = None
         wake_found = False
         for e in cpu_entries:
@@ -808,6 +904,7 @@ def summarize_out(out):
         near_avg = _mean(near_vals) if len(near_vals) == 2 else None
         far_avg = _mean(far_vals) if len(far_vals) == 2 else None
         near_minus_far = round(near_avg - far_avg, 4) if near_avg is not None and far_avg is not None else None
+        reasons = list(dict.fromkeys(reasons))
         runs_out.append({
             "run_id": run_id,
             "index": entry.get("index"),
@@ -846,25 +943,43 @@ def summarize_out(out):
     global_reasons = list(dict.fromkeys(global_reasons))
     valid = not global_reasons
 
-    def vals(variant, field):
-        return [r[field] for r in runs_out if r["variant"] == variant and _num(r.get(field))]
+    if valid:
+        def vals(variant, field):
+            return [r[field] for r in runs_out if r["variant"] == variant and _num(r.get(field))]
 
-    on_near = _mean(vals("ON", "near_avg"))
-    off_near = _mean(vals("OFF", "near_avg"))
-    on_far = _mean(vals("ON", "far_avg"))
-    off_far = _mean(vals("OFF", "far_avg"))
-    pairs = []
-    if len(runs_out) == 4:
-        for i, j in ((0, 1), (2, 3)):
-            a, b = runs_out[i], runs_out[j]
-            on_run, off_run = (a, b) if a["variant"] == "ON" else (b, a)
-            pairs.append({
-                "label": f"{on_run['run_id']}_vs_{off_run['run_id']}",
-                "on_run": on_run["run_id"],
-                "off_run": off_run["run_id"],
-                "near_delta_on_minus_off": round(on_run["near_avg"] - off_run["near_avg"], 4) if _num(on_run.get("near_avg")) and _num(off_run.get("near_avg")) else None,
-                "far_delta_on_minus_off": round(on_run["far_avg"] - off_run["far_avg"], 4) if _num(on_run.get("far_avg")) and _num(off_run.get("far_avg")) else None,
-            })
+        on_near = _mean(vals("ON", "near_avg"))
+        off_near = _mean(vals("OFF", "near_avg"))
+        on_far = _mean(vals("ON", "far_avg"))
+        off_far = _mean(vals("OFF", "far_avg"))
+        pairs = []
+        if len(runs_out) == 4:
+            for i, j in ((0, 1), (2, 3)):
+                a, b = runs_out[i], runs_out[j]
+                on_run, off_run = (a, b) if a["variant"] == "ON" else (b, a)
+                pairs.append({
+                    "label": f"{on_run['run_id']}_vs_{off_run['run_id']}",
+                    "on_run": on_run["run_id"],
+                    "off_run": off_run["run_id"],
+                    "near_delta_on_minus_off": round(on_run["near_avg"] - off_run["near_avg"], 4) if _num(on_run.get("near_avg")) and _num(off_run.get("near_avg")) else None,
+                    "far_delta_on_minus_off": round(on_run["far_avg"] - off_run["far_avg"], 4) if _num(on_run.get("far_avg")) and _num(off_run.get("far_avg")) else None,
+                })
+        pairs_out = {
+            "valid": True,
+            "adjacent_on_minus_off": pairs,
+            "variant_means": {
+                "ON": {"near_avg": on_near, "far_avg": on_far, "runs": [r["run_id"] for r in runs_out if r["variant"] == "ON"]},
+                "OFF": {"near_avg": off_near, "far_avg": off_far, "runs": [r["run_id"] for r in runs_out if r["variant"] == "OFF"]},
+                "near_on_minus_off": round(on_near - off_near, 4) if on_near is not None and off_near is not None else None,
+                "far_on_minus_off": round(on_far - off_far, 4) if on_far is not None and off_far is not None else None,
+            },
+        }
+    else:
+        pairs_out = {
+            "valid": False,
+            "note": "存在不可比条件，不输出 ON/OFF 收益结论；请只看原始 runs/*/cpu.json 与 invalid_reasons。",
+            "adjacent_on_minus_off": [],
+            "variant_means": None,
+        }
     summary = {
         "schema": 1,
         "source": "runs/*/cpu.json, runs/*/s37_静止后回近/{meta.json,marks.tsv,frames.tsv}",
@@ -872,14 +987,31 @@ def summarize_out(out):
         "only": run_meta.get("only"),
         "order": run_meta.get("order"),
         "provenance": {
-            "prepare": prepare,
-            "run_meta": {k: v for k, v in run_meta.items() if k != "runs"},
+            "raw_meta": ["meta/prepare.json", "meta/run_meta.json"],
+            "head": run_meta.get("head"),
+            "expected_head": run_meta.get("expected_head"),
+            "github": gh,
+            "wallpaper_sha256": run_meta.get("wallpaper", {}).get("sha256"),
+            "scripts": run_meta.get("scripts"),
+            "source": {
+                "cursor_path": CURSOR_REL,
+                "changed_paths": prepare.get("changed_paths"),
+                "diff_removed": prepare.get("diff_removed"),
+                "diff_added": prepare.get("diff_added"),
+                "on_cursor_sha256": prepare.get("on_cursor_sha256"),
+                "off_cursor_sha256": prepare.get("off_cursor_sha256"),
+            },
+            "binaries": {
+                "on_exe_sha256": prepare.get("on_exe_sha256"),
+                "off_exe_sha256": prepare.get("off_exe_sha256"),
+            },
         },
         "comparability": {
             "valid": valid,
             "reasons": global_reasons,
             "checks": {
                 "same_runner_windows": gh.get("RUNNER_OS") == "Windows",
+                "github_hosted": gh.get("RUNNER_ENVIRONMENT") == "github-hosted",
                 "single_sequential_job": run_meta.get("sequential") is True,
                 "order_on_off_off_on": variants == ORDER,
                 "four_runs": len(runs_out) == 4,
@@ -892,15 +1024,7 @@ def summarize_out(out):
             },
         },
         "runs": runs_out,
-        "pairs": {
-            "adjacent_on_minus_off": pairs,
-            "variant_means": {
-                "ON": {"near_avg": on_near, "far_avg": on_far, "runs": [r["run_id"] for r in runs_out if r["variant"] == "ON"]},
-                "OFF": {"near_avg": off_near, "far_avg": off_far, "runs": [r["run_id"] for r in runs_out if r["variant"] == "OFF"]},
-                "near_on_minus_off": round(on_near - off_near, 4) if on_near is not None and off_near is not None else None,
-                "far_on_minus_off": round(on_far - off_far, 4) if on_far is not None and off_far is not None else None,
-            },
-        },
+        "pairs": pairs_out,
         "wake_sleep_path": {
             "not_c2_response": True,
             "path": "sleep_wake",
@@ -909,32 +1033,33 @@ def summarize_out(out):
             "per_run": [{"run_id": r["run_id"], "variant": r["variant"], "wake_ms": r["wake_ms"]} for r in runs_out],
         },
     }
-    write_json(out / "paired.json", summary)
-    tsv_path = out / "paired.tsv"
-    with open(tsv_path, "w", encoding="utf-8", newline="") as f:
-        w = csv.writer(f, delimiter="\t", lineterminator="\n")
-        w.writerow([
-            "order_index", "run_id", "variant", "near_1", "near_2", "near_avg",
-            "far_1", "far_2", "far_avg", "near_minus_far", "wake_ms",
-            "still_valid", "s37_frames", "s37_ms", "s37_valid", "valid",
-            "invalid_reasons", "exe_sha256", "cursor_source_sha256",
-        ])
-        for r in runs_out:
-            segs = {(s["zone"], s["round"]): s for s in r["still"]}
-            def seg_pct(zone, rnd):
-                s = segs.get((zone, rnd))
-                return s.get("pct_of_one_core") if s else None
+    if write:
+        write_json(out / "paired.json", summary)
+        tsv_path = out / "paired.tsv"
+        with open(tsv_path, "w", encoding="utf-8", newline="") as f:
+            w = csv.writer(f, delimiter="\t", lineterminator="\n")
             w.writerow([
-                r["index"], r["run_id"], r["variant"],
-                seg_pct("near", 1), seg_pct("near", 2), r["near_avg"],
-                seg_pct("far", 1), seg_pct("far", 2), r["far_avg"],
-                r["near_minus_far"], r["wake_ms"],
-                "true" if all(s.get("valid") is True and s.get("comparable") is True for s in r["still"]) and len(r["still"]) == 4 else "false",
-                r["s37"].get("frames"), r["s37"].get("ms"), "true" if r["s37"].get("valid") else "false",
-                "true" if r["valid"] else "false",
-                "；".join(r["invalid_reasons"]),
-                r["exe_sha256"], r["cursor_source_sha256"],
+                "overall_valid", "order_index", "run_id", "variant", "near_1", "near_2", "near_avg",
+                "far_1", "far_2", "far_avg", "near_minus_far", "wake_ms",
+                "still_valid", "s37_frames", "s37_ms", "s37_valid", "valid",
+                "invalid_reasons", "exe_sha256", "cursor_source_sha256",
             ])
+            for r in runs_out:
+                segs = {(s["zone"], s["round"]): s for s in r["still"]}
+                def seg_pct(zone, rnd):
+                    s = segs.get((zone, rnd))
+                    return s.get("pct_of_one_core") if s else None
+                w.writerow([
+                    "true" if valid else "false", r["index"], r["run_id"], r["variant"],
+                    seg_pct("near", 1), seg_pct("near", 2), r["near_avg"],
+                    seg_pct("far", 1), seg_pct("far", 2), r["far_avg"],
+                    r["near_minus_far"], r["wake_ms"],
+                    "true" if all(s.get("valid") is True and s.get("comparable") is True for s in r["still"]) and len(r["still"]) == 4 else "false",
+                    r["s37"].get("frames"), r["s37"].get("ms"), "true" if r["s37"].get("valid") else "false",
+                    "true" if r["valid"] else "false",
+                    "；".join(r["invalid_reasons"]),
+                    r["exe_sha256"], r["cursor_source_sha256"],
+                ])
     return summary
 
 
@@ -944,8 +1069,16 @@ def verify_out(out):
     if not paired_path.is_file():
         print(f"缺少 {paired_path}", file=sys.stderr)
         return 1
-    summary = read_json(paired_path)
-    comp = summary.get("comparability") or {}
+    try:
+        stored = read_json(paired_path)
+        recomputed = summarize_out(out, write=False)
+    except (OSError, ValueError, AuditError) as exc:
+        print(f"无法从 raw 重算：{exc}", file=sys.stderr)
+        return 1
+    if stored != recomputed:
+        print("paired.json 与 raw 重算结果不一致，拒绝信任现有配对表。", file=sys.stderr)
+        return 1
+    comp = recomputed.get("comparability") or {}
     if comp.get("valid") is True:
         print("配对有效：ON/OFF/OFF/ON 四轮可比，s37 录帧与 CPU 静测均通过核对。")
         return 0

@@ -119,6 +119,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: 安装审计图像依赖 Pillow
+        run: python -m pip install pillow
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:

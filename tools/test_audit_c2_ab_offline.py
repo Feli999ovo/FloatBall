@@ -9,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from PIL import Image
+
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
@@ -52,7 +54,7 @@ def make_valid_fixture(root):
         "created_utc": "2026-01-01T00:00:00.000+00:00",
         "head": head,
         "expected_head": head,
-        "github": {"RUNNER_OS": "Windows", "GITHUB_RUN_ID": "123", "GITHUB_JOB": "c2-ab"},
+        "github": {"RUNNER_OS": "Windows", "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_RUN_ID": "123", "GITHUB_JOB": "c2-ab"},
         "only": ab.ONLY,
         "order": ab.ORDER,
         "sequential": True,
@@ -122,6 +124,9 @@ def make_valid_fixture(root):
                         "after": pos,
                         "tree": tree,
                         "end_pids": end_pids,
+                        "root_pid": root_pid,
+                        "start_pids": end_pids,
+                        "snapshot_count": 2,
                         "comparable": True,
                         "comparison_error": None,
                     },
@@ -132,12 +137,13 @@ def make_valid_fixture(root):
         s37 = run_dir / ab.S37_DIR
         (s37 / "meta.json").write_text(json.dumps({
             "id": ab.S37_DIR, "title": "t", "region": [704, 210, 320, 320],
-            "fps_target": 30, "frames": 2, "ms": 100, "windows": [], "error": None,
+            "fps_target": 30, "frames": 4, "ms": 99, "windows": [], "error": None,
         }, ensure_ascii=False), encoding="utf-8-sig")
-        (s37 / "marks.tsv").write_text("0\tstart\n3000\tonto\n4500\tend\n", encoding="utf-8")
-        (s37 / "frames.tsv").write_text("0\t0\t782\t370\n1\t50\t782\t370\n", encoding="utf-8")
-        for j in range(2):
-            (s37 / f"f_{j:04d}.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+        (s37 / "marks.tsv").write_text("0\tstart\n50\tonto\n110\tend\n", encoding="utf-8")
+        (s37 / "frames.tsv").write_text(
+            "0\t0\t782\t370\n1\t33\t782\t370\n2\t66\t782\t370\n3\t99\t782\t370\n", encoding="utf-8")
+        for j in range(4):
+            Image.new("RGB", (320, 320), (20 * j, 60, 90)).save(s37 / f"f_{j:04d}.jpg", "JPEG")
     (root / "meta").mkdir(parents=True, exist_ok=True)
     (root / "meta" / "prepare.json").write_text(json.dumps(prepare, ensure_ascii=False, indent=2), encoding="utf-8")
     (root / "meta" / "run_meta.json").write_text(json.dumps(run_meta, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -163,7 +169,12 @@ class AuditC2AbOfflineTests(unittest.TestCase):
         self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' && inputs.only == 'c2ab' && !inputs.record_drag }}", wf)
         self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' && inputs.record_drag }}", wf)
         c2_job = wf[wf.index("  c2-ab:") : wf.index("  record-drag:")]
+        windows_job = wf[wf.index("  windows:") : wf.index("  compare:")]
+        win_first = windows_job.split("steps:\n", 1)[1].lstrip().splitlines()[0].strip()
+        c2_first = c2_job.split("steps:\n", 1)[1].lstrip().splitlines()[0].strip()
+        self.assertEqual(c2_first, win_first, "c2-ab 的第一个 uses 必须与 windows job 逐字一致")
         self.assertIn("runs-on: windows-latest", c2_job)
+        self.assertIn("python -m pip install pillow", c2_job)
         self.assertNotIn("compare", c2_job)
         for needle in (
             "python tools/audit_c2_ab.py prepare-off",
@@ -192,6 +203,8 @@ class AuditC2AbOfflineTests(unittest.TestCase):
         self.assertIn(ab.REPLACEMENT, t)
         self.assertIn('env.get("GITHUB_ACTIONS") != "true"', t)
         self.assertIn('env.get("RUNNER_OS") != "Windows"', t)
+        self.assertIn('env.get("RUNNER_ENVIRONMENT") != "github-hosted"', t)
+        self.assertIn('"RUNNER_ENVIRONMENT"', t)
         self.assertIn("--confirm-isolated-windows-run", t)
         self.assertIn('"not_c2_response": True', t)
         self.assertIn("30fps", t)
@@ -215,6 +228,10 @@ class AuditC2AbOfflineTests(unittest.TestCase):
         self.assertNotIn("$ids = @(TreePids $root | Sort-Object)", c2)
         self.assertIn('throw "进程树缺少根进程 root=$root"', c2)
         self.assertIn("Root = $root", c2)
+        self.assertIn("$probe.root_pid = $before.Root", c2)
+        self.assertIn("$probe.start_pids = $before.Pids", c2)
+        self.assertIn("$probe.snapshot_count = $before.Ids.Count", c2)
+        self.assertIn("if ($after.Root -ne $before.Root)", c2)
         ps = shutil.which("pwsh") or shutil.which("powershell") or ""
         if not ps:
             self.skipTest("需要 PowerShell 做纯逻辑检查")
@@ -281,9 +298,16 @@ Write-Output 'snapshot-ok'
             ab.apply_off_patch(on_text + "\n" + ab.NEEDLE + "\n")
 
     def test_require_windows_gh_env_guard(self):
-        good = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Windows"}
+        good = {"GITHUB_ACTIONS": "true", "RUNNER_OS": "Windows", "RUNNER_ENVIRONMENT": "github-hosted"}
         ab.require_windows_gh_env(good, True)
-        for env, confirm in ((good, False), ({"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux"}, True), ({}, True)):
+        bad_envs = [
+            (good, False),
+            ({"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "RUNNER_ENVIRONMENT": "github-hosted"}, True),
+            ({"GITHUB_ACTIONS": "true", "RUNNER_OS": "Windows"}, True),
+            ({"GITHUB_ACTIONS": "true", "RUNNER_OS": "Windows", "RUNNER_ENVIRONMENT": "self-hosted"}, True),
+            ({}, True),
+        ]
+        for env, confirm in bad_envs:
             with self.assertRaises(ab.AuditError):
                 ab.require_windows_gh_env(env, confirm)
 
@@ -295,6 +319,8 @@ Write-Output 'snapshot-ok'
             self.assertTrue(s["comparability"]["valid"], s["comparability"]["reasons"])
             self.assertEqual(s["order"], ["ON", "OFF", "OFF", "ON"])
             self.assertEqual(s["comparability"]["checks"]["process_kinds_same"], True)
+            self.assertEqual(s["comparability"]["checks"]["github_hosted"], True)
+            self.assertTrue(s["pairs"]["valid"])
             self.assertEqual(s["pairs"]["variant_means"]["ON"]["near_avg"], 0.65)
             self.assertEqual(s["pairs"]["variant_means"]["OFF"]["near_avg"], 1.35)
             self.assertEqual(s["pairs"]["variant_means"]["near_on_minus_off"], -0.7)
@@ -304,6 +330,7 @@ Write-Output 'snapshot-ok'
             self.assertTrue(all(not r["wake_is_c2"] for r in s["runs"]))
             tsv = (out / "paired.tsv").read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(tsv), 5)
+            self.assertTrue(tsv[0].startswith("overall_valid\t"))
             self.assertIn("near_minus_far", tsv[0])
             first = (out / "paired.json").read_bytes()
             ab.summarize_out(out)
@@ -324,6 +351,9 @@ Write-Output 'snapshot-ok'
             self.assertFalse(s["comparability"]["valid"])
             self.assertTrue(any("进程树" in r for r in s["comparability"]["reasons"]))
             self.assertFalse(s["runs"][0]["valid"])
+            self.assertFalse(s["pairs"]["valid"])
+            self.assertIsNone(s["pairs"]["variant_means"])
+            self.assertEqual(s["pairs"]["adjacent_on_minus_off"], [])
             # 重新生成有效 fixture，再破坏 comparable
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -339,6 +369,8 @@ Write-Output 'snapshot-ok'
             s = ab.summarize_out(out)
             self.assertFalse(s["comparability"]["valid"])
             self.assertFalse(s["runs"][1]["valid"])
+            self.assertFalse(s["pairs"]["valid"])
+            self.assertIsNone(s["pairs"]["variant_means"])
 
     def test_summarize_detects_script_mismatch_and_overlap(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -357,6 +389,199 @@ Write-Output 'snapshot-ok'
             s = ab.summarize_out(out)
             self.assertFalse(s["comparability"]["valid"])
             self.assertTrue(any("重叠" in r for r in s["comparability"]["reasons"]))
+
+    def _s37_result(self, mutate):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            run_dir = out / "runs" / "01-on"
+            mutate(run_dir / ab.S37_DIR)
+            return ab._validate_s37(run_dir)
+
+    def test_s37_validation_accepts_only_real_covered_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            ok = ab._validate_s37(out / "runs" / "01-on")
+            self.assertTrue(ok["valid"], ok["reasons"])
+            self.assertEqual(ok["frames"], 4)
+            self.assertEqual(ok["last_frame_ms"], 99)
+
+        def old_fake(d):
+            meta = json.loads((d / "meta.json").read_text(encoding="utf-8-sig"))
+            meta.update(frames=2, ms=100)
+            (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8-sig")
+            (d / "marks.tsv").write_text("0\tstart\n3000\tonto\n4500\tend\n", encoding="utf-8")
+            (d / "frames.tsv").write_text("0\t0\t782\t370\n1\t50\t782\t370\n", encoding="utf-8")
+            for j in (2, 3):
+                (d / f"f_{j:04d}.jpg").unlink()
+            for j in (0, 1):
+                (d / f"f_{j:04d}.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+        res = self._s37_result(old_fake)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("JPEG" in r for r in res["reasons"]), res["reasons"])
+        self.assertTrue(any("未覆盖 onto" in r for r in res["reasons"]), res["reasons"])
+
+        def empty_meta(d):
+            (d / "meta.json").write_text("{}", encoding="utf-8")
+        self.assertFalse(self._s37_result(empty_meta)["valid"])
+
+        def missing_error(d):
+            meta = json.loads((d / "meta.json").read_text(encoding="utf-8-sig"))
+            meta.pop("error")
+            (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8-sig")
+        res = self._s37_result(missing_error)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("缺少字段：error" in r for r in res["reasons"]), res["reasons"])
+
+        def non_contiguous_rows(d):
+            (d / "frames.tsv").write_text(
+                "0\t0\t782\t370\n2\t33\t782\t370\n2\t66\t782\t370\n3\t99\t782\t370\n", encoding="utf-8")
+        res = self._s37_result(non_contiguous_rows)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("编号不连续" in r for r in res["reasons"]), res["reasons"])
+
+        def missing_frame_file(d):
+            (d / "f_0001.jpg").unlink()
+        res = self._s37_result(missing_frame_file)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("帧文件编号不连续" in r or "解码失败" in r for r in res["reasons"]), res["reasons"])
+
+        def non_monotonic(d):
+            (d / "frames.tsv").write_text(
+                "0\t0\t782\t370\n1\t33\t782\t370\n2\t30\t782\t370\n3\t99\t782\t370\n", encoding="utf-8")
+        res = self._s37_result(non_monotonic)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("严格递增" in r for r in res["reasons"]), res["reasons"])
+
+        def wrong_region(d):
+            meta = json.loads((d / "meta.json").read_text(encoding="utf-8-sig"))
+            meta["region"] = [0, 0, 320, 320]
+            (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8-sig")
+        res = self._s37_result(wrong_region)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("region" in r for r in res["reasons"]), res["reasons"])
+
+        def wrong_size(d):
+            Image.new("RGB", (64, 64), (1, 2, 3)).save(d / "f_0000.jpg", "JPEG")
+        res = self._s37_result(wrong_size)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("尺寸" in r for r in res["reasons"]), res["reasons"])
+
+        def corrupt_jpeg(d):
+            (d / "f_0000.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+        res = self._s37_result(corrupt_jpeg)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("解码失败" in r for r in res["reasons"]), res["reasons"])
+
+        def end_too_late(d):
+            (d / "marks.tsv").write_text("0\tstart\n50\tonto\n200\tend\n", encoding="utf-8")
+        res = self._s37_result(end_too_late)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("未到达 end" in r for r in res["reasons"]), res["reasons"])
+
+        def onto_not_covered(d):
+            (d / "marks.tsv").write_text("0\tstart\n150\tonto\n150\tend\n", encoding="utf-8")
+        res = self._s37_result(onto_not_covered)
+        self.assertFalse(res["valid"])
+        self.assertTrue(any("未覆盖 onto" in r for r in res["reasons"]), res["reasons"])
+
+    def _mutate_cpu(self, out, fn):
+        path = out / "runs" / "01-on" / "cpu.json"
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        fn(data)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8-sig")
+
+    def test_summarize_enforces_same_run_tree_root_counts_and_cpu_math(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            def change_tree(data):
+                for e in data:
+                    if "still" in e:
+                        e["still"]["tree"] = e["still"]["tree"].replace("@222:", "@999:")
+                        break
+            self._mutate_cpu(out, change_tree)
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("进程树实例/根 PID 不同" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            def bad_root(data):
+                for e in data:
+                    if "still" in e:
+                        e["still"]["root_pid"] = 999
+                        break
+            self._mutate_cpu(out, bad_root)
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("root_pid" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            def bad_count(data):
+                for e in data:
+                    if "still" in e:
+                        e["processes"] = 3
+                        break
+            self._mutate_cpu(out, bad_count)
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("processes" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            def bad_math(data):
+                for e in data:
+                    if "still" in e:
+                        e["cpu_ms"] = 999
+                        break
+            self._mutate_cpu(out, bad_math)
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("100*cpu_ms/wall_ms" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            def bad_start_pids(data):
+                for e in data:
+                    if "still" in e:
+                        e["still"]["start_pids"] = "100,999"
+                        break
+            self._mutate_cpu(out, bad_start_pids)
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("start_pids/end_pids" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            _, run_meta = make_valid_fixture(out)
+            run_meta["github"].pop("RUNNER_ENVIRONMENT")
+            (out / "meta" / "run_meta.json").write_text(json.dumps(run_meta, ensure_ascii=False), encoding="utf-8")
+            s = ab.summarize_out(out)
+            self.assertFalse(s["comparability"]["valid"])
+            self.assertTrue(any("github-hosted" in r for r in s["comparability"]["reasons"]), s["comparability"]["reasons"])
+
+    def test_verify_recomputes_raw_instead_of_trusting_paired_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            make_valid_fixture(out)
+            ab.summarize_out(out)
+            self.assertEqual(ab.verify_out(out), 0)
+            paired_path = out / "paired.json"
+            paired = json.loads(paired_path.read_text(encoding="utf-8"))
+            paired["head"] = "b" * 40
+            paired_path.write_text(json.dumps(paired, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(ab.verify_out(out), 1)
+            ab.summarize_out(out)
+            cpu_path = out / "runs" / "01-on" / "cpu.json"
+            data = json.loads(cpu_path.read_text(encoding="utf-8-sig"))
+            for e in data:
+                if "still" in e:
+                    e["still"]["comparable"] = False
+                    break
+            cpu_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8-sig")
+            self.assertEqual(ab.verify_out(out), 1)
 
 
 if __name__ == "__main__":
