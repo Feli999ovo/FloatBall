@@ -103,11 +103,12 @@ async def test_orb_drag(orb_page_72):
     check(abs(lx) < 0.05 and abs(ly) < 0.05, f"拖动中眼睛回到正中、不看指针 ({lx}, {ly})")
     await shot("drag_stretch")
 
-    # 1b 同样的速度下拉伸量和原型参数公式一致（独立确定性时钟用例 test_orb_drag_60hz_peak）；
-    # 这里接着用同一套拖动交互测方向和松手。
+    # 1b 数值校准在确定性时钟用例 test_orb_drag_60hz_peak；这里保留原水平匀速/高速输入轨迹，接着测转向和松手。
     await pg.mouse.up()
     await reset(pg, (700, 400))
     await start_drag(pg)
+    await pg.evaluate(STEPS, [24, 0, 16, 45])
+    await pg.evaluate(STEPS, [48, 0, 16, 30])
 
     # 2 斜着拖：拉伸方向跟着速度方向转
     await pg.evaluate(STEPS, [0, 24, 16, 16])
